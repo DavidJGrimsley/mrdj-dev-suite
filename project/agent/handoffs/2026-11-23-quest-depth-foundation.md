@@ -52,3 +52,30 @@ Done when: (a) a real desktop-derived React component and real font/assets appea
 
 Do not implement the full Home, Project, Session, tutorial, or general window manager yet. Submit this slice for review.
 ```
+
+---
+
+## Implementation status & handoff (2026-11-23)
+
+- **Branch / commit**: `feat/quest-depth-foundation` at `08334c971a0938961e41d949ef4289fd7d0bf58c` (plus this worksheet/handoff doc commit).
+- **Status**: Independent code, build, and host-side validation complete; **on-headset Quest verification is pending/blocked** because the headset is in use by another task (left untouched).
+
+### Files implemented / updated
+- `apps/i2-ide-prototype/src/app/home/` (`HomeChatComposer.tsx`, `homeChatComposer.css`, `homeCopy.ts`) and `apps/i2-ide-prototype/src/app/App.tsx` — extracted real shared Home composer and Infie greeting without breaking desktop `npm run build`.
+- `apps/i2-ide-prototype/src/spatial/` (`contracts.ts`, `index.html`, `panel.tsx`, `panel.css`, `fonts/`) + `vite.spatial.config.ts`, `package.json`, `.gitignore` — typed host/panel bridge contracts (`Depth`, `DepthContext`, `SpatialWindowDescriptor`, `WidgetDescriptor`, strict `PanelMessage` / `HostSnapshot` parsers), dedicated `dist-spatial-panel` Vite bundle with relative `./` assets, packaged `Space Grotesk` (500/700) + `Rounded Mplus 1c` + `ellipsis-latin` fonts, clean panel chrome, focus state, loading/error states, and hidden-by-default debug-only instrument panel (`Alt+Shift+D` or `?debug=1`).
+- `apps/i2-companion/tools/quest/spatialhost/` (`SpatialHostActivity.kt`, `AndroidManifest.xml`), `with-quest-spatial-host.cjs`, `with-quest-home-proof.cjs`, `app.config.ts` — exclusive Meta Spatial SDK `0.15.0` `AppSystemActivity` on `spatialhost` (`com.mrdj.i2companion.spatial`), `WebViewAssetLoader` local HTTPS origin (`https://appassets.androidplatform.net`), feature-gated origin/frame/schema-checked `WebViewCompat.addWebMessageListener("i2Host")`, upright yaw-only smoothed facing (`FaceUserSystem` / `yawTowardViewer` + `Recenter`), WebView lifecycle (`onResume`/`onPause`/`onDestroy`) and `MainApplication` React Native boot skip, while preserving `homeproof`, Viro `debug`, and phone builds.
+- `apps/i2-companion/tools/quest/short-cmake.gradle`, `eslint.config.js`, `tests/quest-spatial-host.test.ts`, `docs/quest/AGENT_WORKFLOW.md` — fixed Windows junction re-run failure in `short-cmake.gradle` (`toRealPath()`), excluded generated `android/**` from ESLint, expanded unit tests, and documented `assembleSpatialhost`.
+
+### Verification summary
+- `apps/i2-ide-prototype`: `npm run build:spatial` PASS (`dist-spatial-panel/`), `npm run build` PASS (`dist-spatial-panel/` intact); headless Chromium (`verify-spatial-panel.mjs`) PASS against `dist-spatial-panel` (fonts loaded, bridge round-trip, focus state, missing-bridge error, debug panel toggle; preview at `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/generated/quest-depth-spatial-panel-preview.png`). Note: `apps/i2-ide-prototype` `npx tsc --noEmit` has pre-existing errors in `App.tsx` and `src/imports/stylist-screen.tsx` (0 in `src/spatial/*` and `src/app/home/*`), and `npm test` fails on pre-existing browser tests when `dist-hosted/web` has not been built via `build:hosted`.
+- `apps/i2-companion`: `npm run typecheck` PASS; `npm run test:unit` PASS (34/34); `npm run lint` PASS (ESLint 0 errors / 10 pre-existing warnings, Prettier clean); `npm run build:web` PASS; `npm run expo-doctor` 20/21 PASS, 1/21 FAIL (6 pre-existing SDK 57 patch mismatches left unchanged).
+- Quest native builds (`QUEST_BUILD=1`): `npx expo prebuild --platform android --no-install` PASS; `assembleSpatialhost` PASS (`app-spatialhost.apk`, `libopenxr_loader.so` SHA-256 matches Meta Spatial SDK `0.15.0`, `.SpatialHostActivity` is sole launcher/VR activity); `assembleHomeproof` PASS; `assembleDebug` (Viro) PASS.
+- Separate clean phone check (`../temp/i2-companion-phone-check`, `QUEST_BUILD` unset, removed after check): `npx expo prebuild --platform android --no-install` and `.\gradlew.bat assembleDebug -I ..\tools\quest\short-cmake.gradle` PASS (`PHONE_HAS_SPATIAL=False`, `PHONE_HAS_HOMEPROOF=False`, `PHONE_HAS_VR_MAIN=False`).
+- Repo/MDS: `npx mds doctor --fast apps/i2-companion` PASS (95/100, 0 errors); `npx mds doctor --fast apps/i2-ide-prototype` PASS (65/100, 0 errors); `git diff --check` PASS.
+
+### Deviations & audit notes
+- **Deviation (`dist-spatial-panel` path)**: Changed spatial panel output directory from `dist/spatial-panel` to `dist-spatial-panel` (matching `dist-hosted`) so running `apps/i2-ide-prototype` `npm run build` does not delete the spatial panel bundle.
+- **`PanelDisplayBase.imm` audit**: Verified in `meta-spatial-sdk-0.15.0` bytecode (`javap`) that `PanelDisplayBase.dispatchEvent` returns early without forwarding touch events when `imm?.isAcceptingText == true`. Left private reflection out of `SpatialHostActivity.kt` per Branch 1 guidance; on-headset testing must verify whether clicking Send while `<input>` is focused works or requires blurring/IME handling (Enter submit via `<form>` is supported).
+
+### Unverified on-headset blockers
+- Quest 3S install/launch of `app-spatialhost.apk`, actual headset visual comparison against `Screenshot 2026-11-23 165637.png`, controller ray/button/text input & virtual keyboard, live `state.snapshot` round-trip in Quest WebView, yaw-only facing & panel front visibility during 90°/180° walk-around and `Recenter`, pause/resume, and headset logs/screenshots remain **unverified** until the headset is available.
