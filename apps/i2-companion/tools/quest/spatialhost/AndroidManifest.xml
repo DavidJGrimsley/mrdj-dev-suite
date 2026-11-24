@@ -7,27 +7,39 @@
         android:enabled="false"
         android:exported="false"
         tools:replace="android:enabled,android:exported">
-      <intent-filter tools:node="remove">
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="android.intent.category.LAUNCHER" />
-      </intent-filter>
-      <intent-filter tools:node="remove">
-        <action android:name="android.intent.action.VIEW" />
-        <category android:name="android.intent.category.DEFAULT" />
-        <category android:name="android.intent.category.BROWSABLE" />
-      </intent-filter>
+      <intent-filter tools:node="removeAll" />
     </activity>
 
     <activity
         android:name=".VRActivity"
         android:enabled="false"
         android:exported="false"
-        tools:replace="android:exported">
-      <intent-filter tools:node="remove">
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="com.oculus.intent.category.VR" />
-      </intent-filter>
+        tools:replace="android:enabled,android:exported">
+      <intent-filter tools:node="removeAll" />
     </activity>
+
+    <activity
+        android:name="expo.modules.devlauncher.launcher.DevLauncherActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:node="merge"
+        tools:replace="android:enabled,android:exported" />
+
+    <activity
+        android:name="expo.modules.devlauncher.compose.AuthActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:node="merge"
+        tools:replace="android:enabled,android:exported">
+      <intent-filter tools:node="removeAll" />
+    </activity>
+
+    <activity
+        android:name="expo.modules.devlauncher.launcher.errors.DevLauncherErrorActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:node="merge"
+        tools:replace="android:enabled,android:exported" />
 
     <activity
         android:name=".SpatialHostActivity"

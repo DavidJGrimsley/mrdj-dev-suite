@@ -3,16 +3,22 @@ package com.mrdj.i2companion
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
@@ -44,15 +50,8 @@ import com.meta.spatial.toolkit.UIPanelRenderOptions
 import com.meta.spatial.toolkit.UIPanelSettings
 import com.meta.spatial.toolkit.ViewPanelRegistration
 import com.meta.spatial.vr.VRFeature
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * One Meta Spatial SDK 0.15.0 activity for the spatialhost build type.
@@ -63,57 +62,42 @@ import kotlin.math.sqrt
  * Quaternion.fromDirection, which Spatial SDK 0.15.0 documents as a
  * left-handed look that maps +Z onto that vector. Which side of the WebView
  * layer is visible is not headset-proven here.
+ *
+ * IME focus tradeoff (Branch 1, pending headset proof):
+ * Meta Spatial SDK 0.15.0 panel display dispatchEvent returns early whenever
+ * imm.isAcceptingText() is true. Private reflection on the SDK's imm field is
+ * intentionally omitted until tested on Quest. While <input> holds an active
+ * InputConnection, controller pointer clicks on the panel (Send, Recenter,
+ * scroll) may be dropped until <input> blurs (the panel blurs <input> on Enter
+ * submit / Escape).
  */
 class SpatialHostActivity : AppSystemActivity() {
 
   companion object {
     private const val TAG = "I2SpatialHost"
-    private const val ASSET_HOST = "appassets.androidplatform.net"
-    private const val ASSET_ORIGIN = "https://appassets.androidplatform.net"
-    private const val PANEL_URL = "$ASSET_ORIGIN/assets/spatial-panel/index.html"
-    private const val WORKSPACE_DISTANCE_M = 1.40f
-    private const val DEFAULT_EYE_HEIGHT_M = 1.35f
-    private const val PANEL_BELOW_EYE_M = 0.04f
-    private const val MIN_TRACKED_EYE_HEIGHT_M = 0.25f
-    private const val MIN_FACING_DISTANCE_M = 0.05f
-    private const val PANEL_WIDTH_M = 0.70f
-    private const val PANEL_HEIGHT_M = 0.52f
-    private const val PANEL_DP_PER_M = 760f
-    private const val PANEL_RESOLUTION_SCALE = 1.25f
-    private const val PANEL_LAYER_Z_INDEX = 1
-    private const val YAW_DEAD_ZONE_RAD = 0.17453292f
-    private const val YAW_MAX_RADIANS_PER_SECOND = 2.0943952f
-    private const val PANEL_MESSAGE_MAX_CHARS = 4096
-    private const val CHAT_TEXT_MAX_CHARS = 500
-    private const val SNAPSHOT_MAX_CHARS = 65536
-    private const val CHAT_MESSAGE_MAX_COUNT = 50
-    private val PANEL_BACKGROUND = Color.BLACK
+    private const val BRIDGE_NAME = "i2Host"
+    private val PANEL_BACKGROUND = Color.rgb(0x0A, 0x08, 0x14)
+    private const val UNAVAILABLE_TEXT = "This workspace cannot open on this headset."
     private const val UNAVAILABLE_HTML =
       "<!doctype html><html><head><meta charset=\"utf-8\"></head>" +
-        "<body style=\"margin:0;background:#000;color:#fff;font-family:sans-serif;\">" +
-        "<p style=\"padding:24px;\">This workspace cannot open on this headset.</p>" +
+        "<body style=\"margin:0;background:#0a0814;color:#fff;font-family:sans-serif;\">" +
+        "<p style=\"padding:24px;\">$UNAVAILABLE_TEXT</p>" +
         "</body></html>"
   }
 
   private var panelEntity: Entity? = null
   @Volatile private var panelSceneObject: PanelSceneObject? = null
   @Volatile private var panelLayerConfigured = false
+  private var panelContainer: FrameLayout? = null
   private var hostWebView: WebView? = null
+  private var webMessageListenerAttached = false
   private var replyProxy: JavaScriptReplyProxy? = null
   private var hasPlaced = false
   private var loggedTrackingStart = false
   private val recenterRequested = AtomicBoolean(false)
+  private val yawFollower = YawFollower()
   private val faceUserSystem = FaceUserSystem()
-  private val messages = ArrayList<ChatLine>()
-  private var nextMessageId = 1
-
-  private data class ChatLine(val id: Int, val text: String)
-
-  private sealed class PanelCommand {
-    data object Ready : PanelCommand()
-    data class Submit(val text: String) : PanelCommand()
-    data object Recenter : PanelCommand()
-  }
+  private val chatState = BoundedChatState()
 
   override fun registerSystemFeatures(): List<SpatialFeature> {
     return super.registerSystemFeatures() + listOf(VRFeature(this))
@@ -132,8 +116,18 @@ class SpatialHostActivity : AppSystemActivity() {
 
   override fun onPause() {
     faceUserSystem.resetTimer()
-    hostWebView?.onPause()
+    hostWebView?.let { webView ->
+      val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+      imm?.hideSoftInputFromWindow(webView.windowToken, 0)
+      webView.onPause()
+    }
     super.onPause()
+  }
+
+  override fun onRecenter(isUserInitiated: Boolean) {
+    super.onRecenter(isUserInitiated)
+    recenterRequested.set(true)
+    Log.i(TAG, "system_recenter userInitiated=$isUserInitiated")
   }
 
   override fun registerPanels(): List<PanelRegistration> {
@@ -143,10 +137,13 @@ class SpatialHostActivity : AppSystemActivity() {
         dynamicViewCreator = { _, context -> createPanelView(context) },
         settingsCreator = { _ ->
           UIPanelSettings(
-            shape = QuadShapeOptions(width = PANEL_WIDTH_M, height = PANEL_HEIGHT_M),
+            shape = QuadShapeOptions(
+              width = SpatialHostConfig.PANEL_WIDTH_M,
+              height = SpatialHostConfig.PANEL_HEIGHT_M,
+            ),
             display = DpPerMeterDisplayOptions(
-              dpPerMeter = PANEL_DP_PER_M,
-              resolutionScale = PANEL_RESOLUTION_SCALE,
+              dpPerMeter = SpatialHostConfig.PANEL_DP_PER_M,
+              resolutionScale = SpatialHostConfig.PANEL_RESOLUTION_SCALE,
             ),
             rendering = UIPanelRenderOptions(
               renderMode = PanelRenderMode.Layer(
@@ -161,6 +158,9 @@ class SpatialHostActivity : AppSystemActivity() {
         panelSetupWithRootView = { rootView, sceneObject, _ ->
           panelSceneObject = sceneObject
           rootView.setBackgroundColor(PANEL_BACKGROUND)
+          sceneObject.display?.presentation?.window?.setBackgroundDrawable(
+            ColorDrawable(PANEL_BACKGROUND),
+          )
           applyPanelLayerZIndex(sceneObject)
         },
       ),
@@ -178,7 +178,11 @@ class SpatialHostActivity : AppSystemActivity() {
       environmentIntensity = 1.0f,
     )
     val initialPose = Pose(
-      Vector3(0f, DEFAULT_EYE_HEIGHT_M - PANEL_BELOW_EYE_M, WORKSPACE_DISTANCE_M),
+      Vector3(
+        0f,
+        SpatialHostConfig.DEFAULT_EYE_HEIGHT_M - SpatialHostConfig.PANEL_BELOW_EYE_M,
+        SpatialHostConfig.WORKSPACE_DISTANCE_M,
+      ),
       Quaternion(0f, 180f, 0f),
     )
     panelEntity = Entity.create(
@@ -192,13 +196,16 @@ class SpatialHostActivity : AppSystemActivity() {
     replyProxy = null
     val webView = hostWebView
     hostWebView = null
+    panelContainer = null
     if (webView != null) {
-      if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-        WebViewCompat.removeWebMessageListener(webView, "i2Host")
-      }
-      webView.destroy()
+      detachBridgeListener(webView)
+      webView.stopLoading()
+      (webView.parent as? ViewGroup)?.removeView(webView)
     }
     super.onDestroy()
+    if (webView != null) {
+      webView.destroy()
+    }
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -207,9 +214,17 @@ class SpatialHostActivity : AppSystemActivity() {
     return super.dispatchKeyEvent(event)
   }
 
-  private fun createPanelView(context: Context): WebView {
-    val webView = WebView(context).apply {
+  private fun createPanelView(context: Context): FrameLayout {
+    val container = FrameLayout(context).apply {
       layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      )
+      setBackgroundColor(PANEL_BACKGROUND)
+    }
+    panelContainer = container
+    val webView = WebView(context).apply {
+      layoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
@@ -217,21 +232,26 @@ class SpatialHostActivity : AppSystemActivity() {
       isFocusable = true
       isFocusableInTouchMode = true
     }
+    container.addView(webView)
     hostWebView = webView
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       Log.e(TAG, "web_message_listener_unavailable")
       showUnavailable(webView)
-      return webView
+      return container
     }
     configureHostWebView(webView, context)
-    return webView
+    return container
   }
 
   @SuppressLint("SetJavaScriptEnabled")
   private fun configureHostWebView(webView: WebView, context: Context) {
+    val assetsHandler = WebViewAssetLoader.AssetsPathHandler(context)
     val assetLoader = WebViewAssetLoader.Builder()
-      .setDomain(ASSET_HOST)
-      .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+      .setDomain(SpatialHostConfig.ASSET_HOST)
+      .addPathHandler(SpatialHostConfig.PANEL_PATH_PREFIX) { relativePath ->
+        val scopedPath = SpatialOriginPolicy.relativePanelAssetPath(relativePath) ?: return@addPathHandler null
+        assetsHandler.handle(scopedPath)
+      }
       .build()
     webView.settings.apply {
       javaScriptEnabled = true
@@ -260,7 +280,7 @@ class SpatialHostActivity : AppSystemActivity() {
         view: WebView,
         request: WebResourceRequest,
       ): Boolean {
-        return !isAssetUrl(request.url)
+        return !isPanelDocumentUrl(request.url)
       }
 
       override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -284,34 +304,119 @@ class SpatialHostActivity : AppSystemActivity() {
           showUnavailable(view)
         }
       }
+
+      override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+      ) {
+        if (request.isForMainFrame) {
+          replyProxy = null
+          Log.e(TAG, "panel_http_error status=${errorResponse.statusCode}")
+          showUnavailable(view)
+        }
+      }
+
+      override fun onRenderProcessGone(
+        view: WebView,
+        detail: RenderProcessGoneDetail,
+      ): Boolean {
+        replyProxy = null
+        Log.e(TAG, "panel_renderer_gone didCrash=${detail.didCrash()}")
+        handleRenderProcessGone(view)
+        return true
+      }
     }
     try {
       WebViewCompat.addWebMessageListener(
         webView,
-        "i2Host",
-        setOf(ASSET_ORIGIN),
+        BRIDGE_NAME,
+        setOf(SpatialHostConfig.ASSET_ORIGIN),
         WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, proxy ->
           onHostMessage(message, sourceOrigin, isMainFrame, proxy)
         },
       )
+      webMessageListenerAttached = true
     } catch (error: UnsupportedOperationException) {
       Log.e(TAG, "web_message_listener_rejected")
       showUnavailable(webView)
       return
     }
-    webView.loadUrl(PANEL_URL)
+    val initialUrl = if (BuildConfig.DEBUG) {
+      SpatialHostConfig.PANEL_DEBUG_URL
+    } else {
+      SpatialHostConfig.PANEL_URL
+    }
+    webView.loadUrl(initialUrl)
+  }
+
+  private fun detachBridgeListener(webView: WebView) {
+    if (!webMessageListenerAttached) return
+    webMessageListenerAttached = false
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      WebViewCompat.removeWebMessageListener(webView, BRIDGE_NAME)
+    }
+  }
+
+  private fun createLockedDownClient(): WebViewClient {
+    return object : WebViewClient() {
+      override fun shouldOverrideUrlLoading(
+        view: WebView,
+        request: WebResourceRequest,
+      ): Boolean = true
+
+      override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest,
+      ): WebResourceResponse = emptyNotFoundResponse()
+
+      override fun onRenderProcessGone(
+        view: WebView,
+        detail: RenderProcessGoneDetail,
+      ): Boolean {
+        handleRenderProcessGone(view)
+        return true
+      }
+    }
   }
 
   private fun showUnavailable(webView: WebView) {
-    webView.webViewClient = WebViewClient()
+    replyProxy = null
+    detachBridgeListener(webView)
+    webView.stopLoading()
+    webView.webViewClient = createLockedDownClient()
     webView.settings.javaScriptEnabled = false
     webView.settings.allowFileAccess = false
     webView.settings.allowContentAccess = false
     webView.loadDataWithBaseURL(null, UNAVAILABLE_HTML, "text/html", "utf-8", null)
   }
 
-  private fun interceptLocal(assetLoader: WebViewAssetLoader, url: Uri): WebResourceResponse {
-    val empty = WebResourceResponse(
+  private fun handleRenderProcessGone(deadView: WebView) {
+    detachBridgeListener(deadView)
+    if (hostWebView === deadView) {
+      hostWebView = null
+    }
+    (deadView.parent as? ViewGroup)?.removeView(deadView)
+    deadView.destroy()
+    val container = panelContainer ?: return
+    container.removeAllViews()
+    val fallback = TextView(container.context).apply {
+      layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      )
+      setBackgroundColor(PANEL_BACKGROUND)
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+      val pad = (24 * resources.displayMetrics.density).toInt()
+      setPadding(pad, pad, pad, pad)
+      text = UNAVAILABLE_TEXT
+    }
+    container.addView(fallback)
+  }
+
+  private fun emptyNotFoundResponse(): WebResourceResponse {
+    return WebResourceResponse(
       "text/plain",
       "utf-8",
       404,
@@ -319,12 +424,42 @@ class SpatialHostActivity : AppSystemActivity() {
       emptyMap(),
       ByteArrayInputStream(ByteArray(0)),
     )
+  }
+
+  private fun interceptLocal(assetLoader: WebViewAssetLoader, url: Uri): WebResourceResponse {
+    val empty = emptyNotFoundResponse()
     if (!isAssetUrl(url)) return empty
     return assetLoader.shouldInterceptRequest(url) ?: empty
   }
 
+  private fun isTrustedOrigin(origin: Uri): Boolean {
+    return SpatialOriginPolicy.isTrustedOrigin(
+      scheme = origin.scheme,
+      host = origin.host,
+      port = origin.port,
+      userInfo = origin.userInfo,
+      path = origin.path,
+    )
+  }
+
   private fun isAssetUrl(url: Uri): Boolean {
-    return url.scheme == "https" && url.host == ASSET_HOST && (url.port == -1 || url.port == 443)
+    return SpatialOriginPolicy.isPanelAssetUrl(
+      scheme = url.scheme,
+      host = url.host,
+      port = url.port,
+      userInfo = url.userInfo,
+      path = url.path,
+    )
+  }
+
+  private fun isPanelDocumentUrl(url: Uri): Boolean {
+    return SpatialOriginPolicy.isPanelDocumentUrl(
+      scheme = url.scheme,
+      host = url.host,
+      port = url.port,
+      userInfo = url.userInfo,
+      path = url.path,
+    )
   }
 
   private fun onHostMessage(
@@ -333,7 +468,7 @@ class SpatialHostActivity : AppSystemActivity() {
     isMainFrame: Boolean,
     proxy: JavaScriptReplyProxy,
   ) {
-    if (!isMainFrame || !isAssetUrl(sourceOrigin)) {
+    if (!isMainFrame || !isTrustedOrigin(sourceOrigin)) {
       Log.w(TAG, "rejected_origin")
       return
     }
@@ -342,7 +477,7 @@ class SpatialHostActivity : AppSystemActivity() {
       return
     }
     val raw = message.data ?: return
-    val command = parsePanelCommand(raw)
+    val command = PanelProtocol.parseCommand(raw)
     if (command == null) {
       Log.w(TAG, "rejected_payload")
       return
@@ -351,7 +486,9 @@ class SpatialHostActivity : AppSystemActivity() {
     when (command) {
       PanelCommand.Ready -> publishSnapshot()
       is PanelCommand.Submit -> {
-        appendMessage(command.text)
+        if (!chatState.appendMessage(command.text)) {
+          Log.e(TAG, "snapshot_too_large")
+        }
         publishSnapshot()
       }
       PanelCommand.Recenter -> {
@@ -361,65 +498,18 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
-  private fun parsePanelCommand(raw: String): PanelCommand? {
-    if (raw.isEmpty() || raw.length > PANEL_MESSAGE_MAX_CHARS) return null
-    val json = try {
-      JSONObject(raw)
-    } catch (_: Throwable) {
-      return null
-    }
-    val version = json.opt("version")
-    if (version != 1 && version != 1L) return null
-    val keys = HashSet<String>()
-    val iterator = json.keys()
-    while (iterator.hasNext()) keys.add(iterator.next())
-    val type = json.opt("type")
-    if (type == "panel.ready" || type == "layout.recenter") {
-      if (keys != setOf("version", "type")) return null
-      return if (type == "panel.ready") PanelCommand.Ready else PanelCommand.Recenter
-    }
-    if (type != "chat.submit" || keys != setOf("version", "type", "text")) return null
-    val text = json.opt("text")
-    if (text !is String || text.length > CHAT_TEXT_MAX_CHARS || text.isBlank()) return null
-    return PanelCommand.Submit(text)
-  }
-
-  private fun appendMessage(text: String) {
-    if (messages.size >= CHAT_MESSAGE_MAX_COUNT) messages.removeAt(0)
-    messages.add(ChatLine(nextMessageId, text))
-    nextMessageId += 1
-  }
-
   private fun publishSnapshot() {
     val proxy = replyProxy ?: return
-    val payload = snapshotJson()
-    if (payload.length > SNAPSHOT_MAX_CHARS) {
+    val payload = chatState.snapshotJson()
+    if (payload.length > SpatialHostConfig.SNAPSHOT_MAX_CHARS) {
       Log.e(TAG, "snapshot_too_large")
       return
     }
     proxy.postMessage(payload)
   }
 
-  private fun snapshotJson(): String {
-    val encoded = JSONArray()
-    for (message in messages) {
-      encoded.put(
-        JSONObject()
-          .put("id", message.id)
-          .put("role", "user")
-          .put("text", message.text),
-      )
-    }
-    return JSONObject()
-      .put("version", 1)
-      .put("type", "state.snapshot")
-      .put("context", JSONObject().put("depth", "home"))
-      .put("messages", encoded)
-      .toString()
-  }
-
   private fun viewerIsTracked(pose: Pose): Boolean {
-    return pose.t.y > MIN_TRACKED_EYE_HEIGHT_M
+    return pose.t.y > SpatialHostConfig.MIN_TRACKED_EYE_HEIGHT_M
   }
 
   private fun placeInFrontOfViewer(trigger: String): Boolean {
@@ -428,28 +518,29 @@ class SpatialHostActivity : AppSystemActivity() {
     val viewer = scene.getViewerPose()
     if (!viewerIsTracked(viewer)) return false
     val look = viewer.q * Vector3(0f, 0f, 1f)
-    val lookLength = horizontalLength(look.x, look.z)
+    val lookLength = YawFollower.horizontalLength(look.x, look.z)
     if (lookLength < 0.001f) return false
     val dirX = look.x / lookLength
     val dirZ = look.z / lookLength
     val targetPos = Vector3(
-      viewer.t.x + dirX * WORKSPACE_DISTANCE_M,
-      viewer.t.y - PANEL_BELOW_EYE_M,
-      viewer.t.z + dirZ * WORKSPACE_DISTANCE_M,
+      viewer.t.x + dirX * SpatialHostConfig.WORKSPACE_DISTANCE_M,
+      viewer.t.y - SpatialHostConfig.PANEL_BELOW_EYE_M,
+      viewer.t.z + dirZ * SpatialHostConfig.WORKSPACE_DISTANCE_M,
     )
     val toViewerX = viewer.t.x - targetPos.x
     val toViewerZ = viewer.t.z - targetPos.z
-    val toLength = horizontalLength(toViewerX, toViewerZ)
+    val toLength = YawFollower.horizontalLength(toViewerX, toViewerZ)
     if (toLength < 0.001f) return false
     val face = Quaternion.fromDirection(toViewerX / toLength, 0f, toViewerZ / toLength)
       .removePitchAndRoll()
       .normalize()
     panel.setComponent(Transform(Pose(targetPos, face)))
+    yawFollower.reset()
     hasPlaced = true
     if (!loggedTrackingStart) {
       loggedTrackingStart = true
       val panelForward = face * Vector3(0f, 0f, 1f)
-      val forwardLength = horizontalLength(panelForward.x, panelForward.z)
+      val forwardLength = YawFollower.horizontalLength(panelForward.x, panelForward.z)
       val dot = if (forwardLength < 0.001f) {
         0f
       } else {
@@ -468,39 +559,24 @@ class SpatialHostActivity : AppSystemActivity() {
 
   private fun yawTowardViewer(pose: Pose, viewer: Pose, dtSeconds: Float): Quaternion? {
     val forward = pose.q * Vector3(0f, 0f, 1f)
-    val forwardLength = horizontalLength(forward.x, forward.z)
-    if (forwardLength < 0.001f) return null
-    val currentX = forward.x / forwardLength
-    val currentZ = forward.z / forwardLength
-    val toViewerX = viewer.t.x - pose.t.x
-    val toViewerZ = viewer.t.z - pose.t.z
-    val toLength = horizontalLength(toViewerX, toViewerZ)
-    if (toLength < MIN_FACING_DISTANCE_M) return null
-    val targetX = toViewerX / toLength
-    val targetZ = toViewerZ / toLength
-    val dot = (currentX * targetX + currentZ * targetZ).coerceIn(-1f, 1f)
-    val cross = currentX * targetZ - currentZ * targetX
-    val signed = atan2(cross, dot)
-    if (abs(signed) <= YAW_DEAD_ZONE_RAD) return null
-    val maxStep = YAW_MAX_RADIANS_PER_SECOND * dtSeconds
-    val step = signed.coerceIn(-maxStep, maxStep)
-    val steppedX = currentX * cos(step) - currentZ * sin(step)
-    val steppedZ = currentX * sin(step) + currentZ * cos(step)
-    return Quaternion.fromDirection(steppedX, 0f, steppedZ)
+    val nextDir = yawFollower.stepDirection(
+      forwardX = forward.x,
+      forwardZ = forward.z,
+      toViewerX = viewer.t.x - pose.t.x,
+      toViewerZ = viewer.t.z - pose.t.z,
+      dtSeconds = dtSeconds,
+    ) ?: return null
+    return Quaternion.fromDirection(nextDir.x, 0f, nextDir.z)
       .removePitchAndRoll()
       .normalize()
   }
 
-  private fun horizontalLength(x: Float, z: Float): Float {
-    return sqrt(x * x + z * z)
-  }
-
   private fun applyPanelLayerZIndex(sceneObject: PanelSceneObject) {
     val layer = sceneObject.layer ?: return
-    layer.setZIndex(PANEL_LAYER_Z_INDEX)
+    layer.setZIndex(SpatialHostConfig.PANEL_LAYER_Z_INDEX)
     if (!panelLayerConfigured) {
       panelLayerConfigured = true
-      Log.i(TAG, "panel_layer_configured zIndex=$PANEL_LAYER_Z_INDEX")
+      Log.i(TAG, "panel_layer_configured zIndex=${SpatialHostConfig.PANEL_LAYER_Z_INDEX}")
     }
   }
 

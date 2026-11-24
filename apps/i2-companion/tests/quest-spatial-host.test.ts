@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -36,6 +37,19 @@ const sampleGradle = [
   '}',
 ].join('\n');
 
+const sampleMainApp = [
+  'class MainApplication : Application(), ReactApplication {',
+  '  override fun onCreate() {',
+  '    super.onCreate()',
+  '    loadReactNative(this)',
+  '  }',
+  '  override fun onConfigurationChanged(newConfig: Configuration) {',
+  '    super.onConfigurationChanged(newConfig)',
+  '    ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)',
+  '  }',
+  '}',
+].join('\n');
+
 function spatialHostBlock(contents: string): string {
   const start = contents.indexOf('spatialhost {');
   const end = contents.indexOf('homeproof {', start);
@@ -44,10 +58,21 @@ function spatialHostBlock(contents: string): string {
   return contents.slice(start, end);
 }
 
-test('spatial host gradle patch is idempotent and keeps the home proof variant', () => {
+test('spatial host gradle patch is idempotent across LF and CRLF and keeps the home proof variant', () => {
   const questGradle = withQuestHomeProof.patchAppBuildGradle(sampleGradle);
   const patched = withQuestSpatialHost.patchGradle(questGradle);
   assert.equal(withQuestSpatialHost.patchGradle(patched), patched);
+  assert.equal(withQuestHomeProof.patchAppBuildGradle(patched), patched);
+
+  // Windows CRLF round-trip must preserve CRLF without emitting \r\r
+  const crlfSource = sampleGradle.replace(/\n/g, '\r\n');
+  const crlfHome = withQuestHomeProof.patchAppBuildGradle(crlfSource);
+  assert.equal(crlfHome.includes('\r\r'), false);
+  const crlfPatched = withQuestSpatialHost.patchGradle(crlfHome);
+  assert.equal(crlfPatched.includes('\r\r'), false);
+  assert.equal(crlfPatched.includes('\r\n'), true);
+  assert.equal(withQuestSpatialHost.patchGradle(crlfPatched), crlfPatched);
+  assert.equal(withQuestHomeProof.patchAppBuildGradle(crlfPatched), crlfPatched);
 
   const debugIndex = patched.indexOf('debug {');
   const spatialIndex = patched.indexOf('spatialhost {');
@@ -62,10 +87,14 @@ test('spatial host gradle patch is idempotent and keeps the home proof variant',
   assert.match(patched, /IS_HOME_PROOF", "false"/);
   assert.match(patched, /IS_HOME_PROOF", "true"/);
   assert.match(patched, /IS_SPATIAL_HOST", "false"/);
+  assert.match(patched, /generated\/spatialPanelAssets\/spatialhost/);
   assert.match(patched, /generated\/spatialJniLibs\/spatialhost/);
+  assert.match(patched, /generated\/homeProofAssets\/homeproof/);
   assert.match(patched, /generated\/spatialJniLibs\/homeproof/);
   assert.match(patched, /tasks\.register\('syncSpatialHostAssets'\)/);
   assert.match(patched, /preSpatialhostBuild/);
+  assert.match(patched, /preHomeproofBuild/);
+  assert.doesNotMatch(patched, /preBuild\.dependsOn/);
   assert.equal(
     patched.split('spatialhostImplementation("androidx.webkit:webkit:1.14.0")').length,
     2
@@ -74,6 +103,7 @@ test('spatial host gradle patch is idempotent and keeps the home proof variant',
     patched.split('implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")').length,
     2
   );
+  assert.equal(patched.split('testSpatialhostImplementation("junit:junit:4.13.2")').length, 2);
 });
 
 test('spatial host gradle patch repairs an early build type and a borrowed JNI path', () => {
@@ -116,18 +146,6 @@ test('spatial host gradle patch repairs an early build type and a borrowed JNI p
 });
 
 test('home proof merges a spatial guard when Expo runs that plugin action first', () => {
-  const sampleMainApp = [
-    'class MainApplication : Application(), ReactApplication {',
-    '  override fun onCreate() {',
-    '    super.onCreate()',
-    '    loadReactNative(this)',
-    '  }',
-    '  override fun onConfigurationChanged(newConfig: Configuration) {',
-    '    super.onConfigurationChanged(newConfig)',
-    '    ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)',
-    '  }',
-    '}',
-  ].join('\n');
   const spatialFirst = withQuestSpatialHost.patchMainApplicationSource(sampleMainApp);
   const patched = withQuestHomeProof.patchMainApplicationSource(spatialFirst);
   assert.equal(withQuestHomeProof.patchMainApplicationSource(patched), patched);
@@ -138,24 +156,78 @@ test('home proof merges a spatial guard when Expo runs that plugin action first'
 });
 
 test('spatial host skips React Native without dropping the home proof guard', () => {
-  const sampleMainApp = [
-    'class MainApplication : Application(), ReactApplication {',
-    '  override fun onCreate() {',
-    '    super.onCreate()',
-    '    loadReactNative(this)',
-    '  }',
-    '  override fun onConfigurationChanged(newConfig: Configuration) {',
-    '    super.onConfigurationChanged(newConfig)',
-    '    ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)',
-    '  }',
-    '}',
-  ].join('\n');
   const homePatched = withQuestHomeProof.patchMainApplicationSource(sampleMainApp);
   const patched = withQuestSpatialHost.patchMainApplicationSource(homePatched);
   assert.equal(withQuestSpatialHost.patchMainApplicationSource(patched), patched);
   assert.match(patched, /if \(BuildConfig\.IS_HOME_PROOF \|\| BuildConfig\.IS_SPATIAL_HOST\)/);
   assert.match(patched, /if \(!BuildConfig\.IS_HOME_PROOF && !BuildConfig\.IS_SPATIAL_HOST\)/);
   assert.doesNotMatch(patched, /if \(BuildConfig\.IS_HOME_PROOF\) \{/);
+});
+
+test('spatial host and home proof installFiles are idempotent and isolate variant assets', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'i2-quest-plugin-'));
+  try {
+    const projectRoot = process.cwd();
+    const androidRoot = path.join(tempRoot, 'android');
+    const mainJava = path.join(androidRoot, 'app/src/main/java/com/mrdj/i2companion');
+    const legacyMainHomeproof = path.join(androidRoot, 'app/src/main/assets/homeproof');
+    const legacySpatialAssets = path.join(androidRoot, 'app/src/spatialhost/assets/spatial-panel');
+    fs.mkdirSync(mainJava, { recursive: true });
+    fs.mkdirSync(legacyMainHomeproof, { recursive: true });
+    fs.mkdirSync(legacySpatialAssets, { recursive: true });
+    fs.writeFileSync(path.join(legacyMainHomeproof, 'index.html'), 'legacy');
+    fs.writeFileSync(path.join(legacySpatialAssets, 'index.html'), 'legacy');
+    fs.writeFileSync(path.join(mainJava, 'MainApplication.kt'), sampleMainApp);
+
+    withQuestSpatialHost.installFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
+    withQuestHomeProof.applyQuestHomeProofFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
+    // Second run must stay clean and idempotent
+    withQuestSpatialHost.installFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
+    withQuestHomeProof.applyQuestHomeProofFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
+
+    assert.equal(fs.existsSync(legacyMainHomeproof), false);
+    assert.equal(fs.existsSync(legacySpatialAssets), false);
+    assert.equal(
+      fs.existsSync(
+        path.join(
+          androidRoot,
+          'app/src/spatialhost/java/com/mrdj/i2companion/SpatialHostActivity.kt'
+        )
+      ),
+      true
+    );
+    assert.equal(
+      fs.existsSync(
+        path.join(androidRoot, 'app/src/spatialhost/java/com/mrdj/i2companion/SpatialHostLogic.kt')
+      ),
+      true
+    );
+    assert.equal(
+      fs.existsSync(
+        path.join(
+          androidRoot,
+          'app/src/testSpatialhost/java/com/mrdj/i2companion/SpatialHostLogicTest.kt'
+        )
+      ),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(androidRoot, 'app/src/homeproof/assets/homeproof/index.html')),
+      false
+    );
+
+    const idsXml = fs.readFileSync(
+      path.join(androidRoot, 'app/src/main/res/values/ids.xml'),
+      'utf8'
+    );
+    assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
+    assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
+
+    const mainApp = fs.readFileSync(path.join(mainJava, 'MainApplication.kt'), 'utf8');
+    assert.match(mainApp, /if \(BuildConfig\.IS_HOME_PROOF \|\| BuildConfig\.IS_SPATIAL_HOST\)/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test('spatial host message contract accepts only the three panel messages and home snapshots', () => {
@@ -228,15 +300,23 @@ test('spatial host message contract accepts only the three panel messages and ho
   );
 });
 
-test('spatial host activity stays off the proof bridge and private input field', () => {
+test('spatial host native configuration enforces origin isolation, lifecycle, recenter, and no private imm reflection', () => {
   const activity = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
+    'utf8'
+  );
+  const logic = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostLogic.kt'),
     'utf8'
   );
   assert.match(activity, /class SpatialHostActivity : AppSystemActivity\(\)/);
   assert.match(activity, /WebViewFeature\.WEB_MESSAGE_LISTENER/);
   assert.match(activity, /addWebMessageListener/);
-  assert.match(activity, /https:\/\/appassets\.androidplatform\.net/);
+  assert.match(logic, /const val ASSET_HOST = "appassets\.androidplatform\.net"/);
+  assert.match(logic, /const val PANEL_PATH_PREFIX = "\/assets\/spatial-panel\/"/);
+  assert.match(activity, /SpatialOriginPolicy\.isTrustedOrigin/);
+  assert.match(activity, /SpatialOriginPolicy\.isPanelAssetUrl/);
+  assert.match(activity, /SpatialOriginPolicy\.isPanelDocumentUrl/);
   assert.match(activity, /isMainFrame/);
   assert.match(activity, /allowFileAccess = false/);
   assert.match(activity, /allowContentAccess = false/);
@@ -244,9 +324,12 @@ test('spatial host activity stays off the proof bridge and private input field',
     activity,
     /Quaternion\.fromDirection\(toViewerX \/ toLength, 0f, toViewerZ \/ toLength\)/
   );
-  assert.match(activity, /Quaternion\.fromDirection\(steppedX, 0f, steppedZ\)/);
-  assert.match(activity, /YAW_DEAD_ZONE_RAD/);
-  assert.match(activity, /replyProxy = null/);
+  assert.match(activity, /Quaternion\.fromDirection\(nextDir\.x, 0f, nextDir\.z\)/);
+  assert.match(activity, /override fun onRecenter\(isUserInitiated: Boolean\)/);
+  assert.match(activity, /override fun onReceivedHttpError\(/);
+  assert.match(activity, /override fun onRenderProcessGone\(/);
+  assert.match(activity, /super\.onDestroy\(\)/);
+  assert.ok(activity.indexOf('super.onDestroy()') < activity.indexOf('webView.destroy()'));
   assert.match(activity, /override fun onResume\(\)/);
   assert.match(activity, /override fun onPause\(\)/);
   assert.match(activity, /applyPanelLayerZIndex\(sceneObj\)/);
@@ -264,7 +347,9 @@ test('spatial host activity stays off the proof bridge and private input field',
   );
   assert.match(manifest, /android:name="\.SpatialHostActivity"/);
   assert.match(manifest, /com\.oculus\.intent\.category\.VR/);
-  assert.match(manifest, /android.intent.action.VIEW/);
+  assert.match(manifest, /tools:node="removeAll"/);
+  assert.match(manifest, /DevLauncherActivity/);
+  assert.match(manifest, /AuthActivity/);
   assert.match(manifest, /android:name="\.VRActivity"/);
 
   const panelTsx = fs.readFileSync(
@@ -291,10 +376,13 @@ test('spatial host activity stays off the proof bridge and private input field',
   assert.match(panelCss, /font-family:\s*"Rounded Mplus 1c"/);
   assert.match(panelTsx, /data-focused=\{focused \? "true" : "false"\}/);
   assert.match(panelTsx, /DebugInstrumentPanel/);
+  assert.match(panelTsx, /isDebugModeAllowed/);
 
   const shortCmake = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/short-cmake.gradle'),
     'utf8'
   );
   assert.match(shortCmake, /toRealPath\(\)/);
+  assert.match(shortCmake, /nrq-cxx-\$\{checkoutKey\}/);
+  assert.match(shortCmake, /\.nrq-nm-managed/);
 });

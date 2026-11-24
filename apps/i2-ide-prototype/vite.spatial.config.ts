@@ -6,6 +6,11 @@ export default defineConfig({
   root: path.resolve(__dirname, "src/spatial"),
   publicDir: false,
   base: "./",
+  resolve: {
+    alias: {
+      "@companion-fonts": path.resolve(__dirname, "../i2-companion/assets/fonts"),
+    },
+  },
   plugins: [react()],
   build: {
     outDir: path.resolve(__dirname, "dist-spatial-panel"),

@@ -4,6 +4,8 @@ const { withAppBuildGradle, withFinalizedMod } = require('expo/config-plugins');
 
 const SPATIAL_HOST_PANEL_ID_ITEM = '<item name="spatial_host_panel" type="id" />';
 const META_SPATIAL_SDK_DEP = 'implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")';
+const SPATIAL_HOST_JUNIT_DEP = 'testSpatialhostImplementation("junit:junit:4.13.2")';
+const SPATIAL_HOST_JSON_DEP = 'testSpatialhostImplementation("org.json:json:20180813")';
 
 const SPATIAL_HOST_BLOCK = `        spatialhost {
             initWith debug
@@ -15,21 +17,31 @@ const SPATIAL_HOST_BLOCK = `        spatialhost {
         }`;
 
 const SYNC_SPATIAL_HOST_TASK = `
+android.sourceSets.spatialhost.assets.srcDirs += ["$buildDir/generated/spatialPanelAssets/spatialhost"]
 android.sourceSets.spatialhost.jniLibs.srcDirs += ["$buildDir/generated/spatialJniLibs/spatialhost"]
 tasks.register('syncSpatialHostAssets') {
     def panelBundle = file("$projectRoot/../i2-ide-prototype/dist-spatial-panel")
+    def spatialPanelOutRoot = file("$buildDir/generated/spatialPanelAssets/spatialhost")
+    def spatialPanelOut = new File(spatialPanelOutRoot, "spatial-panel")
+    def legacyPanelOut = file("$projectDir/src/spatialhost/assets/spatial-panel")
     def spatialJniOut = file("$buildDir/generated/spatialJniLibs/spatialhost")
+    def spatialAarFiles = configurations.spatialSdkAar
+    inputs.dir(panelBundle).optional()
+    inputs.files(spatialAarFiles)
+    outputs.dir(spatialPanelOutRoot)
+    outputs.dir(spatialJniOut)
     doLast {
         if (!new File(panelBundle, 'index.html').isFile()) {
             throw new GradleException('Build the spatial panel bundle before assembling spatialhost.')
         }
-        delete(file("$projectDir/src/spatialhost/assets/spatial-panel"))
+        delete(legacyPanelOut)
+        delete(spatialPanelOut)
         copy {
             from(panelBundle)
-            into(file("$projectDir/src/spatialhost/assets/spatial-panel"))
+            into(spatialPanelOut)
         }
         copy {
-            from(zipTree(configurations.spatialSdkAar.singleFile)) {
+            from(zipTree(spatialAarFiles.singleFile)) {
                 include("jni/arm64-v8a/libopenxr_loader.so")
                 eachFile { fcd ->
                     fcd.relativePath = new org.gradle.api.file.RelativePath(true, "arm64-v8a", "libopenxr_loader.so")
@@ -72,7 +84,8 @@ function insertAfterDebugBuildType(contents, block) {
 }
 
 function patchGradle(contents) {
-  let updated = stripSpatialHostBlock(contents);
+  const lineEnding = contents.includes('\r\n') ? '\r\n' : '\n';
+  let updated = stripSpatialHostBlock(contents.replace(/\r\n/g, '\n'));
   updated = updated.replace(
     /\nandroid\.sourceSets\.spatialhost\.jniLibs\.srcDirs \+= \["\$buildDir\/generated\/spatialJniLibs\/homeproof"\][\s\S]*?tasks\.matching \{ it\.name == 'mergeSpatialhostAssets' \}\.configureEach \{\s*dependsOn\(tasks\.named\('i2SpatialPanelAssets'\)\)\s*\}\s*/g,
     '\n',
@@ -108,6 +121,12 @@ function patchGradle(contents) {
       'dependencies {\n    spatialhostImplementation("androidx.webkit:webkit:1.14.0")\n',
     );
   }
+  if (!updated.includes(SPATIAL_HOST_JUNIT_DEP)) {
+    updated = updated.replace(/dependencies\s*\{/, `dependencies {\n    ${SPATIAL_HOST_JUNIT_DEP}\n`);
+  }
+  if (!updated.includes(SPATIAL_HOST_JSON_DEP)) {
+    updated = updated.replace(/dependencies\s*\{/, `dependencies {\n    ${SPATIAL_HOST_JSON_DEP}\n`);
+  }
 
   if (!updated.includes('libthird-party_zlib_1_3_1_z.so')) {
     updated = updated.replace(
@@ -121,14 +140,14 @@ function patchGradle(contents) {
     );
   }
 
-  updated = updated.replace(
-    /\nandroid\.sourceSets\.spatialhost\.jniLibs\.srcDirs \+= \["\$buildDir\/generated\/spatialJniLibs\/spatialhost"\][\s\S]*?tasks\.configureEach \{ task ->\s*if \(task\.name == 'preSpatialhostBuild' \|\| task\.name == 'mergeSpatialhostAssets' \|\| task\.name == 'mergeSpatialhostJniLibFolders'\) \{\s*task\.dependsOn\(tasks\.named\('syncSpatialHostAssets'\)\)\s*\}\s*\}\s*/g,
-    '\n',
-  );
-  if (!updated.includes("tasks.register('syncSpatialHostAssets')")) {
+  const spatialHostTaskRegex =
+    /(?:android\.sourceSets\.spatialhost\.assets\.srcDirs \+= \["\$buildDir\/generated\/spatialPanelAssets\/spatialhost"\]\n)?android\.sourceSets\.spatialhost\.jniLibs\.srcDirs \+= \["\$buildDir\/generated\/spatialJniLibs\/spatialhost"\][\s\S]*?tasks\.configureEach \{ task ->\s*if \(task\.name == 'preSpatialhostBuild' \|\| task\.name == 'mergeSpatialhostAssets' \|\| task\.name == 'mergeSpatialhostJniLibFolders'\) \{\s*task\.dependsOn\(tasks\.named\('syncSpatialHostAssets'\)\)\s*\}\s*\}/;
+  if (spatialHostTaskRegex.test(updated)) {
+    updated = updated.replace(spatialHostTaskRegex, SYNC_SPATIAL_HOST_TASK.trimEnd());
+  } else if (!updated.includes("tasks.register('syncSpatialHostAssets')")) {
     updated = `${updated.trimEnd()}\n\n${SYNC_SPATIAL_HOST_TASK}\n`;
   }
-  return updated;
+  return lineEnding === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated;
 }
 
 function patchMainApplicationSource(source) {
@@ -191,12 +210,23 @@ function ensureSpatialHostIdsXml(idsXmlPath) {
 function installFiles(projectRoot, androidRoot, packageName) {
   const source = path.join(projectRoot, 'tools/quest/spatialhost');
   const target = path.join(androidRoot, 'app/src/spatialhost');
+  const testTarget = path.join(androidRoot, 'app/src/testSpatialhost');
   const packagePath = packageName.split('.');
-  const activity = path.join(target, 'java', ...packagePath, 'SpatialHostActivity.kt');
-  fs.mkdirSync(path.dirname(activity), { recursive: true });
-  const kotlin = fs.readFileSync(path.join(source, 'SpatialHostActivity.kt'), 'utf8');
-  fs.writeFileSync(activity, kotlin.replace(/^package .+$/m, `package ${packageName}`));
+  const javaDir = path.join(target, 'java', ...packagePath);
+  const testJavaDir = path.join(testTarget, 'java', ...packagePath);
+  fs.mkdirSync(javaDir, { recursive: true });
+  fs.mkdirSync(testJavaDir, { recursive: true });
+  for (const fileName of ['SpatialHostActivity.kt', 'SpatialHostLogic.kt']) {
+    const kotlin = fs.readFileSync(path.join(source, fileName), 'utf8');
+    fs.writeFileSync(path.join(javaDir, fileName), kotlin.replace(/^package .+$/m, `package ${packageName}`));
+  }
+  const testKotlin = fs.readFileSync(path.join(source, 'SpatialHostLogicTest.kt'), 'utf8');
+  fs.writeFileSync(
+    path.join(testJavaDir, 'SpatialHostLogicTest.kt'),
+    testKotlin.replace(/^package .+$/m, `package ${packageName}`),
+  );
   fs.copyFileSync(path.join(source, 'AndroidManifest.xml'), path.join(target, 'AndroidManifest.xml'));
+  fs.rmSync(path.join(target, 'assets', 'spatial-panel'), { recursive: true, force: true });
   ensureSpatialHostIdsXml(path.join(androidRoot, 'app/src/main/res/values/ids.xml'));
   const mainApplicationPath = path.join(androidRoot, 'app/src/main/java', ...packagePath, 'MainApplication.kt');
   if (fs.existsSync(mainApplicationPath)) {
