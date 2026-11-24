@@ -89,6 +89,19 @@ versioned under `native/quest-viro-renderer/`; its rebuild script is
 renderer artifacts and requires the pinned NDK and toolchain; do it only when
 the renderer itself is in scope.
 
+The spatial host is a third Quest build type, `spatialhost`, with application
+id suffix `.spatial`. Build the shared panel first, from `apps/i2-ide-prototype`,
+with `npm run build:spatial`. Then, from the Quest-generated
+`apps/i2-companion/android` directory:
+
+```powershell
+.\gradlew.bat assembleSpatialhost -I ..\tools\quest\short-cmake.gradle
+```
+
+That variant launches `SpatialHostActivity` only. It does not replace
+`assembleHomeproof` or `assembleDebug`. A phone check uses a separate Android
+tree generated without `QUEST_BUILD`.
+
 For a phone build, use a separate clean generated Android tree without
 `QUEST_BUILD=1`. In PowerShell remove the variable with
 `Remove-Item Env:QUEST_BUILD -ErrorAction SilentlyContinue` before prebuilding.

@@ -121,7 +121,18 @@ function patchMainApplicationSource(source) {
   const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
   let normalized = source.replace(/\r\n/g, '\n');
 
-  if (!normalized.includes('if (BuildConfig.IS_HOME_PROOF)')) {
+  // Expo invokes the last registered mod action first. Fold a spatial-host
+  // guard that already ran into the same React Native skip.
+  normalized = normalized.replace(
+    'if (BuildConfig.IS_SPATIAL_HOST) {',
+    'if (BuildConfig.IS_HOME_PROOF || BuildConfig.IS_SPATIAL_HOST) {'
+  );
+  normalized = normalized.replace(
+    'if (!BuildConfig.IS_SPATIAL_HOST) {',
+    'if (!BuildConfig.IS_HOME_PROOF && !BuildConfig.IS_SPATIAL_HOST) {'
+  );
+
+  if (!normalized.includes('if (BuildConfig.IS_HOME_PROOF')) {
     normalized = normalized.replace(
       '  override fun onCreate() {\n    super.onCreate()',
       [

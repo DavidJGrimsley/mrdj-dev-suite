@@ -1,0 +1,195 @@
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 500;
+  src: url("./fonts/SpaceGrotesk-Medium.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 700;
+  src: url("./fonts/SpaceGrotesk-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Rounded Mplus 1c";
+  font-style: normal;
+  font-weight: 400;
+  src: url("./fonts/MPLUSRounded1c-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Rounded Mplus 1c";
+  font-style: normal;
+  font-weight: 400;
+  src: url("./fonts/ellipsis-latin.ttf") format("truetype");
+  unicode-range: U+2026;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+}
+
+body {
+  background: #000000;
+  color: rgba(255, 255, 255, 0.8);
+  font-family: "Rounded Mplus 1c", sans-serif;
+}
+
+.spatial-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.spatial-panel[data-focused="true"] {
+  border-color: rgba(45, 212, 191, 0.48);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 16px;
+  border-bottom: 0.667px solid rgba(255, 255, 255, 0.06);
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.brand-glyph {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: #abefa3;
+  color: #0a0814;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brand-wordmark {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.03em;
+}
+
+.depth {
+  font-family: "Space Grotesk", sans-serif;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+
+.recenter {
+  margin-left: auto;
+  border: 0.667px solid rgba(45, 212, 191, 0.4);
+  border-radius: 10px;
+  background: transparent;
+  color: #2dd4bf;
+  padding: 7px 12px;
+  font: 500 12px "Space Grotesk", sans-serif;
+  cursor: pointer;
+}
+
+.recenter:hover:not(:disabled) {
+  background: rgba(45, 212, 191, 0.08);
+}
+
+.recenter:focus-visible {
+  outline: 2px solid #2dd4bf;
+  outline-offset: 2px;
+}
+
+.recenter:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.conversation {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+}
+
+.bubble {
+  max-width: 85%;
+  width: fit-content;
+  padding: 9px 13px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 20.8px;
+  overflow-wrap: anywhere;
+}
+
+.assistant {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.user {
+  align-self: flex-end;
+  background: #2dd4bf;
+  color: #06201d;
+}
+
+.notice {
+  margin: 0 16px 6px;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.notice--error {
+  color: #fda4af;
+}
+
+.debug-instrument {
+  margin: 0 16px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 0.667px solid rgba(45, 212, 191, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 11px;
+  line-height: 16px;
+  color: rgba(255, 255, 255, 0.72);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}

@@ -1,0 +1,39 @@
+.home-chat-composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 12px;
+  width: 100%;
+  flex-shrink: 0;
+  border-top: 0.667px solid rgba(255, 255, 255, 0.06);
+}
+.home-chat-composer input {
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 0;
+  padding: 10px 14px;
+  border: 0.667px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  outline: none;
+  background: rgba(255, 255, 255, 0.04);
+  color: white;
+  font: 13px 'Rounded Mplus 1c', sans-serif;
+  transition: border-color 0.15s;
+}
+.home-chat-composer input::placeholder { color: rgba(255, 255, 255, 0.25); }
+.home-chat-composer input:focus { border-color: rgba(45, 212, 191, 0.4); }
+.home-chat-composer button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 10px;
+  background: #2dd4bf;
+  cursor: pointer;
+}
+.home-chat-composer button:hover { opacity: 0.9; }
+.home-chat-composer button:focus-visible { outline: 2px solid #abefa3; outline-offset: 2px; }
+.home-chat-composer button:disabled { opacity: 0.55; cursor: default; }
