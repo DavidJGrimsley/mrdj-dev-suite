@@ -169,6 +169,42 @@ internal class BoundedChatState(
 
 internal data class HorizontalDir(val x: Float, val z: Float)
 
+internal data class Vec3(val x: Float, val y: Float, val z: Float)
+
+internal data class PanelPlacement(
+  val position: Vec3,
+  val forwardToViewer: HorizontalDir,
+)
+
+internal object PanelPlacementCalculator {
+  fun computeFrontPose(
+    viewerPos: Vec3,
+    viewerLookForward: Vec3,
+    distanceMeters: Float = SpatialHostConfig.WORKSPACE_DISTANCE_M,
+    belowEyeMeters: Float = SpatialHostConfig.PANEL_BELOW_EYE_M,
+    minEyeHeightMeters: Float = SpatialHostConfig.MIN_TRACKED_EYE_HEIGHT_M,
+  ): PanelPlacement? {
+    if (viewerPos.y <= minEyeHeightMeters) return null
+    val lookLength = YawFollower.horizontalLength(viewerLookForward.x, viewerLookForward.z)
+    if (lookLength < 0.001f) return null
+    val dirX = viewerLookForward.x / lookLength
+    val dirZ = viewerLookForward.z / lookLength
+    val targetPos = Vec3(
+      x = viewerPos.x + dirX * distanceMeters,
+      y = viewerPos.y - belowEyeMeters,
+      z = viewerPos.z + dirZ * distanceMeters,
+    )
+    val toViewerX = viewerPos.x - targetPos.x
+    val toViewerZ = viewerPos.z - targetPos.z
+    val toLength = YawFollower.horizontalLength(toViewerX, toViewerZ)
+    if (toLength < 0.001f) return null
+    return PanelPlacement(
+      position = targetPos,
+      forwardToViewer = HorizontalDir(toViewerX / toLength, toViewerZ / toLength),
+    )
+  }
+}
+
 internal class YawFollower(
   private val startThresholdRad: Float = SpatialHostConfig.YAW_START_THRESHOLD_RAD,
   private val settleThresholdRad: Float = SpatialHostConfig.YAW_SETTLE_THRESHOLD_RAD,

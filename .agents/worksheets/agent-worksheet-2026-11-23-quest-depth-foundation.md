@@ -1,6 +1,6 @@
 # Quest Depth foundation
 
-- Status: BLOCKED (on-headset Quest verification pending; Quest device in use by another task)
+- Status: READY_FOR_HEADSET_TEST (black-screen root cause diagnosed and fixed; rebuilt `app-spatialhost.apk`; on-headset install/verification deferred to user)
 - Task source: `project/agent/handoffs/2026-11-23-quest-depth-foundation.md`, Branch 1. Unmapped on the control roadmap.
 - Base: `928735bf75a607cd7d8c845ae96f2cda0f2ddbb4` on `feat/quest-depth-foundation` (handoff), parent `29a674d602f99b4954710c4d2fa461ba12aa27ec`.
 - Prior implementation commits: `08334c971a0938961e41d949ef4289fd7d0bf58c` (implementation), `79ec0afe71ea328405ff4423f5a34d06c2873b9e` (docs).
@@ -57,5 +57,53 @@ Deliver the Branch 1 minimal vertical slice on `feat/quest-depth-foundation` and
 
 ## Blockers and next action
 
-- **Blocker**: Quest 3S headset is in use by another task; on-device install, launch, controller/keyboard input, `PanelDisplayBase.imm` Send/Recenter/scroll behavior while `<input>` is focused, yaw-only facing & 90/180 deg walk-around / `onRecenter`, pause/resume, WebView error/crash recovery on device, and native Quest screenshots/logs remain **UNVERIFIED**.
-- **Next action**: When the Quest 3S is free, install `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk` (`com.mrdj.i2companion.spatial`), verify all Gate 4/5/7 items on headset, capture native Quest screenshots/logs to `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/generated/`, and verify whether `PanelDisplayBase.imm` clearing is needed on Quest 3S.
+- **Blocker**: Rebuilt `app-spatialhost.apk` has NOT been installed or launched on Quest 3S `3487C10J3706TQ` (active user session `pid 27110` left untouched).
+- **Next action**: User installs rebuilt `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk` (`com.mrdj.i2companion.spatial`) on Quest 3S `3487C10J3706TQ`, verifies panel visibility, cursor/controller hover+click (including overlay cursor visibility over the panel), virtual keyboard input, yaw-only facing / `onRecenter`, and pause/resume, and captures fresh `I2SpatialHost` logcat + native Quest screenshot if needed.
+
+## Black-screen investigation & fix (2026-11-24, `de69e74` -> rebuilt `spatialhost`)
+
+### Observed Quest 3S (`3487C10J3706TQ`) runtime state (`pid 27110`, `de69e74`)
+- **Headset left untouched**: Read-only queries only while `com.mrdj.i2companion.spatial/com.mrdj.i2companion.SpatialHostActivity` (`pid 27110`) remained foreground.
+- **Confirmed healthy XR + WebView substrate before fix**:
+  - OpenXR runtime session ran at 90 FPS (`Session Begin`, `User presence changed: true`, `VrFocusService: Immersive App = com.mrdj.i2companion.spatial`).
+  - Scene/layer creation succeeded (`AetherEntity` count = 3, `/aether/graphics/layers/count = 1`, `entity_mapped_count = 3`, `object_count = 3`). Note: `aether-27110-latest.log` also recorded `STATIONARY` reference space transitions.
+  - Virtual panel `Display 273` (`Window{ccc947e}`, `1197x889`, `HAS_DRAWN`, `FramesLatched: 16..25`) actively rendered HTML UI offscreen (`WebViewAssetLoader` / `MimeUtil` serving `.html`/`.js`/`.css`).
+- **Observed failure**: Headset view rendered completely black despite active `Display 273` latching and healthy OpenXR frame pacing.
+
+### Root cause verified in Meta Spatial SDK `0.15.0` binary & bytecode
+- **Underlay sort trap + transparent punch shader in empty void scene**:
+  - In `libMetaSpatialSDK.so`, `GraphicsHSR::createQuadLayer` (`0x10a3080`) propagates `enableHolePunching(true)` into `AetherLayer->holePunching_` (`[layer+0x5c]`).
+  - `AetherManager::sortActiveLayers()` (`0x14c7d6c..0x14c7d84`, comparator `0x14cb3e4..0x14cb400`) forces `sortKey = -127` (compositor underlay **behind** `ProjectionLayer`) whenever `holePunching_ != 0`, ignoring `layer.setZIndex(1)`. When `holePunching_ == 0`, it assigns `sortKey = +1` (compositor overlay **in front of** `ProjectionLayer`).
+  - Meanwhile in `meta-spatial-sdk` `0.15.0` `classes.jar`, `UIPanelRenderOptions.applyTo()` leaves `PanelConfigOptions.enableTransparent = true`, causing `PanelShapeConfig.generateSceneMeshCreator()` to downgrade `PanelShapeLayerBlendType.OPAQUE` to `MASKED` (`AlphaMode.MASKED_HOLE_PUNCH`, `SceneMaterial.HOLE_PUNCH_PANEL_ALPHA_SHADER`), and `PanelShape.<init>` binds a zero-alpha `SceneTexture(Color.valueOf(0))`.
+  - Unlike `HomeProofSpatialActivity` (which renders 3D `mist` / `grabPill` / `grabHit` meshes in `ProjectionLayer`, implements `onVRReady()`, enables `domStorageEnabled = true`, and attaches `WebChromeClient`), `SpatialHostActivity` has an empty black void `ProjectionLayer` and no 3D meshes, so an underlay (`sortKey = -127`) with `ProjectionLayer` covering the framebuffer left the panel invisible behind opaque black cleared pixels (or unpunched when no 3D punch geometry overlapped).
+- **Hypothesis / secondary resilience factors (not independently isolated on headset)**: Missing `Visible(true)` on `panelEntity`, missing `onVRReady()` placement hook, missing `onPause()` -> `onResume()` re-placement (`STATIONARY` refspace/sleep recovery), and `domStorageEnabled = false` / unlogged WebView subresource or console diagnostics.
+
+### Fixes applied
+- [`apps/i2-companion/tools/quest/spatialhost/SpatialHostActivity.kt`](apps/i2-companion/tools/quest/spatialhost/SpatialHostActivity.kt):
+  - Changed `scene.enableHolePunching(true)` -> `scene.enableHolePunching(false)` in `onSceneReady()` so `PanelSceneObject.layer` renders as a `sortKey = +1` compositor overlay in front of the empty void `ProjectionLayer` (without changing `UIPanelSettings` to unverified `PanelCreator` internals).
+  - Added `Visible(true)` component to `panelEntity`.
+  - Added `override fun onVRReady()` to place panel immediately once VR is ready if `!hasPlaced`.
+  - Added `pausedWhileRunning` tracking across `onPause()`/`onResume()` to queue recenter (`resume_recenter_queued`) and invalidate `hostWebView` on resume.
+  - Enabled `domStorageEnabled = true`, added `WebChromeClient.onConsoleMessage` (`panel_console`), logged `panel_page_started` / `panel_page_finished` (`view?.setBackgroundColor(PANEL_BACKGROUND)` + invalidate), and logged non-main-frame subresource errors (`panel_subresource_error`, `panel_subresource_http_error`).
+  - Used `PanelPlacementCalculator.computeFrontPose` in `placeInFrontOfViewer()`, plus structured logs (`vr_ready`, `panel_setup_complete`, `scene_ready`, `viewer_pose_untracked`, `placed_panel`).
+- [`apps/i2-companion/tools/quest/spatialhost/SpatialHostLogic.kt`](apps/i2-companion/tools/quest/spatialhost/SpatialHostLogic.kt) & [`apps/i2-companion/tools/quest/spatialhost/SpatialHostLogicTest.kt`](apps/i2-companion/tools/quest/spatialhost/SpatialHostLogicTest.kt):
+  - Extracted pure `Vec3`, `PanelPlacement`, and `PanelPlacementCalculator.computeFrontPose()` and added JVM regression test `panelPlacementPlacesInFrontAndFacesViewer`.
+- [`apps/i2-companion/tests/quest-spatial-host.test.ts`](apps/i2-companion/tests/quest-spatial-host.test.ts):
+  - Added source/config regression assertions for `scene.enableHolePunching(false)`, `!scene.enableHolePunching(true)`, `Visible(true)`, `override fun onVRReady()`, `WebChromeClient`, `onConsoleMessage`, and `view?.setBackgroundColor(PANEL_BACKGROUND)`.
+
+### Tradeoff & what remains UNVERIFIED on headset
+- **Known overlay cursor tradeoff**: Verified in `meta-spatial-sdk-isdk` `0.15.0` `IsdkDefaultCursorSystem` (`classes.jar`) that the 3D cursor (`singleSidedQuad`) and ray laser (`box`) render as `SceneMesh` objects in `ProjectionLayer`. With `scene.enableHolePunching(false)` (`sortKey = +1` overlay), the 3D cursor dot may render behind the overlay quad over the panel surface while laser edges and DOM `:hover`/`:focus` still apply — needs on-headset evaluation to decide whether to switch to `PanelCreator` (`enableTransparent = false`) + underlay later.
+- **Unverified on Quest 3S**: Rebuilt `app-spatialhost.apk` installation, actual visual panel appearance, panel orientation (`+Z` look direction), yaw tracking / walk-around / `onRecenter`, controller ray hover/click & cursor visibility over the panel, virtual keyboard open & `PanelDisplayBase.imm` behavior while `<input>` holds focus, pause/resume recenter, and live `I2SpatialHost` logcat output (`panel_setup_complete`, `vr_ready`, `placed_panel`, `panel_page_finished`, `panel_console`).
+
+### Validation results (after final edits, 2026-11-24)
+- `apps/i2-companion`:
+  - `QUEST_BUILD=1 npx expo prebuild --platform android --no-install`: PASS
+  - `npm run test:unit`: PASS (`35/35`, 0 fail, 0 skipped)
+  - `npm run typecheck`: PASS (`0` errors)
+  - `npm run lint`: PASS (`eslint`: `0` errors, 10 pre-existing warnings; `prettier -c`: clean)
+  - `.\gradlew.bat :app:testSpatialhostUnitTest :app:assembleSpatialhost :app:assembleHomeproof :app:assembleDebug -I ..\tools\quest\short-cmake.gradle --console=plain`: PASS (`BUILD SUCCESSFUL`)
+    - `:app:testSpatialhostUnitTest`: PASS (`4/4` in `SpatialHostLogicTest`: `originAndPanelAssetScopeIsolateSpatialPanel`, `yawFollowerUsesHysteresisAndSettlesWithinOneDegree`, `boundedChatStateNeverExceedsSnapshotCap`, `panelPlacementPlacesInFrontAndFacesViewer`)
+    - `app-spatialhost.apk`: `195,866,955` B (`openxr_sha256=4eb8b73a8d3e7eed03abd28b7c42fc39de9c1e4ee6a50173d4ad3efaf9b83b97`, `spatial_assets=7`, `homeproof_assets=0`, `infie_assets=0`, `font_assets=0`)
+    - `app-homeproof.apk`: `200,475,864` B (`openxr_sha256=4eb8b73a...`, `spatial_assets=0`, `homeproof_assets=1`, `infie_assets=1`, `font_assets=6`)
+    - `app-debug.apk`: `174,675,449` B (`openxr_sha256=5a685337...`, Viro intact)
+- Note: Existing `npm run expo-doctor` still reports 20/21 PASS, 1/21 FAIL (known 6 pre-existing Expo SDK 57 patch mismatches documented in `docs/quest/AGENT_WORKFLOW.md`).

@@ -310,6 +310,13 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     'utf8'
   );
   assert.match(activity, /class SpatialHostActivity : AppSystemActivity\(\)/);
+  assert.match(activity, /scene\.enableHolePunching\(false\)/);
+  assert.doesNotMatch(activity, /scene\.enableHolePunching\(true\)/);
+  assert.match(activity, /Visible\(true\)/);
+  assert.match(activity, /override fun onVRReady\(\)/);
+  assert.match(activity, /WebChromeClient/);
+  assert.match(activity, /onConsoleMessage/);
+  assert.match(activity, /view\?\.setBackgroundColor\(PANEL_BACKGROUND\)/);
   assert.match(activity, /WebViewFeature\.WEB_MESSAGE_LISTENER/);
   assert.match(activity, /addWebMessageListener/);
   assert.match(logic, /const val ASSET_HOST = "appassets\.androidplatform\.net"/);

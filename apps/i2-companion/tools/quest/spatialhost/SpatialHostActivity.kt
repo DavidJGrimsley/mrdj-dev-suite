@@ -11,7 +11,9 @@ import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -49,6 +51,7 @@ import com.meta.spatial.toolkit.Transform
 import com.meta.spatial.toolkit.UIPanelRenderOptions
 import com.meta.spatial.toolkit.UIPanelSettings
 import com.meta.spatial.toolkit.ViewPanelRegistration
+import com.meta.spatial.toolkit.Visible
 import com.meta.spatial.vr.VRFeature
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -93,7 +96,8 @@ class SpatialHostActivity : AppSystemActivity() {
   private var webMessageListenerAttached = false
   private var replyProxy: JavaScriptReplyProxy? = null
   private var hasPlaced = false
-  private var loggedTrackingStart = false
+  private var loggedUntrackedPose = false
+  private var pausedWhileRunning = false
   private val recenterRequested = AtomicBoolean(false)
   private val yawFollower = YawFollower()
   private val faceUserSystem = FaceUserSystem()
@@ -111,10 +115,19 @@ class SpatialHostActivity : AppSystemActivity() {
 
   override fun onResume() {
     super.onResume()
-    hostWebView?.onResume()
+    if (pausedWhileRunning) {
+      pausedWhileRunning = false
+      recenterRequested.set(true)
+      Log.i(TAG, "resume_recenter_queued")
+    }
+    hostWebView?.apply {
+      onResume()
+      invalidate()
+    }
   }
 
   override fun onPause() {
+    pausedWhileRunning = true
     faceUserSystem.resetTimer()
     hostWebView?.let { webView ->
       val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -122,6 +135,14 @@ class SpatialHostActivity : AppSystemActivity() {
       webView.onPause()
     }
     super.onPause()
+  }
+
+  override fun onVRReady() {
+    super.onVRReady()
+    Log.i(TAG, "vr_ready")
+    if (!hasPlaced) {
+      placeInFrontOfViewer("onVRReady")
+    }
   }
 
   override fun onRecenter(isUserInitiated: Boolean) {
@@ -155,13 +176,24 @@ class SpatialHostActivity : AppSystemActivity() {
             input = PanelInputOptions(),
           )
         },
-        panelSetupWithRootView = { rootView, sceneObject, _ ->
+        panelSetupWithRootView = { rootView, sceneObject, entity ->
           panelSceneObject = sceneObject
           rootView.setBackgroundColor(PANEL_BACKGROUND)
           sceneObject.display?.presentation?.window?.setBackgroundDrawable(
             ColorDrawable(PANEL_BACKGROUND),
           )
-          applyPanelLayerZIndex(sceneObject)
+          val zIndexApplied = applyPanelLayerZIndex(sceneObject)
+          val entityVisible = if (entity.hasComponent<Visible>()) {
+            entity.getComponent<Visible>().isVisible
+          } else {
+            null
+          }
+          Log.i(
+            TAG,
+            "panel_setup_complete entityId=${entity.id} hasLayer=${sceneObject.layer != null} " +
+              "hasDisplay=${sceneObject.display != null} zIndexApplied=$zIndexApplied " +
+              "holePunching=false visible=$entityVisible",
+          )
         },
       ),
     )
@@ -170,7 +202,10 @@ class SpatialHostActivity : AppSystemActivity() {
   override fun onSceneReady() {
     super.onSceneReady()
     scene.setReferenceSpace(ReferenceSpace.LOCAL_FLOOR)
-    scene.enableHolePunching(true)
+    // Keep compositor quad as an overlay (sortKey +1 after ProjectionLayer) rather than
+    // an underlay (holePunching=true forces sortKey -127 while UIPanelSettings leaves
+    // enableTransparent=true, and this empty void scene has no 3D occluders).
+    scene.enableHolePunching(false)
     scene.setLightingEnvironment(
       ambientColor = Vector3(1.15f, 1.20f, 1.28f),
       sunColor = Vector3(1.65f, 1.65f, 1.65f),
@@ -188,8 +223,13 @@ class SpatialHostActivity : AppSystemActivity() {
     panelEntity = Entity.create(
       Panel(R.id.spatial_host_panel),
       Transform(initialPose),
+      Visible(true),
     )
-    Log.i(TAG, "scene_ready referenceSpace=LOCAL_FLOOR")
+    Log.i(
+      TAG,
+      "scene_ready referenceSpace=LOCAL_FLOOR holePunching=false " +
+        "initialPos=${initialPose.t.x},${initialPose.t.y},${initialPose.t.z}",
+    )
   }
 
   override fun onDestroy() {
@@ -255,7 +295,7 @@ class SpatialHostActivity : AppSystemActivity() {
       .build()
     webView.settings.apply {
       javaScriptEnabled = true
-      domStorageEnabled = false
+      domStorageEnabled = true
       allowFileAccess = false
       allowContentAccess = false
       @Suppress("DEPRECATION")
@@ -267,6 +307,18 @@ class SpatialHostActivity : AppSystemActivity() {
       cacheMode = WebSettings.LOAD_NO_CACHE
       setGeolocationEnabled(false)
       setSupportMultipleWindows(false)
+    }
+    webView.webChromeClient = object : WebChromeClient() {
+      override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+        if (consoleMessage != null) {
+          Log.i(
+            TAG,
+            "panel_console level=${consoleMessage.messageLevel()} " +
+              "line=${consoleMessage.lineNumber()} msg=${consoleMessage.message()}",
+          )
+        }
+        return super.onConsoleMessage(consoleMessage)
+      }
     }
     webView.webViewClient = object : WebViewClient() {
       override fun shouldInterceptRequest(
@@ -285,12 +337,20 @@ class SpatialHostActivity : AppSystemActivity() {
 
       override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
         replyProxy = null
+        Log.i(TAG, "panel_page_started url=${url ?: ""}")
         super.onPageStarted(view, url, favicon)
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
+        view?.setBackgroundColor(PANEL_BACKGROUND)
         view?.requestFocus()
+        view?.invalidate()
+        panelContainer?.invalidate()
+        Log.i(
+          TAG,
+          "panel_page_finished url=${url ?: ""} size=${view?.width ?: 0}x${view?.height ?: 0}",
+        )
       }
 
       override fun onReceivedError(
@@ -302,6 +362,11 @@ class SpatialHostActivity : AppSystemActivity() {
           replyProxy = null
           Log.e(TAG, "panel_load_failed code=${error.errorCode}")
           showUnavailable(view)
+        } else {
+          Log.w(
+            TAG,
+            "panel_subresource_error path=${request.url.path ?: ""} code=${error.errorCode}",
+          )
         }
       }
 
@@ -314,6 +379,11 @@ class SpatialHostActivity : AppSystemActivity() {
           replyProxy = null
           Log.e(TAG, "panel_http_error status=${errorResponse.statusCode}")
           showUnavailable(view)
+        } else {
+          Log.w(
+            TAG,
+            "panel_subresource_http_error path=${request.url.path ?: ""} status=${errorResponse.statusCode}",
+          )
         }
       }
 
@@ -516,44 +586,47 @@ class SpatialHostActivity : AppSystemActivity() {
     val panel = panelEntity ?: return false
     if (!panel.hasComponent<Transform>()) return false
     val viewer = scene.getViewerPose()
-    if (!viewerIsTracked(viewer)) return false
     val look = viewer.q * Vector3(0f, 0f, 1f)
-    val lookLength = YawFollower.horizontalLength(look.x, look.z)
-    if (lookLength < 0.001f) return false
-    val dirX = look.x / lookLength
-    val dirZ = look.z / lookLength
-    val targetPos = Vector3(
-      viewer.t.x + dirX * SpatialHostConfig.WORKSPACE_DISTANCE_M,
-      viewer.t.y - SpatialHostConfig.PANEL_BELOW_EYE_M,
-      viewer.t.z + dirZ * SpatialHostConfig.WORKSPACE_DISTANCE_M,
+    val placement = PanelPlacementCalculator.computeFrontPose(
+      viewerPos = Vec3(viewer.t.x, viewer.t.y, viewer.t.z),
+      viewerLookForward = Vec3(look.x, look.y, look.z),
     )
-    val toViewerX = viewer.t.x - targetPos.x
-    val toViewerZ = viewer.t.z - targetPos.z
-    val toLength = YawFollower.horizontalLength(toViewerX, toViewerZ)
-    if (toLength < 0.001f) return false
+    if (placement == null) {
+      if (!loggedUntrackedPose && !viewerIsTracked(viewer)) {
+        loggedUntrackedPose = true
+        Log.i(
+          TAG,
+          "viewer_pose_untracked trigger=$trigger viewer=${viewer.t.x},${viewer.t.y},${viewer.t.z}",
+        )
+      }
+      return false
+    }
+    loggedUntrackedPose = false
+    val targetPos = Vector3(placement.position.x, placement.position.y, placement.position.z)
+    val toViewerX = placement.forwardToViewer.x
+    val toViewerZ = placement.forwardToViewer.z
+    val toLength = 1f
     val face = Quaternion.fromDirection(toViewerX / toLength, 0f, toViewerZ / toLength)
       .removePitchAndRoll()
       .normalize()
     panel.setComponent(Transform(Pose(targetPos, face)))
     yawFollower.reset()
     hasPlaced = true
-    if (!loggedTrackingStart) {
-      loggedTrackingStart = true
-      val panelForward = face * Vector3(0f, 0f, 1f)
-      val forwardLength = YawFollower.horizontalLength(panelForward.x, panelForward.z)
-      val dot = if (forwardLength < 0.001f) {
-        0f
-      } else {
-        (panelForward.x / forwardLength) * (toViewerX / toLength) +
-          (panelForward.z / forwardLength) * (toViewerZ / toLength)
-      }
-      Log.i(
-        TAG,
-        "tracking_started trigger=$trigger viewerForward=$dirX,0,$dirZ " +
-          "panelForward=${panelForward.x / forwardLength.coerceAtLeast(0.001f)},0," +
-          "${panelForward.z / forwardLength.coerceAtLeast(0.001f)} dot=$dot",
-      )
+    val panelForward = face * Vector3(0f, 0f, 1f)
+    val forwardLength = YawFollower.horizontalLength(panelForward.x, panelForward.z)
+    val dot = if (forwardLength < 0.001f) {
+      0f
+    } else {
+      (panelForward.x / forwardLength) * placement.forwardToViewer.x +
+        (panelForward.z / forwardLength) * placement.forwardToViewer.z
     }
+    Log.i(
+      TAG,
+      "placed_panel trigger=$trigger viewer=${viewer.t.x},${viewer.t.y},${viewer.t.z} " +
+        "pos=${targetPos.x},${targetPos.y},${targetPos.z} " +
+        "panelForward=${panelForward.x / forwardLength.coerceAtLeast(0.001f)},0," +
+        "${panelForward.z / forwardLength.coerceAtLeast(0.001f)} dot=$dot",
+    )
     return true
   }
 
@@ -571,13 +644,14 @@ class SpatialHostActivity : AppSystemActivity() {
       .normalize()
   }
 
-  private fun applyPanelLayerZIndex(sceneObject: PanelSceneObject) {
-    val layer = sceneObject.layer ?: return
+  private fun applyPanelLayerZIndex(sceneObject: PanelSceneObject): Boolean {
+    val layer = sceneObject.layer ?: return false
     layer.setZIndex(SpatialHostConfig.PANEL_LAYER_Z_INDEX)
     if (!panelLayerConfigured) {
       panelLayerConfigured = true
       Log.i(TAG, "panel_layer_configured zIndex=${SpatialHostConfig.PANEL_LAYER_Z_INDEX}")
     }
+    return true
   }
 
   private inner class FaceUserSystem : SystemBase() {

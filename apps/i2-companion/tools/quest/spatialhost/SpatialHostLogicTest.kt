@@ -159,4 +159,36 @@ class SpatialHostLogicTest {
     val sixDeg = (6.0 * PI / 180.0).toFloat()
     assertNull(follower.stepDirection(fx, fz, sin(PI.toFloat() / 2f - sixDeg), cos(PI.toFloat() / 2f - sixDeg), dt))
   }
+
+  @Test
+  fun panelPlacementPlacesInFrontAndFacesViewer() {
+    // Untracked origin pose keeps initial spawn pose
+    assertNull(
+      PanelPlacementCalculator.computeFrontPose(
+        viewerPos = Vec3(0f, 0f, 0f),
+        viewerLookForward = Vec3(0f, 0f, 1f),
+      ),
+    )
+    // Pure vertical look has no horizontal forward vector
+    assertNull(
+      PanelPlacementCalculator.computeFrontPose(
+        viewerPos = Vec3(0f, 1.4f, 0f),
+        viewerLookForward = Vec3(0f, 1f, 0f),
+      ),
+    )
+    val placed = PanelPlacementCalculator.computeFrontPose(
+      viewerPos = Vec3(0.5f, 1.50f, -0.25f),
+      viewerLookForward = Vec3(1f, -0.3f, 1f),
+    )
+    assertNotNull(placed)
+    val nonNull = placed!!
+    val dx = nonNull.position.x - 0.5f
+    val dz = nonNull.position.z - (-0.25f)
+    val dist = YawFollower.horizontalLength(dx, dz)
+    assertEquals(SpatialHostConfig.WORKSPACE_DISTANCE_M, dist, 0.001f)
+    assertEquals(1.50f - SpatialHostConfig.PANEL_BELOW_EYE_M, nonNull.position.y, 0.001f)
+    // Panel +Z forward points back toward viewer (opposite horizontal look)
+    val dotWithLook = (dx / dist) * nonNull.forwardToViewer.x + (dz / dist) * nonNull.forwardToViewer.z
+    assertEquals(-1f, dotWithLook, 0.001f)
+  }
 }
