@@ -1,6 +1,6 @@
 # Quest Depth foundation
 
-- Status: READY_FOR_HEADSET_TEST (black-screen root cause diagnosed and fixed; rebuilt `app-spatialhost.apk`; on-headset install/verification deferred to user)
+- Status: ACTIVE (7af1997 stayed an entirely black world when worn. Compositor options are now set before PanelShape init. Worn visibility of this build is not proven.)
 - Task source: `project/agent/handoffs/2026-11-23-quest-depth-foundation.md`, Branch 1. Unmapped on the control roadmap.
 - Base: `928735bf75a607cd7d8c845ae96f2cda0f2ddbb4` on `feat/quest-depth-foundation` (handoff), parent `29a674d602f99b4954710c4d2fa461ba12aa27ec`.
 - Prior implementation commits: `08334c971a0938961e41d949ef4289fd7d0bf58c` (implementation), `79ec0afe71ea328405ff4423f5a34d06c2873b9e` (docs).
@@ -107,3 +107,49 @@ Deliver the Branch 1 minimal vertical slice on `feat/quest-depth-foundation` and
     - `app-homeproof.apk`: `200,475,864` B (`openxr_sha256=4eb8b73a...`, `spatial_assets=0`, `homeproof_assets=1`, `infie_assets=1`, `font_assets=6`)
     - `app-debug.apk`: `174,675,449` B (`openxr_sha256=5a685337...`, Viro intact)
 - Note: Existing `npm run expo-doctor` still reports 20/21 PASS, 1/21 FAIL (known 6 pre-existing Expo SDK 57 patch mismatches documented in `docs/quest/AGENT_WORKFLOW.md`).
+
+## Black world retry (2026-11-30)
+
+The user wore installed Spatial host commit `7af1997` and still saw an entirely black world. That observation falsifies `7af1997` as a complete fix. This section does not claim the new build is visible in the headset.
+
+### Facts
+
+- `7af1997` called `scene.enableHolePunching(false)` and `SceneLayer.setZIndex(1)` after the panel existed. Registration was `ViewPanelRegistration`. In Spatial SDK 0.15.0 that type builds `PanelConfigOptions` from `UIPanelSettings` and does not run `PanelRegistration` config modifiers.
+- Bytecode in `meta-spatial-sdk-0.15.0` and `meta-spatial-sdk-toolkit-0.15.0`:
+  - `UIPanelRenderOptions.applyTo` writes `LayerConfig` with `zIndex` 0 and does not change `enableTransparent`.
+  - `PanelShape.createLayer` calls `setZIndex` only when `LayerConfig.zIndex != 0`.
+  - `PanelShapeConfig` defaults `enableTransparent` to true. `generateSceneMeshCreator` then changes blend `OPAQUE` to `MASKED` and selects the alpha hole-punch shader. With `enableTransparent` false, feather false, and blend `OPAQUE`, it selects `AlphaMode.HOLE_PUNCH` and `HOLE_PUNCH_SHADER` (full-quad punch).
+  - Base `PanelRegistration.panelCreator` runs the init lambda, then `configOptions()` (applies config modifiers), then constructs `PanelSceneObject`. That constructor calls `PanelShapeConfig.init()` before `PanelShape`.
+  - `config` and `panel` are extension lambdas. A two-parameter lambda does not compile.
+- Official docs fetched 2026-11-30 with `metavr docs` (category `SPATIAL_SDK`): `OPAQUE` ignores texture alpha and `MASKED` cuts out by alpha (`documentation/spatial-sdk/spatial-sdk-2dpanel-layers.md`, page `last_updated` 2026-04-22). The advanced hole-punch sample uses `LayerConfig` `zIndex = -1`. `LayerConfig` in reference `v0.15.0` defaults `zIndex` to 0 and says higher values render on top.
+- HomeProof, phone, and Viro sources were not changed. HomeProof still uses `ViewPanelRegistration`, `enableHolePunching(true)`, and runtime `zIndex` 1.
+- An older offscreen capture, `generated/quest-webview-live.png`, shows the spatial UI drawing. It is not a worn capture and was not taken this session.
+- Placement code is unchanged: `LOCAL_FLOOR`, initial pose 1.40 m forward, yaw-only follower, untracked eye height rejected.
+
+### Hypothesis, not headset-proven
+
+The black world is consistent with an underlay whose reveal punch was turned off, and with a masked alpha punch of a transparent surface. This build sets `enableTransparent = false`, blend `OPAQUE`, feather false, and `LayerConfig.zIndex = 1` before `PanelShape` init, and turns `scene.enableHolePunching(true)` back on. An overlay at z-index 1, or a full-quad punch of a remaining underlay, should show the opaque panel. Neither path has been seen on the Quest.
+
+### Code
+
+- `apps/i2-companion/tools/quest/spatialhost/SpatialHostActivity.kt`: `PanelRegistration` receiver lambda; `configurePanelForCompositor` before construction; hole punching on. Runtime `setZIndex(1)` and opaque `#0A0814` backgrounds stay.
+- `apps/i2-companion/tests/quest-spatial-host.test.ts`: asserts hole punching on, `enableTransparent = false`, creation-time z-index, and `PanelRegistration` rather than `ViewPanelRegistration`.
+
+### Checks (2026-11-30)
+
+- `npm --prefix apps/i2-companion run test:unit`: PASS, 35/35, 0 fail.
+- `npm --prefix apps/i2-companion run typecheck`: PASS.
+- `npx mds doctor --fast apps/i2-companion`: PASS, 0 errors, 1 warning (`seo metadata` missing sitemap/robots). Lint and typecheck passed inside doctor.
+- `git diff --check`: no whitespace errors. Git warned that the worksheet LF will be normalized to CRLF.
+- `QUEST_BUILD=1 npx expo prebuild --platform android --no-install`: PASS. The first Gradle compile failed on the registration lambda shape; the receiver form above compiled.
+- `.\gradlew.bat :app:testSpatialhostUnitTest :app:assembleSpatialhost :app:assembleHomeproof :app:assembleDebug -I ..\tools\quest\short-cmake.gradle --console=plain`: `BUILD SUCCESSFUL` in 28s.
+  - `SpatialHostLogicTest`: 4 tests, 0 failures (`originAndPanelAssetScopeIsolateSpatialPanel`, `yawFollowerUsesHysteresisAndSettlesWithinOneDegree`, `boundedChatStateNeverExceedsSnapshotCap`, `panelPlacementPlacesInFrontAndFacesViewer`).
+  - `app-spatialhost.apk`: 195,866,651 bytes, SHA-256 `b047e843d50629764f00af5144c33479a125f098b4b33992e92db062448a1312`, `assets/spatial-panel` entries 7, no `assets/infie`, OpenXR loader SHA-256 `4eb8b73a8d3e7eed03abd28b7c42fc39de9c1e4ee6a50173d4ad3efaf9b83b97`.
+  - `app-homeproof.apk`: 200,475,564 bytes, SHA-256 `51fd3b2d7d8c19817c4be8d44364a36b3bf4eb743cdb251381f4217ec623faa2`, includes `assets/infie/infie-mist.glb`, same Spatial SDK OpenXR loader hash.
+  - `app-debug.apk`: 174,675,149 bytes, SHA-256 `f97d61e9a6f4e60f03baaac7cd34a7e44cf30d24329a9553bcdbe4e214a68f69`, Viro OpenXR loader SHA-256 `5a6853378430b2cbb75ec34a14e7494ed49cb248e516adfa9fe6bd7032eb7750`.
+- `res/raw/assets_infie_*.glb` is in both spatialhost and homeproof. That is the main resource set, not the homeproof `assets/infie` pack.
+
+### Install and remaining proof
+
+- Device check and `metavr app install --replace` for `com.mrdj.i2companion.spatial` are recorded after this commit.
+- Still unproven on Quest 3S: worn panel visibility, facing, yaw follow, recenter, controller hit testing, and the virtual keyboard. Do not treat this build as resolved until someone wears it. No new screenshot was taken.

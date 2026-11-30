@@ -310,8 +310,12 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     'utf8'
   );
   assert.match(activity, /class SpatialHostActivity : AppSystemActivity\(\)/);
-  assert.match(activity, /scene\.enableHolePunching\(false\)/);
-  assert.doesNotMatch(activity, /scene\.enableHolePunching\(true\)/);
+  assert.match(activity, /scene\.enableHolePunching\(true\)/);
+  assert.doesNotMatch(activity, /scene\.enableHolePunching\(false\)/);
+  assert.match(activity, /options\.enableTransparent = false/);
+  assert.match(activity, /layerConfig\.zIndex = SpatialHostConfig\.PANEL_LAYER_Z_INDEX/);
+  assert.match(activity, /PanelRegistration\(R\.id\.spatial_host_panel\)/);
+  assert.doesNotMatch(activity, /ViewPanelRegistration/);
   assert.match(activity, /Visible\(true\)/);
   assert.match(activity, /override fun onVRReady\(\)/);
   assert.match(activity, /WebChromeClient/);
