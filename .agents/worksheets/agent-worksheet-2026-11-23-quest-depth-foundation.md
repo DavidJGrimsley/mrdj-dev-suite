@@ -151,5 +151,7 @@ The black world is consistent with an underlay whose reveal punch was turned off
 
 ### Install and remaining proof
 
-- Device check and `metavr app install --replace` for `com.mrdj.i2companion.spatial` are recorded after this commit.
+- Commit: `5d5027b80ba957ae87f36d03fa2ff3e6eeceef0e` (`fix(spatialhost): configure the panel layer before PanelShape init`).
+- Device check once, after the build: `metavr device list --json` returned `[]`. Quest 3S serial `3487C10J3706TQ` was not connected, so it was not installed. No second poll.
+- APK left ready: `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk`, SHA-256 `b047e843d50629764f00af5144c33479a125f098b4b33992e92db062448a1312`. App data was not cleared.
 - Still unproven on Quest 3S: worn panel visibility, facing, yaw follow, recenter, controller hit testing, and the virtual keyboard. Do not treat this build as resolved until someone wears it. No new screenshot was taken.
