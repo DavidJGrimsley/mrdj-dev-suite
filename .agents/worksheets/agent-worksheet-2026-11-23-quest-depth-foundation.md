@@ -168,3 +168,8 @@ The black world is consistent with an underlay whose reveal punch was turned off
 - Expo prebuild, the Spatial host, Home proof and Viro debug APK builds, four native JVM tests, all 35 companion unit tests, lint, typecheck, and `mds doctor --fast` passed. Doctor reported the existing web metadata warning.
 - Installed and launched `com.mrdj.i2companion.spatial` on Quest 3S `3487C10J3706TQ`. Installed and built APK SHA-256 matched: `86406598b298b95e218a99fbc4a83732b0c5822ff9ae551cb19d5283e9fd4e18`. Device logs confirmed `mode=mesh hasLayer=false hasDisplay=true`, panel placement, page load, and `panel_bridge_ready`. With the target activity in the foreground, the headset rendered the Home panel with the Infie greeting, Recenter, and the chat field.
 - A worn interaction test is still needed for controller hits, keyboard, text submission via controller, walking around the panel, and pause/resume.
+
+## Hand input permission (2026-12-01)
+
+- The user saw hand outlines but could not point at the panel. The installed Spatial host declared the optional hand-tracking feature but did not request Quest's `com.oculus.permission.HAND_TRACKING` permission.
+- Added the permission to the Spatial host manifest and installed the rebuilt **i²** APK. The device APK matched the local build and Android reported `granted=true`. The headset was asleep during remote verification, so hand pointing, pinch selection, and physical controller interaction still need a worn test.
