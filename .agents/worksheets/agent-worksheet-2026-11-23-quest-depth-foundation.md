@@ -1,6 +1,6 @@
 # Quest Depth foundation
 
-- Status: ACTIVE (5d5027b is installed on Quest 3S and the APK hash matches. Startup ran while the headset was doffed and the display was off. Worn visibility is not proven.)
+- Status: ACTIVE (black-screen startup fixed and panel visible on Quest 3S; worn controller, keyboard, and movement checks pending).
 - Task source: `project/agent/handoffs/2026-11-23-quest-depth-foundation.md`, Branch 1. Unmapped on the control roadmap.
 - Base: `928735bf75a607cd7d8c845ae96f2cda0f2ddbb4` on `feat/quest-depth-foundation` (handoff), parent `29a674d602f99b4954710c4d2fa461ba12aa27ec`.
 - Prior implementation commits: `08334c971a0938961e41d949ef4289fd7d0bf58c` (implementation), `79ec0afe71ea328405ff4423f5a34d06c2873b9e` (docs).
@@ -160,3 +160,11 @@ The black world is consistent with an underlay whose reveal punch was turned off
 - Same second, pid 18433: `Failed to get next predicted state for spatial view`, `updateBegin(frameContext) = ErrorNotReady -32`, `ErrorNotFound -25`. About a minute later, system logs say `screen is: OFF`, `PT is: OFF`, and `Skipping LSG update due to device being doffed`.
 - That startup does not show the worn black world. The panel is created in `onSceneReady`, and that callback had not logged while the display was off. No further code change was made from this trace. The compositor change is still unproven on a worn headset.
 - Still unproven: worn panel visibility, facing, yaw follow, recenter, controller hits, and the virtual keyboard. Do not treat the black world as fixed. No further status polling after this dump.
+
+## Black-screen fix verified on Quest (2026-12-01)
+
+- The user reported that the installed `5d5027b` build still showed a black world. On a fresh launch of that build, the live logs showed an active VR scene, a configured compositor layer, a panel pose 1.4 m in front of the viewer, and a loaded WebView.
+- The Spatial host now uses `ViewPanelRegistration` with `PanelRenderMode.Mesh()` and draws the WebView texture in the scene. This removes dependence on quad layer ordering, alpha masking, and hole punching for this panel. The app label is `i² Spatial`.
+- Expo prebuild, the Spatial host, Home proof and Viro debug APK builds, four native JVM tests, all 35 companion unit tests, lint, typecheck, and `mds doctor --fast` passed. Doctor reported the existing web metadata warning.
+- Installed and launched `com.mrdj.i2companion.spatial` on Quest 3S `3487C10J3706TQ`. Installed and built APK SHA-256 matched: `86406598b298b95e218a99fbc4a83732b0c5822ff9ae551cb19d5283e9fd4e18`. Device logs confirmed `mode=mesh hasLayer=false hasDisplay=true`, panel placement, page load, and `panel_bridge_ready`. With the target activity in the foreground, the headset rendered the Home panel with the Infie greeting, Recenter, and the chat field.
+- A worn interaction test is still needed for controller hits, keyboard, text submission via controller, walking around the panel, and pause/resume.

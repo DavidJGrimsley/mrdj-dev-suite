@@ -310,12 +310,8 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     'utf8'
   );
   assert.match(activity, /class SpatialHostActivity : AppSystemActivity\(\)/);
-  assert.match(activity, /scene\.enableHolePunching\(true\)/);
-  assert.doesNotMatch(activity, /scene\.enableHolePunching\(false\)/);
-  assert.match(activity, /options\.enableTransparent = false/);
-  assert.match(activity, /layerConfig\.zIndex = SpatialHostConfig\.PANEL_LAYER_Z_INDEX/);
-  assert.match(activity, /PanelRegistration\(R\.id\.spatial_host_panel\)/);
-  assert.doesNotMatch(activity, /ViewPanelRegistration/);
+  assert.match(activity, /PanelRenderMode\.Mesh\(\)/);
+  assert.doesNotMatch(activity, /PanelRenderMode\.Layer\(/);
   assert.match(activity, /Visible\(true\)/);
   assert.match(activity, /override fun onVRReady\(\)/);
   assert.match(activity, /WebChromeClient/);
@@ -343,7 +339,6 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.ok(activity.indexOf('super.onDestroy()') < activity.indexOf('webView.destroy()'));
   assert.match(activity, /override fun onResume\(\)/);
   assert.match(activity, /override fun onPause\(\)/);
-  assert.match(activity, /applyPanelLayerZIndex\(sceneObj\)/);
   assert.match(activity, /showUnavailable\(view\)/);
   assert.doesNotMatch(activity, /JavascriptInterface/);
   assert.doesNotMatch(activity, /addJavascriptInterface/);

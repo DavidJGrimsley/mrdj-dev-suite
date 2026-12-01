@@ -34,9 +34,6 @@ import com.meta.spatial.core.SystemBase
 import com.meta.spatial.core.SystemDependencies
 import com.meta.spatial.core.SystemDependencyConfig
 import com.meta.spatial.core.Vector3
-import com.meta.spatial.runtime.PanelConfigOptions
-import com.meta.spatial.runtime.PanelSceneObject
-import com.meta.spatial.runtime.PanelShapeLayerBlendType
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
@@ -50,6 +47,8 @@ import com.meta.spatial.toolkit.TickDataModelSystem
 import com.meta.spatial.toolkit.TickTransformSystem
 import com.meta.spatial.toolkit.Transform
 import com.meta.spatial.toolkit.UIPanelRenderOptions
+import com.meta.spatial.toolkit.UIPanelSettings
+import com.meta.spatial.toolkit.ViewPanelRegistration
 import com.meta.spatial.toolkit.Visible
 import com.meta.spatial.vr.VRFeature
 import java.io.ByteArrayInputStream
@@ -88,8 +87,6 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   private var panelEntity: Entity? = null
-  @Volatile private var panelSceneObject: PanelSceneObject? = null
-  @Volatile private var panelLayerConfigured = false
   private var panelContainer: FrameLayout? = null
   private var hostWebView: WebView? = null
   private var webMessageListenerAttached = false
@@ -152,78 +149,45 @@ class SpatialHostActivity : AppSystemActivity() {
 
   override fun registerPanels(): List<PanelRegistration> {
     return listOf(
-      // The typed view registration builds its config before config {} can run.
-      // PanelRegistration applies config {} before PanelShape.init().
-      PanelRegistration(R.id.spatial_host_panel) { entity ->
-        view { context -> createPanelView(context) }
-        config { configurePanelForCompositor(this) }
-        panel { onPanelSceneObjectReady(this, entity) }
-      },
-    )
-  }
-
-  /**
-   * Spatial SDK 0.15.0 defaults enableTransparent to true and LayerConfig.zIndex to 0.
-   * UIPanelRenderOptions.applyTo does not change either. PanelShapeConfig.init() then
-   * downgrades OPAQUE to MASKED and selects the alpha hole-punch shader, and
-   * PanelShape.createLayer skips setZIndex when zIndex is 0. The quad stays a
-   * compositor underlay. Disabling scene hole punching removes the reveal path.
-   * These assignments run before PanelSceneObject constructs PanelShape.
-   */
-  private fun configurePanelForCompositor(options: PanelConfigOptions) {
-    QuadShapeOptions(
-      width = SpatialHostConfig.PANEL_WIDTH_M,
-      height = SpatialHostConfig.PANEL_HEIGHT_M,
-    ).applyTo(options)
-    DpPerMeterDisplayOptions(
-      dpPerMeter = SpatialHostConfig.PANEL_DP_PER_M,
-      resolutionScale = SpatialHostConfig.PANEL_RESOLUTION_SCALE,
-    ).applyTo(options)
-    UIPanelRenderOptions(
-      renderMode = PanelRenderMode.Layer(
-        layerBlendType = PanelShapeLayerBlendType.OPAQUE,
-        enableLayerFeatheredEdge = false,
+      ViewPanelRegistration(
+        registrationId = R.id.spatial_host_panel,
+        dynamicViewCreator = { _, context -> createPanelView(context) },
+        settingsCreator = {
+          UIPanelSettings(
+            shape = QuadShapeOptions(
+              width = SpatialHostConfig.PANEL_WIDTH_M,
+              height = SpatialHostConfig.PANEL_HEIGHT_M,
+            ),
+            display = DpPerMeterDisplayOptions(
+              dpPerMeter = SpatialHostConfig.PANEL_DP_PER_M,
+              resolutionScale = SpatialHostConfig.PANEL_RESOLUTION_SCALE,
+            ),
+            // The compositor quad was invisible even while its WebView was drawing.
+            // Render the WebView texture in the same eye buffer as the controller ray.
+            rendering = UIPanelRenderOptions(renderMode = PanelRenderMode.Mesh()),
+            style = PanelStyleOptions(com.meta.spatial.toolkit.R.style.SpatialSDKTransparentTheme),
+            input = PanelInputOptions(),
+          )
+        },
+        panelSetupWithRootView = { rootView, sceneObject, _ ->
+          rootView.setBackgroundColor(PANEL_BACKGROUND)
+          sceneObject.display?.presentation?.window?.setBackgroundDrawable(
+            ColorDrawable(PANEL_BACKGROUND),
+          )
+          Log.i(
+            TAG,
+            "panel_setup_complete mode=mesh hasLayer=${sceneObject.layer != null} " +
+              "hasDisplay=${sceneObject.display != null}",
+          )
+        },
       ),
-    ).applyTo(options)
-    PanelStyleOptions(com.meta.spatial.toolkit.R.style.SpatialSDKTransparentTheme).applyTo(options)
-    PanelInputOptions().applyTo(options)
-    options.enableTransparent = false
-    options.layerBlendType = PanelShapeLayerBlendType.OPAQUE
-    options.enableLayerFeatheredEdge = false
-    val layerConfig = options.layerConfig
-      ?: error("Spatial SDK 0.15.0 Layer render mode did not create a LayerConfig")
-    layerConfig.zIndex = SpatialHostConfig.PANEL_LAYER_Z_INDEX
-  }
-
-  private fun onPanelSceneObjectReady(sceneObject: PanelSceneObject, entity: Entity) {
-    panelSceneObject = sceneObject
-    val rootView = sceneObject.rootView
-    rootView?.setBackgroundColor(PANEL_BACKGROUND)
-    sceneObject.display?.presentation?.window?.setBackgroundDrawable(
-      ColorDrawable(PANEL_BACKGROUND),
-    )
-    val zIndexApplied = applyPanelLayerZIndex(sceneObject)
-    val shape = sceneObject.panelShapeConfig
-    val entityVisible = if (entity.hasComponent<Visible>()) {
-      entity.getComponent<Visible>().isVisible
-    } else {
-      null
-    }
-    Log.i(
-      TAG,
-      "panel_setup_complete entityId=${entity.id} hasLayer=${sceneObject.layer != null} " +
-        "hasDisplay=${sceneObject.display != null} zIndexApplied=$zIndexApplied " +
-        "holePunching=true transparent=${shape?.enableTransparent} alpha=${shape?.alphaMode} " +
-        "blend=${shape?.layerBlendType} configZ=${shape?.layerConfig?.zIndex} visible=$entityVisible",
     )
   }
 
   override fun onSceneReady() {
     super.onSceneReady()
     scene.setReferenceSpace(ReferenceSpace.LOCAL_FLOOR)
-    // The panel quad is an underlay until its LayerConfig zIndex is non-zero.
-    // A full-quad hole punch is what reveals that underlay through the black eye clear.
-    scene.enableHolePunching(true)
+    scene.enableHolePunching(false)
     scene.setLightingEnvironment(
       ambientColor = Vector3(1.15f, 1.20f, 1.28f),
       sunColor = Vector3(1.65f, 1.65f, 1.65f),
@@ -245,7 +209,7 @@ class SpatialHostActivity : AppSystemActivity() {
     )
     Log.i(
       TAG,
-      "scene_ready referenceSpace=LOCAL_FLOOR holePunching=true " +
+      "scene_ready referenceSpace=LOCAL_FLOOR " +
         "initialPos=${initialPose.t.x},${initialPose.t.y},${initialPose.t.z}",
     )
   }
@@ -572,7 +536,10 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     replyProxy = proxy
     when (command) {
-      PanelCommand.Ready -> publishSnapshot()
+      PanelCommand.Ready -> {
+        publishSnapshot()
+        Log.i(TAG, "panel_bridge_ready")
+      }
       is PanelCommand.Submit -> {
         if (!chatState.appendMessage(command.text)) {
           Log.e(TAG, "snapshot_too_large")
@@ -662,16 +629,6 @@ class SpatialHostActivity : AppSystemActivity() {
       .normalize()
   }
 
-  private fun applyPanelLayerZIndex(sceneObject: PanelSceneObject): Boolean {
-    val layer = sceneObject.layer ?: return false
-    layer.setZIndex(SpatialHostConfig.PANEL_LAYER_Z_INDEX)
-    if (!panelLayerConfigured) {
-      panelLayerConfigured = true
-      Log.i(TAG, "panel_layer_configured zIndex=${SpatialHostConfig.PANEL_LAYER_Z_INDEX}")
-    }
-    return true
-  }
-
   private inner class FaceUserSystem : SystemBase() {
     @Volatile private var lastNanos = 0L
 
@@ -690,10 +647,6 @@ class SpatialHostActivity : AppSystemActivity() {
     }
 
     override fun execute() {
-      val sceneObj = panelSceneObject
-      if (!panelLayerConfigured && sceneObj != null) {
-        applyPanelLayerZIndex(sceneObj)
-      }
       val panel = panelEntity ?: return
       if (!panel.hasComponent<Transform>()) return
       val now = System.nanoTime()

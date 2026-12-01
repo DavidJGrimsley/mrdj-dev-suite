@@ -23,7 +23,6 @@ internal object SpatialHostConfig {
   const val PANEL_HEIGHT_M = 0.52f
   const val PANEL_DP_PER_M = 760f
   const val PANEL_RESOLUTION_SCALE = 1.25f
-  const val PANEL_LAYER_Z_INDEX = 1
   const val YAW_START_THRESHOLD_RAD = 0.17453292f
   const val YAW_SETTLE_THRESHOLD_RAD = 0.01745329f
   const val YAW_MAX_RADIANS_PER_SECOND = 2.0943952f

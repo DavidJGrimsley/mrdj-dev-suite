@@ -10,7 +10,7 @@ const SPATIAL_HOST_JSON_DEP = 'testSpatialhostImplementation("org.json:json:2018
 const SPATIAL_HOST_BLOCK = `        spatialhost {
             initWith debug
             applicationIdSuffix ".spatial"
-            resValue "string", "app_name", "i²"
+            resValue "string", "app_name", "i² Spatial"
             buildConfigField "boolean", "IS_SPATIAL_HOST", "true"
             signingConfig signingConfigs.debug
             matchingFallbacks = ['debug', 'release']
