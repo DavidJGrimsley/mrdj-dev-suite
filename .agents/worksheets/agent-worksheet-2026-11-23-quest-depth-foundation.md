@@ -1,6 +1,6 @@
 # Quest Depth foundation
 
-- Status: ACTIVE (7af1997 stayed an entirely black world when worn. Compositor options are now set before PanelShape init. Worn visibility of this build is not proven.)
+- Status: ACTIVE (5d5027b is installed on Quest 3S and the APK hash matches. Startup ran while the headset was doffed and the display was off. Worn visibility is not proven.)
 - Task source: `project/agent/handoffs/2026-11-23-quest-depth-foundation.md`, Branch 1. Unmapped on the control roadmap.
 - Base: `928735bf75a607cd7d8c845ae96f2cda0f2ddbb4` on `feat/quest-depth-foundation` (handoff), parent `29a674d602f99b4954710c4d2fa461ba12aa27ec`.
 - Prior implementation commits: `08334c971a0938961e41d949ef4289fd7d0bf58c` (implementation), `79ec0afe71ea328405ff4423f5a34d06c2873b9e` (docs).
@@ -149,9 +149,14 @@ The black world is consistent with an underlay whose reveal punch was turned off
   - `app-debug.apk`: 174,675,149 bytes, SHA-256 `f97d61e9a6f4e60f03baaac7cd34a7e44cf30d24329a9553bcdbe4e214a68f69`, Viro OpenXR loader SHA-256 `5a6853378430b2cbb75ec34a14e7494ed49cb248e516adfa9fe6bd7032eb7750`.
 - `res/raw/assets_infie_*.glb` is in both spatialhost and homeproof. That is the main resource set, not the homeproof `assets/infie` pack.
 
-### Install and remaining proof
+### Install and startup logs (2026-12-01 device time)
 
-- Commit: `5d5027b80ba957ae87f36d03fa2ff3e6eeceef0e` (`fix(spatialhost): configure the panel layer before PanelShape init`).
-- Device check once, after the build: `metavr device list --json` returned `[]`. Quest 3S serial `3487C10J3706TQ` was not connected, so it was not installed. No second poll.
-- APK left ready: `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk`, SHA-256 `b047e843d50629764f00af5144c33479a125f098b4b33992e92db062448a1312`. App data was not cleared.
-- Still unproven on Quest 3S: worn panel visibility, facing, yaw follow, recenter, controller hit testing, and the virtual keyboard. Do not treat this build as resolved until someone wears it. No new screenshot was taken.
+- Code commit remains `5d5027b80ba957ae87f36d03fa2ff3e6eeceef0e`. Worksheet commit `0d0477a` did not change the APK. Branch HEAD at install was `0d0477a`. Local APK `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk`, 195,866,651 bytes, mtime `2026-11-30T16:18:50-05:00`, SHA-256 `b047e843d50629764f00af5144c33479a125f098b4b33992e92db062448a1312`.
+- Before install, `npx -y metavr -d 3487C10J3706TQ app foreground` reported `com.oculus.vrshell` / `com.oculus.panelapp.controlbar.ControlBarActivity`. That is the system shell, so the spatial host was installed and then launched. No other user app was stopped.
+- `npx -y metavr -d 3487C10J3706TQ app install --replace` of that APK: `Installation successful`. `app info` package `com.mrdj.i2companion.spatial`, versionName `1.0.0`, versionCode `1`, `first_install_time` `2026-11-23 23:26:41`, `last_update_time` `2026-12-01 08:23:20`, data dir `/data/user/0/com.mrdj.i2companion.spatial`. Data was kept.
+- Installed path `/data/app/~~fRXSJoZ1lqMNxA16rsCqiQ==/com.mrdj.i2companion.spatial-mBiZDwzJR-cNeH940VJX9Q==/base.apk`. Device `sha256sum` equals the local APK: `b047e843d50629764f00af5144c33479a125f098b4b33992e92db062448a1312`.
+- Launch `com.mrdj.i2companion.spatial` succeeded. One later foreground read was `com.mrdj.i2companion.spatial` / `com.mrdj.i2companion.SpatialHostActivity`. No screenshot.
+- One logcat dump, not a follow. `I2SpatialHost` has a single line: `08:24:21.162 activity_created exclusiveRuntime=true` (pid 18433). No `scene_ready`, `vr_ready`, `panel_setup_complete`, `placed_panel`, or WebView console line was present. No `FATAL EXCEPTION`.
+- Same second, pid 18433: `Failed to get next predicted state for spatial view`, `updateBegin(frameContext) = ErrorNotReady -32`, `ErrorNotFound -25`. About a minute later, system logs say `screen is: OFF`, `PT is: OFF`, and `Skipping LSG update due to device being doffed`.
+- That startup does not show the worn black world. The panel is created in `onSceneReady`, and that callback had not logged while the display was off. No further code change was made from this trace. The compositor change is still unproven on a worn headset.
+- Still unproven: worn panel visibility, facing, yaw follow, recenter, controller hits, and the virtual keyboard. Do not treat the black world as fixed. No further status polling after this dump.
