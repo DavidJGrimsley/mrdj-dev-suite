@@ -80,13 +80,18 @@ function patchAppBuildGradle(contents) {
         homeproof {
             initWith debug
             applicationIdSuffix ".homeproof"
-            resValue "string", "app_name", "i² Home Proof"
+            resValue "string", "app_name", "Archive · i² Home Proof"
             buildConfigField "boolean", "IS_HOME_PROOF", "true"
             signingConfig signingConfigs.debug
             matchingFallbacks = ['debug', 'release']
         }`
     );
   }
+
+  updated = updated.replace(
+    /(homeproof\s*\{[^}]*resValue\s+"string",\s*"app_name",\s*)"i² Home Proof"/,
+    '$1"Archive · i² Home Proof"'
+  );
 
   if (!updated.includes('libthird-party_zlib_1_3_1_z.so')) {
     updated = updated.replace(

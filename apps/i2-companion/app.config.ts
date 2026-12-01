@@ -53,7 +53,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 
   return {
     ...config,
-    name: config.name ?? 'i2 Companion',
+    name: quest ? 'Archive · i² Viro' : (config.name ?? 'i2 Companion'),
     slug: config.slug ?? 'i2-companion',
     orientation: quest ? 'landscape' : 'default',
     plugins: [
