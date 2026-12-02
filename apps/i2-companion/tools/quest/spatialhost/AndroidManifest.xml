@@ -2,6 +2,11 @@
     xmlns:tools="http://schemas.android.com/tools">
 
   <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+  <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+  <uses-permission android:name="com.oculus.permission.RENDER_MODEL" />
+  <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false" />
+  <uses-feature android:name="com.oculus.feature.VIRTUAL_KEYBOARD" android:required="false" />
+  <uses-feature android:name="oculus.software.overlay_keyboard" android:required="false" />
 
   <application>
     <activity

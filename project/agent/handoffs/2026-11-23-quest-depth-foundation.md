@@ -6,7 +6,7 @@ Control repository: `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/project`; roadmap
 
 Dependency and provenance: [PR #95](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/95) merged `chore/quest-agent-tooling` into `i2-companion` at `29a674d602f99b4954710c4d2fa461ba12aa27ec`. Open draft [PR #94](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/94) has head `i2-companion` at that same SHA and targets `main`. Immutable task base: `origin/i2-companion` at `29a674d602f99b4954710c4d2fa461ba12aa27ec`. The user explicitly selected this plan and its integration-branch sequence.
 
-Branch: `feat/quest-depth-foundation`. Worktree: `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/mrdj-dev-suite-quest-depth-foundation`. Goal: deliver the single-panel Depth foundation described below. The user wants the coordinator to delegate implementation to a worker.
+Branch: `feat/quest-depth-foundation`. Worktree: `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/mrdj-dev-suite-quest-depth-foundation`. Goal: deliver the single-panel Depth foundation described below. The older direction to delegate implementation is superseded by the user's later instruction to stop Jam Sessions and fix the app directly.
 
 Artifact destinations required by repository instructions: generated non-app artifacts `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/generated/`; generated test apps `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/test-apps/`. Versioned source and task documentation belong in the source worktree. Preserve secrets; do not read or disclose env-file contents.
 
@@ -55,7 +55,7 @@ Do not implement the full Home, Project, Session, tutorial, or general window ma
 
 ---
 
-## Implementation status & handoff (2026-11-23)
+## Implementation status & handoff (2026-11-23; historical snapshot)
 
 - **Branch / commits**: `feat/quest-depth-foundation`, prior implementation `08334c971a0938961e41d949ef4289fd7d0bf58c`, contrarian-review fixes and verification recorded in worksheet `.agents/worksheets/agent-worksheet-2026-11-23-quest-depth-foundation.md`.
 - **Status**: All actionable non-hardware defects from `quest-depth-foundation-contrarian-review-2026-11-23-gemini-neon.md` fixed and independently verified; **on-headset Quest verification remains pending/blocked** because the headset is in use by another task (left untouched).
@@ -79,3 +79,44 @@ Do not implement the full Home, Project, Session, tutorial, or general window ma
 
 ### Unverified on-headset blockers
 - Quest 3S install/launch of `app-spatialhost.apk`, actual headset visual comparison against `Screenshot 2026-11-23 165637.png`, controller ray/button/text input & virtual keyboard (`PanelDisplayBase.imm`), live `state.snapshot` round-trip in Quest WebView, yaw-only facing & panel front visibility during 90°/180° walk-around and `onRecenter`, pause/resume, and headset logs/screenshots remain **unverified** until the headset is available.
+
+---
+
+## Latest input follow-up (2026-12-02)
+
+This section supersedes the 2026-11-23 device-status statement above for the current `spatialhost` build. This branch is **not accepted as working on headset**.
+
+### What changed in this follow-up
+
+- Updated `SpatialHostActivity` to use the current default Interaction SDK route through `VRFeature` (removed the explicit `SIMPLE_CONTROLLER` / legacy `InputSystem` selection).
+- Explicitly activates `IsdkSystem` and enables `IsdkDefaultCursorSystem` input with its public `enableInput(true)` API.
+- Removed the Activity's custom `dispatchKeyEvent` forwarding so the focused WebView follows Android's normal key dispatch.
+- Added the optional `oculus.software.handtracking` feature declaration; the manifest already requests `com.oculus.permission.HAND_TRACKING`.
+- Updated `tests/quest-spatial-host.test.ts` to assert the selected input path and hand-tracking declarations.
+
+These are source/configuration changes only; they do **not** prove that the input works in the headset.
+
+### Build and install evidence
+
+- `npm run typecheck` — PASS.
+- `tests/quest-spatial-host.test.ts` — PASS, 7/7 focused assertions.
+- `npm run build:spatial` in `apps/i2-ide-prototype` — PASS.
+- `QUEST_BUILD=1 npx expo prebuild --platform android --no-install` — PASS.
+- `:app:assembleSpatialhost` — PASS; APK built at `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk`.
+- Installed as an update to the existing package `com.mrdj.i2companion.spatial`; no new package or app name was created. Android reported the update at `2026-12-02 13:11:36`.
+
+### Current headset result and blocker
+
+- **User-reported failure after the update:** there is no usable pointing ray from the hand/controller again. Treat this as a blocking regression; do not describe the ray as fixed or hand the build over as ready to test. Whether hand tracking itself remains active and whether controller buttons can still select the panel were not independently verified.
+- Keyboard text entry on this updated build is **not verified**. Earlier video evidence showed the OS keyboard and ray, but typed text did not reliably change; that older evidence does not establish the current build's behavior.
+- The only screenshot captured during the update showed Horizon OS's sensor/privacy lock screen, not the app. It is not evidence of app rendering or input behavior. No further device polling or screenshot was performed after that check.
+- Reliable multi-character text entry and send/submit also remain **unverified on the current build**.
+
+### Remaining work before calling this slice usable
+
+1. Diagnose and restore a visible, usable controller ray while retaining the requested hand tracking; verify both controller and hand interaction rather than inferring success from enabled systems or manifest entries.
+2. Verify repeated keyboard key presses and text composition actually update the React input, then verify submit. The pointer/key activation issue and Android/WebView IME delivery must be distinguished with on-device evidence.
+3. Only report a build as ready after the app is visibly foregrounded and these interactions pass on the headset. Capture evidence only when the app itself is confirmed visible; do not use an OS lock-screen capture as app proof.
+4. Complete the original headset acceptance still outstanding: visual comparison, typed bridge round-trip, panel orientation/recenter while moving around it, and pause/resume. Preserve the existing phone/Viro variants and app identity.
+
+**Current disposition:** source changes compile and the update is installed, but the user's latest report says the ray is missing. The app is **not ready for acceptance**; the device interaction defect remains open. No claim of completion is justified by the build or static tests.

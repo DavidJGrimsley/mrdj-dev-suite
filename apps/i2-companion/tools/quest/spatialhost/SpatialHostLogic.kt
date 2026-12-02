@@ -14,10 +14,12 @@ internal object SpatialHostConfig {
   const val PANEL_PATH_PREFIX = "/assets/spatial-panel/"
   const val PANEL_URL = "$ASSET_ORIGIN${PANEL_PATH_PREFIX}index.html"
   const val PANEL_DEBUG_URL = "$PANEL_URL?debugMode=1"
-  const val WORKSPACE_DISTANCE_M = 1.40f
+  const val WORKSPACE_DISTANCE_M = 0.75f
   const val DEFAULT_EYE_HEIGHT_M = 1.35f
   const val PANEL_BELOW_EYE_M = 0.04f
   const val MIN_TRACKED_EYE_HEIGHT_M = 0.25f
+  const val OUT_OF_VIEW_DISTANCE_M = 1.5f
+  const val OUT_OF_VIEW_COS = 0.5f
   const val MIN_FACING_DISTANCE_M = 0.05f
   const val PANEL_WIDTH_M = 0.70f
   const val PANEL_HEIGHT_M = 0.52f
@@ -201,6 +203,18 @@ internal object PanelPlacementCalculator {
       position = targetPos,
       forwardToViewer = HorizontalDir(toViewerX / toLength, toViewerZ / toLength),
     )
+  }
+
+  /** True when the panel is too far away or more than 60 degrees off the viewer's heading. */
+  fun isOutOfView(viewerPos: Vec3, viewerLookForward: Vec3, panelPos: Vec3): Boolean {
+    val dx = panelPos.x - viewerPos.x
+    val dz = panelPos.z - viewerPos.z
+    val distance = YawFollower.horizontalLength(dx, dz)
+    if (distance > SpatialHostConfig.OUT_OF_VIEW_DISTANCE_M) return true
+    val lookLength = YawFollower.horizontalLength(viewerLookForward.x, viewerLookForward.z)
+    if (distance < 0.001f || lookLength < 0.001f) return false
+    val cosine = (dx * viewerLookForward.x + dz * viewerLookForward.z) / (distance * lookLength)
+    return cosine < SpatialHostConfig.OUT_OF_VIEW_COS
   }
 }
 

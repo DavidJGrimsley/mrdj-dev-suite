@@ -187,8 +187,19 @@ class SpatialHostLogicTest {
     val dist = YawFollower.horizontalLength(dx, dz)
     assertEquals(SpatialHostConfig.WORKSPACE_DISTANCE_M, dist, 0.001f)
     assertEquals(1.50f - SpatialHostConfig.PANEL_BELOW_EYE_M, nonNull.position.y, 0.001f)
-    // Panel +Z forward points back toward viewer (opposite horizontal look)
+    // Panel front points back toward viewer (opposite horizontal look)
     val dotWithLook = (dx / dist) * nonNull.forwardToViewer.x + (dz / dist) * nonNull.forwardToViewer.z
     assertEquals(-1f, dotWithLook, 0.001f)
+  }
+
+  @Test
+  fun panelOutOfViewDetectsDistanceAndHeading() {
+    val viewer = Vec3(0f, 1.4f, 0f)
+    val look = Vec3(0f, 0f, 1f)
+    val inFront = Vec3(0f, 1.36f, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+    assertFalse(PanelPlacementCalculator.isOutOfView(viewer, look, inFront))
+    assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0f, 1.36f, 2f)))
+    assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0f, 1.36f, -0.75f)))
+    assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0.75f, 1.36f, 0f)))
   }
 }

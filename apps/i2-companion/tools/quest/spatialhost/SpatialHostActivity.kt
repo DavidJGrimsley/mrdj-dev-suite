@@ -6,9 +6,10 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
-import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
@@ -29,20 +30,28 @@ import androidx.webkit.WebViewFeature
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
+import com.meta.spatial.core.Query
 import com.meta.spatial.core.SpatialFeature
 import com.meta.spatial.core.SystemBase
 import com.meta.spatial.core.SystemDependencies
 import com.meta.spatial.core.SystemDependencyConfig
 import com.meta.spatial.core.Vector3
+import com.meta.spatial.isdk.IsdkDefaultCursorSystem
+import com.meta.spatial.isdk.IsdkPanelDimensions
+import com.meta.spatial.isdk.IsdkSystem
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.toolkit.AppSystemActivity
+import com.meta.spatial.toolkit.AvatarSystem
+import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
+import com.meta.spatial.toolkit.Mesh
 import com.meta.spatial.toolkit.Panel
 import com.meta.spatial.toolkit.PanelInputOptions
 import com.meta.spatial.toolkit.PanelRegistration
 import com.meta.spatial.toolkit.PanelRenderMode
 import com.meta.spatial.toolkit.PanelStyleOptions
 import com.meta.spatial.toolkit.QuadShapeOptions
+import com.meta.spatial.toolkit.SceneObjectSystem
 import com.meta.spatial.toolkit.TickDataModelSystem
 import com.meta.spatial.toolkit.TickTransformSystem
 import com.meta.spatial.toolkit.Transform
@@ -50,6 +59,7 @@ import com.meta.spatial.toolkit.UIPanelRenderOptions
 import com.meta.spatial.toolkit.UIPanelSettings
 import com.meta.spatial.toolkit.ViewPanelRegistration
 import com.meta.spatial.toolkit.Visible
+import com.meta.spatial.vr.LocomotionSystem
 import com.meta.spatial.vr.VRFeature
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -59,24 +69,20 @@ import java.util.concurrent.atomic.AtomicBoolean
  * It is the only launched immersive activity in that variant. Home proof and
  * Viro stay on their own build types.
  *
- * Yaw aims panel +Z along the horizontal panel-to-viewer vector using
- * Quaternion.fromDirection, which Spatial SDK 0.15.0 documents as a
- * left-handed look that maps +Z onto that vector. Which side of the WebView
- * layer is visible is not headset-proven here.
+ * The panel rotates around its center to face the viewer. Only startup,
+ * explicit recenter, and a system recenter that leaves it out of view place
+ * its center.
  *
- * IME focus tradeoff (Branch 1, pending headset proof):
- * Meta Spatial SDK 0.15.0 panel display dispatchEvent returns early whenever
- * imm.isAcceptingText() is true. Private reflection on the SDK's imm field is
- * intentionally omitted until tested on Quest. While <input> holds an active
- * InputConnection, controller pointer clicks on the panel (Send, Recenter,
- * scroll) may be dropped until <input> blurs (the panel blurs <input> on Enter
- * submit / Escape).
+ * A Spatial SDK panel faces along its local -Z: SDK 0.15.0 GrabbableSystem aims
+ * +Z away from the head for panels. A mesh panel is a box that draws its texture
+ * on every face, so a reversed panel still looks right.
  */
 class SpatialHostActivity : AppSystemActivity() {
 
   companion object {
     private const val TAG = "I2SpatialHost"
     private const val BRIDGE_NAME = "i2Host"
+    private val PANEL_FRONT_AXIS = Vector3(0f, 0f, -1f)
     private val PANEL_BACKGROUND = Color.rgb(0x0A, 0x08, 0x14)
     private const val UNAVAILABLE_TEXT = "This workspace cannot open on this headset."
     private const val UNAVAILABLE_HTML =
@@ -86,21 +92,27 @@ class SpatialHostActivity : AppSystemActivity() {
         "</body></html>"
   }
 
-  private var panelEntity: Entity? = null
+  @Volatile private var panelEntity: Entity? = null
+  @Volatile private var sceneReady = false
   private var panelContainer: FrameLayout? = null
   private var hostWebView: WebView? = null
   private var webMessageListenerAttached = false
   private var replyProxy: JavaScriptReplyProxy? = null
-  private var hasPlaced = false
+  @Volatile private var hasPlaced = false
   private var loggedUntrackedPose = false
-  private var pausedWhileRunning = false
   private val recenterRequested = AtomicBoolean(false)
+  private val recoverRequested = AtomicBoolean(false)
   private val yawFollower = YawFollower()
   private val faceUserSystem = FaceUserSystem()
   private val chatState = BoundedChatState()
+  private var lastModelCheck = 0L
+  private var lastModelState: String? = null
+  private var lastPointerLog = 0L
 
   override fun registerSystemFeatures(): List<SpatialFeature> {
-    return super.registerSystemFeatures() + listOf(VRFeature(this))
+    return super.registerSystemFeatures() + listOf(
+      VRFeature(this, handMicrogestureLocomotion = false),
+    )
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,11 +123,6 @@ class SpatialHostActivity : AppSystemActivity() {
 
   override fun onResume() {
     super.onResume()
-    if (pausedWhileRunning) {
-      pausedWhileRunning = false
-      recenterRequested.set(true)
-      Log.i(TAG, "resume_recenter_queued")
-    }
     hostWebView?.apply {
       onResume()
       invalidate()
@@ -123,7 +130,6 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   override fun onPause() {
-    pausedWhileRunning = true
     faceUserSystem.resetTimer()
     hostWebView?.let { webView ->
       val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -139,11 +145,12 @@ class SpatialHostActivity : AppSystemActivity() {
     if (!hasPlaced) {
       placeInFrontOfViewer("onVRReady")
     }
+    recoverRequested.set(true)
   }
 
   override fun onRecenter(isUserInitiated: Boolean) {
     super.onRecenter(isUserInitiated)
-    recenterRequested.set(true)
+    if (isUserInitiated) recenterRequested.set(true) else recoverRequested.set(true)
     Log.i(TAG, "system_recenter userInitiated=$isUserInitiated")
   }
 
@@ -194,24 +201,52 @@ class SpatialHostActivity : AppSystemActivity() {
       sunDirection = -Vector3(1.0f, 3.0f, -2.0f),
       environmentIntensity = 1.0f,
     )
-    val initialPose = Pose(
-      Vector3(
-        0f,
-        SpatialHostConfig.DEFAULT_EYE_HEIGHT_M - SpatialHostConfig.PANEL_BELOW_EYE_M,
-        SpatialHostConfig.WORKSPACE_DISTANCE_M,
-      ),
-      Quaternion(0f, 180f, 0f),
-    )
+    systemManager.findSystem<AvatarSystem>().apply {
+      setShowControllers(true)
+      setShowHands(true)
+      Log.i(TAG, "device_visuals controllers=${getShowControllers()} hands=${getShowHands()}")
+    }
+    systemManager.tryFindSystem<IsdkSystem>()?.apply {
+      active = true
+      Log.i(TAG, "interaction_sdk_active=$active")
+      if (BuildConfig.DEBUG) {
+        registerObserver { event ->
+          val now = SystemClock.uptimeMillis()
+          if (now - lastPointerLog >= 1000L) {
+            lastPointerLog = now
+            Log.i(
+              TAG,
+              "pointer_event type=${event.type} pointerType=${event.pointerType} " +
+                "source=${event.source.id} hit=${event.hitInfo.entity?.id} " +
+                "distance=${event.hitInfo.distance}",
+            )
+          }
+        }
+      }
+    } ?: Log.e(TAG, "interaction_sdk_missing")
+    systemManager.tryFindSystem<IsdkDefaultCursorSystem>()?.apply {
+      enableInput(true)
+      Log.i(TAG, "interaction_sdk_cursor_enabled")
+    } ?: Log.e(TAG, "interaction_sdk_cursor_missing")
+    systemManager.tryFindSystem<LocomotionSystem>()?.enableLocomotion(false)
+    // Show the panel before head tracking arrives so entry is never an empty
+    // scene. The first tracked pose moves it in front of the viewer.
     panelEntity = Entity.create(
       Panel(R.id.spatial_host_panel),
-      Transform(initialPose),
+      Transform(
+        Pose(
+          Vector3(
+            0f,
+            SpatialHostConfig.DEFAULT_EYE_HEIGHT_M - SpatialHostConfig.PANEL_BELOW_EYE_M,
+            SpatialHostConfig.WORKSPACE_DISTANCE_M,
+          ),
+          panelRotationFacing(0f, -1f),
+        ),
+      ),
       Visible(true),
     )
-    Log.i(
-      TAG,
-      "scene_ready referenceSpace=LOCAL_FLOOR " +
-        "initialPos=${initialPose.t.x},${initialPose.t.y},${initialPose.t.z}",
-    )
+    sceneReady = true
+    Log.i(TAG, "scene_ready referenceSpace=LOCAL_FLOOR")
   }
 
   override fun onDestroy() {
@@ -228,12 +263,6 @@ class SpatialHostActivity : AppSystemActivity() {
     if (webView != null) {
       webView.destroy()
     }
-  }
-
-  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    val webView = hostWebView
-    if (webView != null && webView.dispatchKeyEvent(event)) return true
-    return super.dispatchKeyEvent(event)
   }
 
   private fun createPanelView(context: Context): FrameLayout {
@@ -256,6 +285,20 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     container.addView(webView)
     hostWebView = webView
+    if (BuildConfig.DEBUG) {
+      webView.setOnTouchListener { _, event ->
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) {
+          Log.i(TAG, "panel_web_touch action=${event.actionMasked}")
+        }
+        false
+      }
+      webView.setOnHoverListener { _, event ->
+        if (event.actionMasked != MotionEvent.ACTION_HOVER_MOVE) {
+          Log.i(TAG, "panel_web_hover action=${event.actionMasked}")
+        }
+        false
+      }
+    }
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       Log.e(TAG, "web_message_listener_unavailable")
       showUnavailable(webView)
@@ -329,6 +372,7 @@ class SpatialHostActivity : AppSystemActivity() {
         view?.requestFocus()
         view?.invalidate()
         panelContainer?.invalidate()
+        if (BuildConfig.DEBUG && view != null) logPanelTextInput(view)
         Log.i(
           TAG,
           "panel_page_finished url=${url ?: ""} size=${view?.width ?: 0}x${view?.height ?: 0}",
@@ -547,6 +591,7 @@ class SpatialHostActivity : AppSystemActivity() {
         publishSnapshot()
       }
       PanelCommand.Recenter -> {
+        if (BuildConfig.DEBUG) Log.i(TAG, "panel_recenter_requested")
         recenterRequested.set(true)
         publishSnapshot()
       }
@@ -567,9 +612,9 @@ class SpatialHostActivity : AppSystemActivity() {
     return pose.t.y > SpatialHostConfig.MIN_TRACKED_EYE_HEIGHT_M
   }
 
+  @Synchronized
   private fun placeInFrontOfViewer(trigger: String): Boolean {
-    val panel = panelEntity ?: return false
-    if (!panel.hasComponent<Transform>()) return false
+    if (!sceneReady) return false
     val viewer = scene.getViewerPose()
     val look = viewer.q * Vector3(0f, 0f, 1f)
     val placement = PanelPlacementCalculator.computeFrontPose(
@@ -590,43 +635,105 @@ class SpatialHostActivity : AppSystemActivity() {
     val targetPos = Vector3(placement.position.x, placement.position.y, placement.position.z)
     val toViewerX = placement.forwardToViewer.x
     val toViewerZ = placement.forwardToViewer.z
-    val toLength = 1f
-    val face = Quaternion.fromDirection(toViewerX / toLength, 0f, toViewerZ / toLength)
-      .removePitchAndRoll()
-      .normalize()
+    val face = panelRotationFacing(toViewerX, toViewerZ)
+    val panel = panelEntity ?: return false
+    if (!panel.hasComponent<Transform>()) return false
     panel.setComponent(Transform(Pose(targetPos, face)))
     yawFollower.reset()
     hasPlaced = true
-    val panelForward = face * Vector3(0f, 0f, 1f)
-    val forwardLength = YawFollower.horizontalLength(panelForward.x, panelForward.z)
+    val panelFront = face * PANEL_FRONT_AXIS
+    val forwardLength = YawFollower.horizontalLength(panelFront.x, panelFront.z)
     val dot = if (forwardLength < 0.001f) {
       0f
     } else {
-      (panelForward.x / forwardLength) * placement.forwardToViewer.x +
-        (panelForward.z / forwardLength) * placement.forwardToViewer.z
+      (panelFront.x / forwardLength) * placement.forwardToViewer.x +
+        (panelFront.z / forwardLength) * placement.forwardToViewer.z
     }
     Log.i(
       TAG,
       "placed_panel trigger=$trigger viewer=${viewer.t.x},${viewer.t.y},${viewer.t.z} " +
         "pos=${targetPos.x},${targetPos.y},${targetPos.z} " +
-        "panelForward=${panelForward.x / forwardLength.coerceAtLeast(0.001f)},0," +
-        "${panelForward.z / forwardLength.coerceAtLeast(0.001f)} dot=$dot",
+        "panelFront=${panelFront.x / forwardLength.coerceAtLeast(0.001f)},0," +
+        "${panelFront.z / forwardLength.coerceAtLeast(0.001f)} dot=$dot",
     )
     return true
   }
 
   private fun yawTowardViewer(pose: Pose, viewer: Pose, dtSeconds: Float): Quaternion? {
-    val forward = pose.q * Vector3(0f, 0f, 1f)
+    val front = pose.q * PANEL_FRONT_AXIS
     val nextDir = yawFollower.stepDirection(
-      forwardX = forward.x,
-      forwardZ = forward.z,
+      forwardX = front.x,
+      forwardZ = front.z,
       toViewerX = viewer.t.x - pose.t.x,
       toViewerZ = viewer.t.z - pose.t.z,
       dtSeconds = dtSeconds,
     ) ?: return null
-    return Quaternion.fromDirection(nextDir.x, 0f, nextDir.z)
+    return panelRotationFacing(nextDir.x, nextDir.z)
+  }
+
+  /** Yaw that points the panel's front (local -Z) along the horizontal direction. */
+  private fun panelRotationFacing(frontX: Float, frontZ: Float): Quaternion {
+    return Quaternion.fromDirection(-frontX, 0f, -frontZ)
       .removePitchAndRoll()
       .normalize()
+  }
+
+  private fun recoverPanelIfOutOfView(panelPose: Pose, viewer: Pose): Boolean {
+    val look = viewer.q * Vector3(0f, 0f, 1f)
+    val outOfView = PanelPlacementCalculator.isOutOfView(
+      viewerPos = Vec3(viewer.t.x, viewer.t.y, viewer.t.z),
+      viewerLookForward = Vec3(look.x, look.y, look.z),
+      panelPos = Vec3(panelPose.t.x, panelPose.t.y, panelPose.t.z),
+    )
+    return outOfView && placeInFrontOfViewer("recover")
+  }
+
+  /** Logs which input events the page receives, never their text. */
+  private fun logPanelTextInput(webView: WebView) {
+    webView.evaluateJavascript(
+      "['focusin','focusout','beforeinput','input','compositionstart','compositionend']" +
+        ".forEach(function(name){document.addEventListener(name,function(event){" +
+        "var value=event.target&&event.target.value;" +
+        "console.info('panel_text_event '+name+' type='+(event.inputType||'')+" +
+        "' length='+(value?value.length:0));},true);});",
+      null,
+    )
+  }
+
+  private fun reportDeviceModels() {
+    val now = SystemClock.uptimeMillis()
+    if (now - lastModelCheck < 1000L) return
+    lastModelCheck = now
+    val objects = systemManager.findSystem<SceneObjectSystem>()
+    val models = Query.where { has(Mesh.id) }.eval().mapNotNull { entity ->
+      val uri = entity.getComponent<Mesh>().mesh.toString()
+      if (!uri.startsWith("gfx:///model_fb/controller/")) return@mapNotNull null
+      val model = objects.getSceneObject(entity)
+      val loaded = model != null && model.isDone && !model.isCompletedExceptionally
+      val visible = entity.hasComponent<Visible>() && entity.getComponent<Visible>().isVisible
+      "${uri.substringAfterLast('/')}/loaded=$loaded/visible=$visible"
+    }.joinToString(",")
+    val devices = Query.where { has(Controller.id) }.eval().joinToString(",") {
+      val controller = it.getComponent<Controller>()
+      "${controller.type}/active=${controller.isActive}"
+    }
+    val interaction = systemManager.tryFindSystem<IsdkSystem>()
+    val cursor = systemManager.tryFindSystem<IsdkDefaultCursorSystem>()
+    val surface = panelEntity?.let { panel ->
+      if (!panel.hasComponent<IsdkPanelDimensions>()) {
+        "missing"
+      } else {
+        val size = panel.getComponent<IsdkPanelDimensions>().dimensions
+        "${size.x}x${size.y}"
+      }
+    }
+    val state =
+      "panelSurface=$surface interactionSdk=${interaction?.active} cursorPresent=${cursor != null} " +
+        "devices=[$devices] models=[$models]"
+    if (state != lastModelState) {
+      lastModelState = state
+      Log.i(TAG, "device_model_state $state")
+    }
   }
 
   private inner class FaceUserSystem : SystemBase() {
@@ -649,6 +756,7 @@ class SpatialHostActivity : AppSystemActivity() {
     override fun execute() {
       val panel = panelEntity ?: return
       if (!panel.hasComponent<Transform>()) return
+      if (BuildConfig.DEBUG) reportDeviceModels()
       val now = System.nanoTime()
       val dt = if (lastNanos == 0L) 0f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
       lastNanos = now
@@ -662,11 +770,13 @@ class SpatialHostActivity : AppSystemActivity() {
         placeInFrontOfViewer("initial")
         return
       }
-      val viewer = scene.getViewerPose()
-      if (!viewerIsTracked(viewer)) return
       val pose = panel.getComponent<Transform>().transform
-      val next = yawTowardViewer(pose, viewer, dt) ?: return
-      panel.setComponent(Transform(Pose(pose.t, next)))
+      val viewer = scene.getViewerPose()
+      if (viewerIsTracked(viewer) && recoverRequested.getAndSet(false)) {
+        if (recoverPanelIfOutOfView(pose, viewer)) return
+      }
+      val next = if (viewerIsTracked(viewer)) yawTowardViewer(pose, viewer, dt) else null
+      if (next != null) panel.setComponent(Transform(Pose(pose.t, next)))
     }
   }
 }

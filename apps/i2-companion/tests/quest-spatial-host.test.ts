@@ -185,6 +185,35 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
     withQuestSpatialHost.installFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
     withQuestHomeProof.applyQuestHomeProofFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
 
+    const spatialManifest = fs.readFileSync(
+      path.join(androidRoot, 'app/src/spatialhost/AndroidManifest.xml'),
+      'utf8'
+    );
+    assert.match(
+      spatialManifest,
+      /<uses-permission android:name="com\.oculus\.permission\.RENDER_MODEL"/
+    );
+    assert.match(
+      spatialManifest,
+      /<uses-permission android:name="com\.oculus\.permission\.HAND_TRACKING"/
+    );
+    assert.match(
+      spatialManifest,
+      /<uses-feature android:name="oculus\.software\.handtracking" android:required="false"/
+    );
+    assert.match(
+      spatialManifest,
+      /<uses-feature android:name="com\.oculus\.feature\.RENDER_MODEL"/
+    );
+    assert.match(
+      spatialManifest,
+      /<uses-feature android:name="com\.oculus\.feature\.VIRTUAL_KEYBOARD"/
+    );
+    assert.match(
+      spatialManifest,
+      /<uses-feature android:name="oculus\.software\.overlay_keyboard"/
+    );
+
     assert.equal(fs.existsSync(legacyMainHomeproof), false);
     assert.equal(fs.existsSync(legacySpatialAssets), false);
     assert.equal(
@@ -312,6 +341,15 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /class SpatialHostActivity : AppSystemActivity\(\)/);
   assert.match(activity, /PanelRenderMode\.Mesh\(\)/);
   assert.doesNotMatch(activity, /PanelRenderMode\.Layer\(/);
+  assert.match(activity, /input = PanelInputOptions\(\)/);
+  assert.match(activity, /VRFeature\(this, handMicrogestureLocomotion = false\)/);
+  assert.match(activity, /tryFindSystem<IsdkSystem>\(\)/);
+  assert.match(activity, /tryFindSystem<IsdkDefaultCursorSystem>\(\)/);
+  assert.match(activity, /enableInput\(true\)/);
+  assert.match(activity, /setShowControllers\(true\)/);
+  assert.match(activity, /setShowHands\(true\)/);
+  assert.doesNotMatch(activity, /InputSystem|SIMPLE_CONTROLLER|VrInputSystemType|dispatchKeyEvent/);
+  assert.doesNotMatch(activity, /class PanelPointer|dispatchTouchEvent|verifyPanelInput/);
   assert.match(activity, /Visible\(true\)/);
   assert.match(activity, /override fun onVRReady\(\)/);
   assert.match(activity, /WebChromeClient/);
@@ -327,11 +365,11 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /isMainFrame/);
   assert.match(activity, /allowFileAccess = false/);
   assert.match(activity, /allowContentAccess = false/);
-  assert.match(
-    activity,
-    /Quaternion\.fromDirection\(toViewerX \/ toLength, 0f, toViewerZ \/ toLength\)/
-  );
-  assert.match(activity, /Quaternion\.fromDirection\(nextDir\.x, 0f, nextDir\.z\)/);
+  // SDK panels face along local -Z, so +Z must point away from the viewer.
+  assert.match(activity, /PANEL_FRONT_AXIS = Vector3\(0f, 0f, -1f\)/);
+  assert.match(activity, /Quaternion\.fromDirection\(-frontX, 0f, -frontZ\)/);
+  assert.match(activity, /panelRotationFacing\(toViewerX, toViewerZ\)/);
+  assert.match(activity, /panelRotationFacing\(nextDir\.x, nextDir\.z\)/);
   assert.match(activity, /override fun onRecenter\(isUserInitiated: Boolean\)/);
   assert.match(activity, /override fun onReceivedHttpError\(/);
   assert.match(activity, /override fun onRenderProcessGone\(/);
