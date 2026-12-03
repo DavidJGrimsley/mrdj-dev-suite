@@ -11,6 +11,8 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
@@ -274,7 +276,7 @@ class SpatialHostActivity : AppSystemActivity() {
       setBackgroundColor(PANEL_BACKGROUND)
     }
     panelContainer = container
-    val webView = WebView(context).apply {
+    val webView = PanelWebView(context).apply {
       layoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -733,6 +735,57 @@ class SpatialHostActivity : AppSystemActivity() {
     if (state != lastModelState) {
       lastModelState = state
       Log.i(TAG, "device_model_state $state")
+    }
+  }
+
+  /**
+   * Keeps a text field connected while the system keyboard is open.
+   *
+   * When the keyboard opens, Horizon OS moves window focus from the panel's
+   * display to its own placeholder window. WebView answers a focus loss by
+   * forgetting the field, then restarts input on the first key. The system
+   * refuses that restart because the panel's display is not focused, so the
+   * keyboard keeps a dead connection and every later key is lost. A focus loss
+   * is therefore held back while a field is being edited.
+   */
+  private class PanelWebView(context: Context) : WebView(context) {
+    private var editing = false
+    private var paused = false
+    private var focusLossHeld = false
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+      val connection = super.onCreateInputConnection(outAttrs)
+      editing = connection != null
+      if (!editing) post { releaseHeldFocusLoss() }
+      return connection
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+      focusLossHeld = !hasWindowFocus && editing && !paused
+      if (BuildConfig.DEBUG) {
+        Log.i(TAG, "panel_window_focus gained=$hasWindowFocus held=$focusLossHeld")
+      }
+      if (!focusLossHeld) super.onWindowFocusChanged(hasWindowFocus)
+    }
+
+    override fun onPause() {
+      paused = true
+      // End the edit with the keyboard: a connection kept across a pause is dead,
+      // and tapping an already focused field would not create a new one.
+      evaluateJavascript("document.activeElement && document.activeElement.blur()", null)
+      releaseHeldFocusLoss()
+      super.onPause()
+    }
+
+    override fun onResume() {
+      paused = false
+      super.onResume()
+    }
+
+    private fun releaseHeldFocusLoss() {
+      if (!focusLossHeld) return
+      focusLossHeld = false
+      super.onWindowFocusChanged(false)
     }
   }
 

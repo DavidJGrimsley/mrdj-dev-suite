@@ -377,6 +377,10 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.ok(activity.indexOf('super.onDestroy()') < activity.indexOf('webView.destroy()'));
   assert.match(activity, /override fun onResume\(\)/);
   assert.match(activity, /override fun onPause\(\)/);
+  // The system keyboard takes window focus; a field must keep its connection.
+  assert.match(activity, /val webView = PanelWebView\(context\)/);
+  assert.match(activity, /focusLossHeld = !hasWindowFocus && editing && !paused/);
+  assert.match(activity, /if \(!focusLossHeld\) super\.onWindowFocusChanged\(hasWindowFocus\)/);
   assert.match(activity, /showUnavailable\(view\)/);
   assert.doesNotMatch(activity, /JavascriptInterface/);
   assert.doesNotMatch(activity, /addJavascriptInterface/);
