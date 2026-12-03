@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build --config vite.figma.config.ts",
+    "build:spatial": "vite build --config vite.spatial.config.ts",
     "dev": "vite --host 0.0.0.0 --config vite.figma.config.ts",
     "preview": "vite preview --config vite.figma.config.ts",
     "format": "oxfmt",

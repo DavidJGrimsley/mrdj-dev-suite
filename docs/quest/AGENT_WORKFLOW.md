@@ -1,10 +1,10 @@
 # Quest agent workflow
 
-This is the development setup for the separate Meta Spatial home proof and
-legacy Viro Quest prototype in `apps/i2-companion`; neither establishes a
-production VR host. See [QUEST_REFERENCE_MAP.md](./QUEST_REFERENCE_MAP.md)
-for official documentation. Commands below use PowerShell from the companion
-directory unless another directory is named.
+The current Quest app in `apps/i2-companion` is **i²**, built with the
+`spatialhost` variant. Home Proof and Viro are archived reference builds.
+See [QUEST_REFERENCE_MAP.md](./QUEST_REFERENCE_MAP.md) for official
+documentation. Commands below use PowerShell from the companion directory
+unless another directory is named.
 
 ## Inventory and current evidence
 
@@ -58,36 +58,43 @@ directory unless another directory is named.
   supports Android or Quest interactions without testing. The existing
   Playwright and Meta tools provide separate desktop and headset paths.
 
-## Build paths
+## Build i² for Quest
 
 Use Node and Java versions compatible with this project. In a fresh worktree,
 install the lockfile dependencies with `npm ci`, then generate Android with the
-Quest plugins. Prebuild modifies the generated `android/` tree; inspect and
-preserve any local native changes before running it. Do not use `--clean` on
-an existing tree with unreviewed changes.
+Quest plugins. Inspect and preserve any local changes in the generated
+`android/` tree before running prebuild. Install the lockfile dependencies
+in `apps/i2-ide-prototype` as well so it can build the shared panel.
 
 ```powershell
 $env:QUEST_BUILD = '1'
-npm ci
+npm --prefix ../i2-ide-prototype run build:spatial
 npx expo prebuild --platform android --no-install
 Set-Location android
-.\gradlew.bat :app:dependencies --configuration homeproofRuntimeClasspath
-.\gradlew.bat assembleHomeproof -I ..\tools\quest\short-cmake.gradle
-.\gradlew.bat assembleDebug -I ..\tools\quest\short-cmake.gradle
+.\gradlew.bat :app:assembleSpatialhost -I ..\tools\quest\short-cmake.gradle
 Set-Location ..
 ```
 
-The first APK is the Meta Spatial proof, conventionally under
-`android/app/build/outputs/apk/homeproof/`; the second is the Viro Quest debug
-build under `android/app/build/outputs/apk/debug/`. These commands describe the
-source configuration. `:app:tasks --all` confirmed both assemble task names
-after Quest prebuild on 2026-11-23; neither APK was built in this tooling pass.
-Record a successful build separately. The
-Viro debug app needs its development bundle/server. The patched renderer is
-versioned under `native/quest-viro-renderer/`; its rebuild script is
-`node tools/quest/build-viro-renderer.mjs`. Rebuilding that AAR changes tracked
-renderer artifacts and requires the pinned NDK and toolchain; do it only when
-the renderer itself is in scope.
+Install `android/app/build/outputs/apk/spatialhost/app-spatialhost.apk`.
+The launcher shows **i²** (`com.mrdj.i2companion.spatial`), which starts
+`SpatialHostActivity`.
+
+### Archived Quest builds
+
+| Launcher name | Package ID | Gradle task |
+| --- | --- | --- |
+| Archive · i² Viro | `com.mrdj.i2companion` | `:app:assembleRelease` |
+| Archive · i² Home Proof | `com.mrdj.i2companion.homeproof` | `:app:assembleHomeproof` |
+
+Run these tasks from the Quest-generated Android tree with the same
+`-I ..\tools\quest\short-cmake.gradle` argument when a comparison is needed.
+Use the Viro release variant for the archive because it packages its own JS
+bundle. Its patched renderer is versioned under `native/quest-viro-renderer/`.
+The rebuild script is
+`node tools/quest/build-viro-renderer.mjs` and requires the pinned NDK and
+toolchain.
+
+### Phone builds
 
 For a phone build, use a separate clean generated Android tree without
 `QUEST_BUILD=1`. In PowerShell remove the variable with

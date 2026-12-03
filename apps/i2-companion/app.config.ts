@@ -53,7 +53,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 
   return {
     ...config,
-    name: config.name ?? 'i2 Companion',
+    name: quest ? 'Archive · i² Viro' : (config.name ?? 'i2 Companion'),
     slug: config.slug ?? 'i2-companion',
     orientation: quest ? 'landscape' : 'default',
     plugins: [
@@ -64,6 +64,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         ? [
             './tools/quest/with-quest-vr-activity.cjs',
             './tools/quest/with-quest-viro-renderer.cjs',
+            // Expo runs the last plugin's mod action first. List the spatial
+            // host before home proof so home proof writes its guard and the
+            // spatial host extends it.
+            './tools/quest/with-quest-spatial-host.cjs',
             './tools/quest/with-quest-home-proof.cjs',
           ]
         : []),

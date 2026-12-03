@@ -1,15 +1,135 @@
-// Windows: CMake object paths beneath a long checkout path exceed the 260-character limit
-// that the NDK's bundled Ninja enforces. Stage every native build in a short directory
-// (QUEST_CXX_ROOT, default %TEMP%\nrq-cxx). Build directories stay in place: React Native
-// codegen requires them on the same drive as the sources.
+// Windows: the NDK's bundled Ninja rejects paths longer than 260 characters.
+// Stage CMake output in a checkout-scoped short directory
+// (QUEST_CXX_ROOT, default %TEMP%\nrq-cxx-<checkoutKey>).
+// One codegen source, async-storage's ComponentDescriptors.cpp, still sits under
+// node_modules. On long worktree paths that exceeds 259 chars. Junction the
+// package into a short workspace temp dir (or <drive>:\nrq-nm-<checkoutKey>) so
+// Ninja stats the short real path on the same drive without elevated prompts.
 // Usage: gradlew.bat <tasks> -I ..\tools\quest\short-cmake.gradle
-def root = new File(System.getenv('QUEST_CXX_ROOT') ?: new File(System.getProperty('java.io.tmpdir'), 'nrq-cxx').path)
+def explicitCxxRoot = System.getenv('QUEST_CXX_ROOT')
+def cxxRootHolder = [file: explicitCxxRoot ? new File(explicitCxxRoot) : null]
+def codegenSuffix = 'async-storage/android/build/generated/source/codegen/jni/react/renderer/components/rnasyncstorage/ComponentDescriptors.cpp'
+def asyncStoragePaths = [:]
+def managedMarkerName = '.nrq-nm-managed'
+
+def sha256Prefix = { String value ->
+    def digest = java.security.MessageDigest.getInstance('SHA-256').digest(value.getBytes('UTF-8'))
+    return (0..<4).collect { String.format('%02x', digest[it] & 0xff) }.join('')
+}
+
+def withCmakeDollar = { String path ->
+    def forward = path.replace('\\', '/')
+    if (forward.length() > 2 && forward.charAt(1) == ':') {
+        return forward.substring(0, 1) + '$:' + forward.substring(2)
+    }
+    return forward
+}
+
+def rewriteAsyncStoragePaths = { File dir ->
+    if (!asyncStoragePaths.longPrefix || dir == null || !dir.exists()) return
+    def longPrefix = asyncStoragePaths.longPrefix
+    def shortPrefix = asyncStoragePaths.shortPrefix
+    def replacements = [
+        (withCmakeDollar(longPrefix)): withCmakeDollar(shortPrefix),
+        (longPrefix.replace('\\', '/')): shortPrefix.replace('\\', '/'),
+        (longPrefix): shortPrefix,
+    ]
+    dir.eachFileRecurse { file ->
+        if (!file.isFile()) return
+        def name = file.name
+        if (!(name.endsWith('.ninja') || name.endsWith('.cmake') || name.endsWith('.rsp') || name == 'compile_commands.json')) return
+        def text = file.getText('UTF-8')
+        def updated = text
+        replacements.each { from, to -> updated = updated.replace(from, to) }
+        if (updated != text) file.write(updated, 'UTF-8')
+    }
+}
+
+def driveRootOf = { String absolute ->
+    def slash = absolute.indexOf('\\')
+    return slash > 0 ? absolute.substring(0, slash + 1) : absolute.substring(0, 3)
+}
+
+def resolveShortParent = { File packageDir, String checkoutKey ->
+    def cur = packageDir.parentFile
+    for (int i = 0; i < 6 && cur != null; i++) {
+        def manifest = new File(cur, 'project/mds.workspace.json')
+        def workspaceTemp = new File(cur, 'temp')
+        if (manifest.isFile() && workspaceTemp.isDirectory()) {
+            def candidateParent = new File(workspaceTemp, "nrq-nm-${checkoutKey}")
+            def candidateProbe = new File(new File(candidateParent, packageDir.name), codegenSuffix)
+            if (candidateProbe.absolutePath.length() <= 259) {
+                return candidateParent
+            }
+        }
+        cur = cur.parentFile
+    }
+    return new File(driveRootOf(packageDir.absolutePath), "nrq-nm-${checkoutKey}")
+}
+
+def linkAsyncStorageIfNeeded = { File packageDir, String checkoutKey ->
+    if (!packageDir.exists()) return
+    def realPackage = packageDir.toPath().toRealPath().toFile()
+    def probe = new File(realPackage, codegenSuffix)
+    if (probe.absolutePath.length() <= 259) return
+    def shortParent = resolveShortParent(packageDir, checkoutKey)
+    def shortPackage = new File(shortParent, packageDir.name)
+    def marker = new File(shortParent, managedMarkerName)
+    def canonicalSource = packageDir.toPath().toAbsolutePath().normalize().toString()
+    if (shortPackage.exists()) {
+        if (java.nio.file.Files.isSameFile(packageDir.toPath(), shortPackage.toPath())) return
+        // npm ci deletes the junction and creates a fresh directory at packageDir;
+        // clean up our previously managed target if marker matches this checkout.
+        if (marker.isFile() && marker.getText('UTF-8').trim() == canonicalSource) {
+            if (!shortPackage.deleteDir()) {
+                throw new GradleException("Unable to clean stale managed junction target ${shortPackage}")
+            }
+        } else {
+            throw new GradleException("Refusing to move ${packageDir} because ${shortPackage} already exists.")
+        }
+    }
+    shortParent.mkdirs()
+    marker.write(canonicalSource, 'UTF-8')
+    java.nio.file.Files.move(packageDir.toPath(), shortPackage.toPath())
+    def link = ['cmd', '/c', 'mklink', '/J', packageDir.absolutePath, shortPackage.absolutePath].execute()
+    def linkOutput = new StringBuilder()
+    def linkError = new StringBuilder()
+    link.waitForProcessOutput(linkOutput, linkError)
+    if (link.exitValue() != 0) {
+        java.nio.file.Files.move(shortPackage.toPath(), packageDir.toPath())
+        throw new GradleException("Could not junction async-storage: ${linkError} ${linkOutput}")
+    }
+}
+
+gradle.beforeSettings { settings ->
+    def companionRoot = settings.rootDir.parentFile
+    def checkoutKey = sha256Prefix(companionRoot.canonicalPath)
+    if (cxxRootHolder.file == null) {
+        cxxRootHolder.file = new File(System.getProperty('java.io.tmpdir'), "nrq-cxx-${checkoutKey}")
+    }
+    def packageDir = new File(companionRoot, 'node_modules/@react-native-async-storage')
+    linkAsyncStorageIfNeeded(packageDir, checkoutKey)
+    if (packageDir.exists()) {
+        asyncStoragePaths.longPrefix = packageDir.absolutePath
+        asyncStoragePaths.shortPrefix = packageDir.toPath().toRealPath().toString()
+    }
+}
 
 gradle.beforeProject { project ->
+    def cxxRoot = cxxRootHolder.file ?: new File(System.getProperty('java.io.tmpdir'), 'nrq-cxx')
     ['com.android.application', 'com.android.library'].each { id ->
         project.plugins.withId(id) {
             project.android.externalNativeBuild.cmake.buildStagingDirectory =
-                new File(root, project.name.replaceAll('[^A-Za-z0-9]', '').take(24))
+                new File(cxxRoot, project.name.replaceAll('[^A-Za-z0-9]', '').take(24))
+        }
+    }
+    project.tasks.configureEach { task ->
+        if (task.name.startsWith('buildCMake')) {
+            task.doFirst {
+                rewriteAsyncStoragePaths(new File(cxxRoot, project.name.replaceAll('[^A-Za-z0-9]', '').take(24)))
+                rewriteAsyncStoragePaths(new File(project.projectDir, '.cxx'))
+                rewriteAsyncStoragePaths(new File(project.buildDir, 'intermediates/cxx'))
+            }
         }
     }
 }

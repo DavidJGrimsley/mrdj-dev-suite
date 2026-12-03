@@ -6,28 +6,45 @@ const META_SPATIAL_SDK_DEP = 'implementation("com.meta.spatial:meta-spatial-sdk-
 const HOME_PROOF_PANEL_ID_ITEM = '<item name="home_proof_webview_panel" type="id" />';
 
 const SYNC_HOME_PROOF_ASSETS_TASK = `
+android.sourceSets.homeproof.assets.srcDirs += ["$buildDir/generated/homeProofAssets/homeproof"]
 tasks.register('syncHomeProofAssets') {
+    def infieDir = file("$projectRoot/assets/infie")
+    def fontsDir = file("$projectRoot/assets/fonts")
+    def proofDir = file("$projectRoot/tools/quest/homeproof")
+    def homeProofAssetsOut = file("$buildDir/generated/homeProofAssets/homeproof")
+    def legacyMainAssets = file("$projectDir/src/main/assets")
+    def legacyHomeProofAssets = file("$projectDir/src/homeproof/assets/homeproof")
+    def spatialAarFiles = configurations.spatialSdkAar
+    def spatialJniOut = file("$buildDir/generated/spatialJniLibs/homeproof")
+    inputs.dir(infieDir).optional()
+    inputs.dir(fontsDir).optional()
+    inputs.dir(proofDir).optional()
+    inputs.files(spatialAarFiles)
+    outputs.dir(homeProofAssetsOut)
+    outputs.dir(spatialJniOut)
     doLast {
-        def appAssetsDir = file("$projectDir/src/main/assets")
+        delete(new File(legacyMainAssets, "homeproof"))
+        delete(new File(legacyMainAssets, "infie"))
+        delete(new File(legacyMainAssets, "fonts"))
+        delete(legacyHomeProofAssets)
+        delete(homeProofAssetsOut)
         copy {
-            from("$projectRoot/assets/infie")
-            into(new File(appAssetsDir, "infie"))
+            from(infieDir)
+            into(new File(homeProofAssetsOut, "infie"))
             include("infie-mist.glb")
         }
         copy {
-            from("$projectRoot/assets/fonts")
-            into(new File(appAssetsDir, "fonts"))
+            from(fontsDir)
+            into(new File(homeProofAssetsOut, "fonts"))
             include("*.ttf")
         }
         copy {
-            from("$projectRoot/tools/quest/homeproof")
-            into(new File(appAssetsDir, "homeproof"))
+            from(proofDir)
+            into(new File(homeProofAssetsOut, "homeproof"))
             include("index.html")
         }
-        def spatialAar = configurations.spatialSdkAar.singleFile
-        def spatialJniOut = file("$buildDir/generated/spatialJniLibs/homeproof")
         copy {
-            from(zipTree(spatialAar)) {
+            from(zipTree(spatialAarFiles.singleFile)) {
                 include("jni/arm64-v8a/libopenxr_loader.so")
                 eachFile { fcd ->
                     fcd.relativePath = new org.gradle.api.file.RelativePath(true, "arm64-v8a", "libopenxr_loader.so")
@@ -38,12 +55,16 @@ tasks.register('syncHomeProofAssets') {
         }
     }
 }
-
-preBuild.dependsOn(tasks.named('syncHomeProofAssets'))
+tasks.configureEach { task ->
+    if (task.name == 'preHomeproofBuild' || task.name == 'mergeHomeproofAssets' || task.name == 'mergeHomeproofJniLibFolders') {
+        task.dependsOn(tasks.named('syncHomeProofAssets'))
+    }
+}
 `.trimStart();
 
 function patchAppBuildGradle(contents) {
-  let updated = contents;
+  const lineEnding = contents.includes('\r\n') ? '\r\n' : '\n';
+  let updated = contents.replace(/\r\n/g, '\n');
 
   if (!updated.includes('IS_HOME_PROOF')) {
     updated = updated.replace(
@@ -59,13 +80,18 @@ function patchAppBuildGradle(contents) {
         homeproof {
             initWith debug
             applicationIdSuffix ".homeproof"
-            resValue "string", "app_name", "i² Home Proof"
+            resValue "string", "app_name", "Archive · i² Home Proof"
             buildConfigField "boolean", "IS_HOME_PROOF", "true"
             signingConfig signingConfigs.debug
             matchingFallbacks = ['debug', 'release']
         }`
     );
   }
+
+  updated = updated.replace(
+    /(homeproof\s*\{[^}]*resValue\s+"string",\s*"app_name",\s*)"i² Home Proof"/,
+    '$1"Archive · i² Home Proof"'
+  );
 
   if (!updated.includes('libthird-party_zlib_1_3_1_z.so')) {
     updated = updated.replace(
@@ -105,23 +131,33 @@ dependencies {
     );
   }
 
-  if (!updated.includes("tasks.register('syncHomeProofAssets')")) {
+  const homeProofBlockRegex =
+    /(?:android\.sourceSets\.homeproof\.assets\.srcDirs \+= \["\$buildDir\/generated\/homeProofAssets\/homeproof"\]\n)?tasks\.register\('syncHomeProofAssets'\)[\s\S]*?(?:preBuild\.dependsOn\(tasks\.named\('syncHomeProofAssets'\)\)|tasks\.configureEach \{ task ->\s*if \(task\.name == 'preHomeproofBuild' \|\| task\.name == 'mergeHomeproofAssets' \|\| task\.name == 'mergeHomeproofJniLibFolders'\) \{\s*task\.dependsOn\(tasks\.named\('syncHomeProofAssets'\)\)\s*\}\s*\})/;
+  if (homeProofBlockRegex.test(updated)) {
+    updated = updated.replace(homeProofBlockRegex, SYNC_HOME_PROOF_ASSETS_TASK.trimEnd());
+  } else if (!updated.includes("tasks.register('syncHomeProofAssets')")) {
     updated = `${updated.trimEnd()}\n\n${SYNC_HOME_PROOF_ASSETS_TASK}`;
-  } else if (!updated.includes('tools/quest/homeproof')) {
-    updated = updated.replace(
-      /tasks\.register\('syncHomeProofAssets'\)[\s\S]*$/,
-      SYNC_HOME_PROOF_ASSETS_TASK
-    );
   }
 
-  return updated;
+  return lineEnding === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated;
 }
 
 function patchMainApplicationSource(source) {
   const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
   let normalized = source.replace(/\r\n/g, '\n');
 
-  if (!normalized.includes('if (BuildConfig.IS_HOME_PROOF)')) {
+  // Expo invokes the last registered mod action first. Fold a spatial-host
+  // guard that already ran into the same React Native skip.
+  normalized = normalized.replace(
+    'if (BuildConfig.IS_SPATIAL_HOST) {',
+    'if (BuildConfig.IS_HOME_PROOF || BuildConfig.IS_SPATIAL_HOST) {'
+  );
+  normalized = normalized.replace(
+    'if (!BuildConfig.IS_SPATIAL_HOST) {',
+    'if (!BuildConfig.IS_HOME_PROOF && !BuildConfig.IS_SPATIAL_HOST) {'
+  );
+
+  if (!normalized.includes('if (BuildConfig.IS_HOME_PROOF')) {
     normalized = normalized.replace(
       '  override fun onCreate() {\n    super.onCreate()',
       [
@@ -135,7 +171,7 @@ function patchMainApplicationSource(source) {
     );
   }
 
-  if (!normalized.includes('if (!BuildConfig.IS_HOME_PROOF)')) {
+  if (!normalized.includes('if (!BuildConfig.IS_HOME_PROOF')) {
     normalized = normalized.replace(
       '  override fun onConfigurationChanged(newConfig: Configuration) {\n    super.onConfigurationChanged(newConfig)\n    ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)\n  }',
       [
@@ -208,20 +244,14 @@ function applyQuestHomeProofFiles(
     fs.copyFileSync(manifestTemplate, manifestDest);
   }
 
-  const htmlTemplate = path.join(templateDir, 'index.html');
-  const htmlDest = path.join(
-    platformProjectRoot,
-    'app',
-    'src',
-    'main',
-    'assets',
-    'homeproof',
-    'index.html'
-  );
-  if (fs.existsSync(htmlTemplate)) {
-    fs.mkdirSync(path.dirname(htmlDest), { recursive: true });
-    fs.copyFileSync(htmlTemplate, htmlDest);
+  const legacyMainAssets = path.join(platformProjectRoot, 'app', 'src', 'main', 'assets');
+  for (const dir of ['homeproof', 'infie', 'fonts']) {
+    fs.rmSync(path.join(legacyMainAssets, dir), { recursive: true, force: true });
   }
+  fs.rmSync(
+    path.join(platformProjectRoot, 'app', 'src', 'homeproof', 'assets', 'homeproof'),
+    { recursive: true, force: true }
+  );
 
   const idsXmlPath = path.join(
     platformProjectRoot,
