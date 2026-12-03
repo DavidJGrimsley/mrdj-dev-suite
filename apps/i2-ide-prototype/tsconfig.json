@@ -30,6 +30,7 @@
   "include": [
     "src",
     "vite.config.ts",
-    "vite.figma.config.ts"
+    "vite.figma.config.ts",
+    "vite.spatial.config.ts"
   ]
 }

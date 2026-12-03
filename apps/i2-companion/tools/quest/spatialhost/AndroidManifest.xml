@@ -1,0 +1,70 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+  <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+  <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+  <uses-permission android:name="com.oculus.permission.RENDER_MODEL" />
+  <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false" />
+  <uses-feature android:name="com.oculus.feature.VIRTUAL_KEYBOARD" android:required="false" />
+  <uses-feature android:name="oculus.software.overlay_keyboard" android:required="false" />
+
+  <application>
+    <activity
+        android:name=".MainActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:replace="android:enabled,android:exported">
+      <intent-filter tools:node="removeAll" />
+    </activity>
+
+    <activity
+        android:name=".VRActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:replace="android:enabled,android:exported">
+      <intent-filter tools:node="removeAll" />
+    </activity>
+
+    <activity
+        android:name="expo.modules.devlauncher.launcher.DevLauncherActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:node="merge"
+        tools:replace="android:enabled,android:exported" />
+
+    <activity
+        android:name="expo.modules.devlauncher.compose.AuthActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:node="merge"
+        tools:replace="android:enabled,android:exported">
+      <intent-filter tools:node="removeAll" />
+    </activity>
+
+    <activity
+        android:name="expo.modules.devlauncher.launcher.errors.DevLauncherErrorActivity"
+        android:enabled="false"
+        android:exported="false"
+        tools:node="merge"
+        tools:replace="android:enabled,android:exported" />
+
+    <activity
+        android:name=".SpatialHostActivity"
+        android:configChanges="screenSize|screenLayout|orientation|keyboardHidden|keyboard|navigation|uiMode"
+        android:excludeFromRecents="false"
+        android:exported="true"
+        android:label="@string/app_name"
+        android:launchMode="singleTask"
+        android:screenOrientation="landscape"
+        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+        <category android:name="com.oculus.intent.category.VR" />
+      </intent-filter>
+      <meta-data
+          android:name="com.oculus.vr.focusaware"
+          android:value="true" />
+    </activity>
+  </application>
+</manifest>
