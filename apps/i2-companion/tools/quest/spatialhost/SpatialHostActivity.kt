@@ -7,6 +7,7 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -42,17 +43,22 @@ import com.meta.spatial.isdk.IsdkDefaultCursorSystem
 import com.meta.spatial.isdk.IsdkPanelDimensions
 import com.meta.spatial.isdk.IsdkSystem
 import com.meta.spatial.runtime.ReferenceSpace
+import com.meta.spatial.toolkit.Animated
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.AvatarSystem
 import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
 import com.meta.spatial.toolkit.Mesh
+import com.meta.spatial.toolkit.MeshCollision
 import com.meta.spatial.toolkit.Panel
 import com.meta.spatial.toolkit.PanelInputOptions
 import com.meta.spatial.toolkit.PanelRegistration
 import com.meta.spatial.toolkit.PanelRenderMode
 import com.meta.spatial.toolkit.PanelStyleOptions
+import com.meta.spatial.toolkit.PlaybackState
+import com.meta.spatial.toolkit.PlaybackType
 import com.meta.spatial.toolkit.QuadShapeOptions
+import com.meta.spatial.toolkit.Scale
 import com.meta.spatial.toolkit.SceneObjectSystem
 import com.meta.spatial.toolkit.TickDataModelSystem
 import com.meta.spatial.toolkit.TickTransformSystem
@@ -78,6 +84,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A Spatial SDK panel faces along its local -Z: SDK 0.15.0 GrabbableSystem aims
  * +Z away from the head for panels. A mesh panel is a box that draws its texture
  * on every face, so a reversed panel still looks right.
+ *
+ * Meet Infie is an onboarding experience on this host, not a depth. A 3D Infie
+ * floats above the panel as her own entity, never hittable, while the panel's
+ * HTML carries her speech and the lesson controls. Completion is stored here.
  */
 class SpatialHostActivity : AppSystemActivity() {
 
@@ -95,6 +105,11 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   @Volatile private var panelEntity: Entity? = null
+  @Volatile private var infieEntity: Entity? = null
+  @Volatile private var reducedMotion = false
+  private var infieAnimationReduced: Boolean? = null
+  @Volatile private var infieClockStart = 0L
+  private lateinit var meetInfie: MeetInfieState
   @Volatile private var sceneReady = false
   private var panelContainer: FrameLayout? = null
   private var hostWebView: WebView? = null
@@ -119,8 +134,28 @@ class SpatialHostActivity : AppSystemActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    val prefs = getSharedPreferences(SpatialHostConfig.PREFS_NAME, Context.MODE_PRIVATE)
+    val stored = PersistedOnboarding.fromStored(
+      schema = prefs.getInt(SpatialHostConfig.PREF_SCHEMA, 0),
+      status = prefs.getString(SpatialHostConfig.PREF_MEET_INFIE_STATUS, null),
+      level = prefs.getInt(SpatialHostConfig.PREF_MEET_INFIE_LEVEL, 0),
+      motion = prefs.getString(SpatialHostConfig.PREF_REDUCED_MOTION, null),
+    )
+    meetInfie = MeetInfieState(stored) { next ->
+      prefs.edit()
+        .putInt(SpatialHostConfig.PREF_SCHEMA, SpatialHostConfig.PREFS_SCHEMA)
+        .putString(SpatialHostConfig.PREF_MEET_INFIE_STATUS, next.status.wire)
+        .putInt(SpatialHostConfig.PREF_MEET_INFIE_LEVEL, next.level)
+        .putString(SpatialHostConfig.PREF_REDUCED_MOTION, next.motion.wire)
+        .apply()
+    }
+    refreshReducedMotion()
     systemManager.registerSystem(faceUserSystem)
-    Log.i(TAG, "activity_created exclusiveRuntime=true")
+    Log.i(
+      TAG,
+      "activity_created exclusiveRuntime=true experience=${meetInfie.mode.wire} " +
+        "status=${meetInfie.persisted.status.wire}",
+    )
   }
 
   override fun onResume() {
@@ -129,6 +164,7 @@ class SpatialHostActivity : AppSystemActivity() {
       onResume()
       invalidate()
     }
+    if (refreshReducedMotion()) publishSnapshot()
   }
 
   override fun onPause() {
@@ -233,20 +269,33 @@ class SpatialHostActivity : AppSystemActivity() {
     systemManager.tryFindSystem<LocomotionSystem>()?.enableLocomotion(false)
     // Show the panel before head tracking arrives so entry is never an empty
     // scene. The first tracked pose moves it in front of the viewer.
+    val startPose = Pose(
+      Vector3(
+        0f,
+        SpatialHostConfig.DEFAULT_EYE_HEIGHT_M - SpatialHostConfig.PANEL_BELOW_EYE_M,
+        SpatialHostConfig.WORKSPACE_DISTANCE_M,
+      ),
+      panelRotationFacing(0f, -1f),
+    )
     panelEntity = Entity.create(
       Panel(R.id.spatial_host_panel),
-      Transform(
-        Pose(
-          Vector3(
-            0f,
-            SpatialHostConfig.DEFAULT_EYE_HEIGHT_M - SpatialHostConfig.PANEL_BELOW_EYE_M,
-            SpatialHostConfig.WORKSPACE_DISTANCE_M,
-          ),
-          panelRotationFacing(0f, -1f),
-        ),
-      ),
+      Transform(startPose),
       Visible(true),
     )
+    // Infie is a separate entity with no collider, so every ray reaches the panel.
+    val reduced = reducedMotion
+    infieEntity = Entity.create(
+      Mesh(
+        mesh = Uri.parse(SpatialHostConfig.INFIE_MODEL_URI),
+        hittable = MeshCollision.NoCollision,
+      ),
+      Scale(Vector3(SpatialHostConfig.INFIE_SCALE, SpatialHostConfig.INFIE_SCALE, SpatialHostConfig.INFIE_SCALE)),
+      infieAnimation(reduced),
+      Transform(infiePose(startPose, null, 0f)),
+      Visible(true),
+    )
+    infieAnimationReduced = reduced
+    infieClockStart = System.nanoTime()
     sceneReady = true
     Log.i(TAG, "scene_ready referenceSpace=LOCAL_FLOOR")
   }
@@ -587,8 +636,12 @@ class SpatialHostActivity : AppSystemActivity() {
         Log.i(TAG, "panel_bridge_ready")
       }
       is PanelCommand.Submit -> {
-        if (!chatState.appendMessage(command.text)) {
+        if (!meetInfie.acceptsChat()) {
+          Log.w(TAG, "rejected_chat_outside_lesson_step")
+        } else if (!chatState.appendMessage(command.text)) {
           Log.e(TAG, "snapshot_too_large")
+        } else {
+          meetInfie.noteChatSent()
         }
         publishSnapshot()
       }
@@ -597,12 +650,70 @@ class SpatialHostActivity : AppSystemActivity() {
         recenterRequested.set(true)
         publishSnapshot()
       }
+      PanelCommand.OnboardingNext, PanelCommand.OnboardingBack -> {
+        val leavingChat = meetInfie.stepId == "chat"
+        val moved = if (command == PanelCommand.OnboardingNext) meetInfie.next() else meetInfie.back()
+        if (moved) {
+          if (leavingChat) hideSoftKeyboard()
+          Log.i(TAG, "meet_infie_step step=${meetInfie.stepId}")
+        }
+        publishSnapshot()
+      }
+      PanelCommand.OnboardingTarget -> {
+        meetInfie.target()
+        publishSnapshot()
+      }
+      PanelCommand.OnboardingComplete -> {
+        if (meetInfie.complete()) {
+          hideSoftKeyboard()
+          Log.i(TAG, "meet_infie_completed level=${meetInfie.persisted.level}")
+        }
+        publishSnapshot()
+      }
+      PanelCommand.OnboardingSkip -> {
+        if (meetInfie.skip()) {
+          hideSoftKeyboard()
+          Log.i(TAG, "meet_infie_left status=${meetInfie.persisted.status.wire}")
+        }
+        publishSnapshot()
+      }
+      PanelCommand.OnboardingReplay -> {
+        if (meetInfie.startReplay()) {
+          hideSoftKeyboard()
+          Log.i(TAG, "meet_infie_replay")
+        }
+        publishSnapshot()
+      }
+      is PanelCommand.ReducedMotion -> {
+        meetInfie.setMotion(command.preference)
+        refreshReducedMotion()
+        publishSnapshot()
+      }
     }
+  }
+
+  /** Returns true when the effective reduced-motion flag changed. */
+  private fun refreshReducedMotion(): Boolean {
+    val animatorScale = try {
+      Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    } catch (_: Throwable) {
+      1f
+    }
+    val next = meetInfie.reducedMotion(systemAnimationsOff = animatorScale == 0f)
+    val changed = next != reducedMotion
+    reducedMotion = next
+    return changed
+  }
+
+  private fun hideSoftKeyboard() {
+    val webView = hostWebView ?: return
+    val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    imm?.hideSoftInputFromWindow(webView.windowToken, 0)
   }
 
   private fun publishSnapshot() {
     val proxy = replyProxy ?: return
-    val payload = chatState.snapshotJson()
+    val payload = chatState.snapshotJson(meetInfie.experienceJson(reducedMotion))
     if (payload.length > SpatialHostConfig.SNAPSHOT_MAX_CHARS) {
       Log.e(TAG, "snapshot_too_large")
       return
@@ -643,6 +754,12 @@ class SpatialHostActivity : AppSystemActivity() {
     panel.setComponent(Transform(Pose(targetPos, face)))
     yawFollower.reset()
     hasPlaced = true
+    if (trigger == "recenter") {
+      // The lesson's recenter step passes only once the panel has actually moved.
+      runOnUiThread {
+        if (meetInfie.noteRecentered()) publishSnapshot()
+      }
+    }
     val panelFront = face * PANEL_FRONT_AXIS
     val forwardLength = YawFollower.horizontalLength(panelFront.x, panelFront.z)
     val dot = if (forwardLength < 0.001f) {
@@ -671,6 +788,59 @@ class SpatialHostActivity : AppSystemActivity() {
       dtSeconds = dtSeconds,
     ) ?: return null
     return panelRotationFacing(nextDir.x, nextDir.z)
+  }
+
+  private fun infieAnimation(reduced: Boolean): Animated {
+    return Animated(
+      startTime = System.currentTimeMillis(),
+      pausedTime = 0f,
+      playbackState = if (reduced) PlaybackState.PAUSED else PlaybackState.PLAYING,
+      playbackType = PlaybackType.LOOP,
+      track = 0,
+    )
+  }
+
+  /** Infie's pose from the panel's: perched above its upper-left, eyes toward the viewer. */
+  private fun infiePose(panelPose: Pose, viewer: Pose?, bob: Float): Pose {
+    val front = panelPose.q * PANEL_FRONT_AXIS
+    val right = panelPose.q * Vector3(1f, 0f, 0f)
+    val frontLength = YawFollower.horizontalLength(front.x, front.z).coerceAtLeast(0.001f)
+    val rightLength = YawFollower.horizontalLength(right.x, right.z).coerceAtLeast(0.001f)
+    val perch = InfiePlacementCalculator.perch(
+      panelPos = Vec3(panelPose.t.x, panelPose.t.y, panelPose.t.z),
+      panelFront = HorizontalDir(front.x / frontLength, front.z / frontLength),
+      panelRight = HorizontalDir(right.x / rightLength, right.z / rightLength),
+      bobMeters = bob,
+      viewerPos = viewer?.let { Vec3(it.t.x, it.t.y, it.t.z) },
+    )
+    val facing = InfiePlacementCalculator.facingDirection(perch.faceX, perch.faceZ)
+    return Pose(
+      Vector3(perch.position.x, perch.position.y, perch.position.z),
+      infieRotationFacing(facing.x, facing.z),
+    )
+  }
+
+  /** Yaw that points Infie's eyes (her local +Z) along the horizontal direction. */
+  private fun infieRotationFacing(faceX: Float, faceZ: Float): Quaternion {
+    return Quaternion.fromDirection(faceX, 0f, faceZ)
+      .removePitchAndRoll()
+      .normalize()
+  }
+
+  private fun updateInfie(viewer: Pose?, tracked: Boolean) {
+    val infie = infieEntity ?: return
+    val panel = panelEntity ?: return
+    if (!infie.hasComponent<Transform>() || !panel.hasComponent<Transform>()) return
+    val reduced = reducedMotion
+    if (infieAnimationReduced != reduced) {
+      infie.setComponent(infieAnimation(reduced))
+      infieAnimationReduced = reduced
+      Log.i(TAG, "infie_motion reduced=$reduced")
+    }
+    val elapsed = (System.nanoTime() - infieClockStart) / 1_000_000_000f
+    val bob = InfiePlacementCalculator.bob(elapsed, reduced)
+    val panelPose = panel.getComponent<Transform>().transform
+    infie.setComponent(Transform(infiePose(panelPose, if (tracked) viewer else null, bob)))
   }
 
   /** Yaw that points the panel's front (local -Z) along the horizontal direction. */
@@ -794,6 +964,7 @@ class SpatialHostActivity : AppSystemActivity() {
 
     fun resetTimer() {
       lastNanos = 0L
+      infieClockStart = System.nanoTime()
     }
 
     override fun getDependencies(): SystemDependencies {
@@ -813,6 +984,12 @@ class SpatialHostActivity : AppSystemActivity() {
       val now = System.nanoTime()
       val dt = if (lastNanos == 0L) 0f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
       lastNanos = now
+      movePanel(panel, dt)
+      val viewer = scene.getViewerPose()
+      updateInfie(viewer, viewerIsTracked(viewer))
+    }
+
+    private fun movePanel(panel: Entity, dt: Float) {
       if (recenterRequested.get()) {
         if (placeInFrontOfViewer("recenter")) {
           recenterRequested.set(false)

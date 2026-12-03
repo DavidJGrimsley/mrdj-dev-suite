@@ -5,6 +5,30 @@ export const CHAT_TEXT_MAX_CHARS = 500;
 export const SNAPSHOT_MAX_CHARS = 65536;
 export const CHAT_MESSAGE_MAX_COUNT = 50;
 
+/**
+ * Meet Infie is an onboarding experience on the host, never a Depth. Its ordered
+ * steps; later window lessons append without renumbering.
+ */
+export const MEET_INFIE_STEP_IDS = ["intro", "facing", "targeting", "chat", "windows", "enter-home"] as const;
+export type MeetInfieStepId = (typeof MEET_INFIE_STEP_IDS)[number];
+export type ExperienceMode = "meet-infie" | "home";
+export type MeetInfieStatus = "none" | "completed" | "skipped";
+export type MotionChoice = "reduce" | "motion";
+
+/** Lesson actions the host has seen. Next is accepted only once a step's gate is met. */
+export type ExperienceGates = { recenter: boolean; target: boolean; chat: boolean };
+
+/** Host-authoritative onboarding state; carried beside, not inside, the depth context. */
+export type ExperienceState = {
+  mode: ExperienceMode;
+  stepId: MeetInfieStepId;
+  status: MeetInfieStatus;
+  level: 0 | 1;
+  replay: boolean;
+  reducedMotion: boolean;
+  gates: ExperienceGates;
+};
+
 export type Depth = "home" | "project" | "session";
 
 /** Typed for later depths. The live snapshot in this slice is home only. */
@@ -22,7 +46,26 @@ export type SpatialWindowDescriptor = { id: string; context: DepthContext; widge
 export type PanelMessage =
   | { version: 1; type: "panel.ready" }
   | { version: 1; type: "chat.submit"; text: string }
-  | { version: 1; type: "layout.recenter" };
+  | { version: 1; type: "layout.recenter" }
+  | { version: 1; type: "onboarding.next" }
+  | { version: 1; type: "onboarding.back" }
+  | { version: 1; type: "onboarding.target" }
+  | { version: 1; type: "onboarding.complete" }
+  | { version: 1; type: "onboarding.skip" }
+  | { version: 1; type: "onboarding.replay" }
+  | { version: 1; type: "prefs.reducedMotion"; value: MotionChoice };
+
+const BARE_MESSAGE_TYPES = [
+  "panel.ready",
+  "layout.recenter",
+  "onboarding.next",
+  "onboarding.back",
+  "onboarding.target",
+  "onboarding.complete",
+  "onboarding.skip",
+  "onboarding.replay",
+] as const;
+type BareMessageType = (typeof BARE_MESSAGE_TYPES)[number];
 
 export type ChatMessage = { id: number; role: "user"; text: string };
 
@@ -30,6 +73,7 @@ export type HostSnapshot = {
   version: 1;
   type: "state.snapshot";
   context: { depth: "home" };
+  experience: ExperienceState;
   messages: ChatMessage[];
 };
 
@@ -37,18 +81,54 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+function hasExactKeys(data: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actual = Object.keys(data);
+  return actual.length === keys.length && keys.every((key) => actual.includes(key));
+}
+
+export function isMeetInfieStepId(value: unknown): value is MeetInfieStepId {
+  return typeof value === "string" && (MEET_INFIE_STEP_IDS as readonly string[]).includes(value);
+}
+
+const EXPERIENCE_KEYS = ["mode", "stepId", "status", "level", "replay", "reducedMotion", "gates"] as const;
+const GATE_KEYS = ["recenter", "target", "chat"] as const;
+
+function parseGates(value: unknown): ExperienceGates | null {
+  if (!isRecord(value) || !hasExactKeys(value, GATE_KEYS)) return null;
+  const { recenter, target, chat } = value;
+  if (typeof recenter !== "boolean" || typeof target !== "boolean" || typeof chat !== "boolean") return null;
+  return { recenter, target, chat };
+}
+
+function parseExperience(value: unknown): ExperienceState | null {
+  if (!isRecord(value) || !hasExactKeys(value, EXPERIENCE_KEYS)) return null;
+  const { mode, stepId, status, level, replay, reducedMotion } = value;
+  if (mode !== "meet-infie" && mode !== "home") return null;
+  if (!isMeetInfieStepId(stepId)) return null;
+  if (status !== "none" && status !== "completed" && status !== "skipped") return null;
+  if (level !== 0 && level !== 1) return null;
+  if (typeof replay !== "boolean" || typeof reducedMotion !== "boolean") return null;
+  const gates = parseGates(value.gates);
+  if (!gates) return null;
+  return { mode, stepId, status, level, replay, reducedMotion, gates };
+}
+
 export function parsePanelMessage(raw: unknown): PanelMessage | null {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > PANEL_MESSAGE_MAX_CHARS) return null;
   try {
     const data: unknown = JSON.parse(raw);
     if (!isRecord(data)) return null;
-    const keys = Object.keys(data);
     if (data.version !== 1) return null;
-    if (data.type === "panel.ready" || data.type === "layout.recenter") {
-      if (keys.length !== 2 || !keys.includes("type")) return null;
-      return { version: 1, type: data.type };
+    if ((BARE_MESSAGE_TYPES as readonly unknown[]).includes(data.type)) {
+      if (!hasExactKeys(data, ["version", "type"])) return null;
+      return { version: 1, type: data.type as BareMessageType };
     }
-    if (data.type !== "chat.submit" || keys.length !== 3) return null;
+    if (data.type === "prefs.reducedMotion") {
+      if (!hasExactKeys(data, ["version", "type", "value"])) return null;
+      if (data.value !== "reduce" && data.value !== "motion") return null;
+      return { version: 1, type: "prefs.reducedMotion", value: data.value };
+    }
+    if (data.type !== "chat.submit" || !hasExactKeys(data, ["version", "type", "text"])) return null;
     if (typeof data.text !== "string" || data.text.length > CHAT_TEXT_MAX_CHARS || data.text.trim().length === 0) {
       return null;
     }
@@ -64,7 +144,10 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
     const data: unknown = JSON.parse(raw);
     if (!isRecord(data) || !isRecord(data.context)) return null;
     if (data.version !== 1 || data.type !== "state.snapshot" || data.context.depth !== "home") return null;
-    if (Object.keys(data).length !== 4 || Object.keys(data.context).length !== 1) return null;
+    if (!hasExactKeys(data, ["version", "type", "context", "experience", "messages"])) return null;
+    if (Object.keys(data.context).length !== 1) return null;
+    const experience = parseExperience(data.experience);
+    if (!experience) return null;
     if (!Array.isArray(data.messages) || data.messages.length > CHAT_MESSAGE_MAX_COUNT) return null;
     const messages: ChatMessage[] = [];
     for (const message of data.messages) {
@@ -74,7 +157,7 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
       if (typeof message.text !== "string" || message.text.length > CHAT_TEXT_MAX_CHARS) return null;
       messages.push({ id, role: "user", text: message.text });
     }
-    return { version: 1, type: "state.snapshot", context: { depth: "home" }, messages };
+    return { version: 1, type: "state.snapshot", context: { depth: "home" }, experience, messages };
   } catch {
     return null;
   }

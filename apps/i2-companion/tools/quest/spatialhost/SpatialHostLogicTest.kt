@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
@@ -115,7 +116,9 @@ class SpatialHostLogicTest {
     }
     assertTrue(state.size() in 1..SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT)
 
-    val tinyCapState = BoundedChatState(maxCount = 50, maxSnapshotChars = 120)
+    // Room for the fixed envelope (including the experience object) plus one short line.
+    val envelopeChars = BoundedChatState().snapshotJson().length
+    val tinyCapState = BoundedChatState(maxCount = 50, maxSnapshotChars = envelopeChars + 60)
     assertTrue(tinyCapState.appendMessage("hello"))
     assertFalse(tinyCapState.appendMessage("x".repeat(200)))
     assertEquals(1, tinyCapState.size())
@@ -201,5 +204,218 @@ class SpatialHostLogicTest {
     assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0f, 1.36f, 2f)))
     assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0f, 1.36f, -0.75f)))
     assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0.75f, 1.36f, 0f)))
+  }
+  @Test
+  fun panelProtocolAcceptsOnlyExactOnboardingCommands() {
+    assertEquals(PanelCommand.OnboardingNext, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.next"}"""))
+    assertEquals(PanelCommand.OnboardingBack, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.back"}"""))
+    assertEquals(PanelCommand.OnboardingTarget, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.target"}"""))
+    assertEquals(PanelCommand.OnboardingComplete, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.complete"}"""))
+    assertEquals(PanelCommand.OnboardingSkip, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.skip"}"""))
+    assertEquals(PanelCommand.OnboardingReplay, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.replay"}"""))
+    assertEquals(
+      PanelCommand.ReducedMotion(MotionPreference.REDUCE),
+      PanelProtocol.parseCommand("""{"version":1,"type":"prefs.reducedMotion","value":"reduce"}"""),
+    )
+    assertEquals(
+      PanelCommand.ReducedMotion(MotionPreference.MOTION),
+      PanelProtocol.parseCommand("""{"version":1,"type":"prefs.reducedMotion","value":"motion"}"""),
+    )
+    assertEquals(PanelCommand.Ready, PanelProtocol.parseCommand("""{"version":1,"type":"panel.ready"}"""))
+    assertEquals(PanelCommand.Submit("Hi"), PanelProtocol.parseCommand("""{"version":1,"type":"chat.submit","text":"Hi"}"""))
+    for (raw in listOf(
+      """{"version":1,"type":"onboarding.next","stepId":"enter-home"}""",
+      """{"version":1,"type":"onboarding.step","stepId":"enter-home"}""",
+      """{"version":2,"type":"onboarding.next"}""",
+      """{"version":1,"type":"prefs.reducedMotion","value":"system"}""",
+      """{"version":1,"type":"prefs.reducedMotion","value":true}""",
+      """{"version":1,"type":"prefs.reducedMotion"}""",
+      """{"version":1,"type":"layout.recenter","depth":"onboarding"}""",
+      """{"version":1,"type":"window.create"}""",
+      """{"version":1,"type":"chat.submit","text":"   "}""",
+    )) {
+      assertNull(raw, PanelProtocol.parseCommand(raw))
+    }
+  }
+
+  @Test
+  fun persistedOnboardingFallsBackToFreshOnUnknownData() {
+    assertEquals(PersistedOnboarding(), PersistedOnboarding.fromStored(0, "completed", 1, "reduce"))
+    assertEquals(PersistedOnboarding(), PersistedOnboarding.fromStored(1, "finished", 1, "reduce"))
+    assertEquals(
+      PersistedOnboarding(MeetInfieStatus.COMPLETED, 1, MotionPreference.REDUCE),
+      PersistedOnboarding.fromStored(1, "completed", 0, "reduce"),
+    )
+    assertEquals(
+      PersistedOnboarding(MeetInfieStatus.SKIPPED, 0, MotionPreference.SYSTEM),
+      PersistedOnboarding.fromStored(1, "skipped", 7, "sideways"),
+    )
+  }
+
+  @Test
+  fun meetInfieFirstCompletionAwardsLevelAndPersists() {
+    val saved = ArrayList<PersistedOnboarding>()
+    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
+    assertEquals(ExperienceMode.MEET_INFIE, state.mode)
+    assertEquals("intro", state.stepId)
+    assertFalse(state.back())
+    assertFalse(state.complete())
+    assertTrue(state.next())
+    assertEquals("facing", state.stepId)
+    // Facing is gated on an explicit recenter that actually moved the panel.
+    assertFalse(state.next())
+    assertFalse(state.target())
+    assertTrue(state.noteRecentered())
+    assertTrue(state.next())
+    assertEquals("targeting", state.stepId)
+    assertFalse(state.noteRecentered())
+    assertFalse(state.next())
+    assertTrue(state.target())
+    assertTrue(state.next())
+    assertEquals("chat", state.stepId)
+    assertTrue(state.acceptsChat())
+    state.noteChatSent()
+    assertTrue(state.chatted)
+    assertTrue(state.back())
+    assertEquals("targeting", state.stepId)
+    assertFalse(state.acceptsChat())
+    assertTrue(state.next())
+    assertTrue(state.next())
+    assertEquals("windows", state.stepId)
+    assertFalse(state.complete())
+    assertTrue(state.next())
+    assertEquals("enter-home", state.stepId)
+    assertFalse(state.next())
+    assertTrue(saved.isEmpty())
+    assertTrue(state.complete())
+    assertEquals(ExperienceMode.HOME, state.mode)
+    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1)), saved)
+    assertTrue(state.acceptsChat())
+    assertFalse(state.next())
+    assertFalse(state.skip())
+
+    // A relaunch after completion opens Home.
+    assertEquals(ExperienceMode.HOME, MeetInfieState(saved.last()) {}.mode)
+  }
+
+  @Test
+  fun meetInfieSkipAndReplayNeverLowerTheLevel() {
+    val saved = ArrayList<PersistedOnboarding>()
+    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
+    assertTrue(state.skip())
+    assertEquals(ExperienceMode.HOME, state.mode)
+    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.SKIPPED, 0)), saved)
+
+    // A skipped first run can still earn the first level from Home.
+    assertTrue(state.startReplay())
+    assertTrue(state.replay)
+    assertFalse(state.startReplay())
+    walkToEnd(state)
+    assertTrue(state.complete())
+    assertEquals(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1), saved.last())
+
+    // Replaying after completion stores nothing, whether finished or left early.
+    val writes = saved.size
+    assertTrue(state.startReplay())
+    assertFalse(state.recentered)
+    assertTrue(state.skip())
+    assertTrue(state.startReplay())
+    walkToEnd(state)
+    assertTrue(state.complete())
+    assertEquals(writes, saved.size)
+    assertEquals(1, state.persisted.level)
+    assertEquals(MeetInfieStatus.COMPLETED, state.persisted.status)
+  }
+
+  @Test
+  fun reducedMotionFollowsOverrideThenSystem() {
+    val saved = ArrayList<PersistedOnboarding>()
+    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
+    assertTrue(state.reducedMotion(systemAnimationsOff = true))
+    assertFalse(state.reducedMotion(systemAnimationsOff = false))
+    state.setMotion(MotionPreference.REDUCE)
+    assertTrue(state.reducedMotion(systemAnimationsOff = false))
+    state.setMotion(MotionPreference.MOTION)
+    assertFalse(state.reducedMotion(systemAnimationsOff = true))
+    state.setMotion(MotionPreference.MOTION)
+    assertEquals(2, saved.size)
+    assertEquals(MeetInfieStatus.NONE, saved.last().status)
+  }
+
+  @Test
+  fun snapshotCarriesExperienceBesideHomeDepthWithinCap() {
+    val state = MeetInfieState(PersistedOnboarding()) {}
+    val chat = BoundedChatState()
+    repeat(SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT + 5) {
+      assertTrue(chat.appendMessage("\u0000".repeat(SpatialHostConfig.CHAT_TEXT_MAX_CHARS)))
+    }
+    val raw = chat.snapshotJson(state.experienceJson(reducedMotion = true))
+    assertTrue(raw.length <= SpatialHostConfig.SNAPSHOT_MAX_CHARS)
+    val json = JSONObject(raw)
+    assertEquals(setOf("version", "type", "context", "experience", "messages"), json.keyNames())
+    assertEquals("""{"depth":"home"}""", json.getJSONObject("context").toString())
+    val experience = json.getJSONObject("experience")
+    assertEquals(
+      setOf("mode", "stepId", "status", "level", "replay", "reducedMotion", "gates"),
+      experience.keyNames(),
+    )
+    assertEquals("meet-infie", experience.getString("mode"))
+    assertEquals("intro", experience.getString("stepId"))
+    assertEquals("none", experience.getString("status"))
+    assertEquals(0, experience.getInt("level"))
+    assertTrue(experience.getBoolean("reducedMotion"))
+    assertEquals(setOf("recenter", "target", "chat"), experience.getJSONObject("gates").keyNames())
+  }
+
+  @Test
+  fun infiePerchSitsAbovePanelAndFacesViewer() {
+    val panel = Vec3(0f, 1.31f, 0.75f)
+    // Panel faces back toward a viewer at the origin; its local +X is the viewer's right.
+    val front = HorizontalDir(0f, -1f)
+    val right = HorizontalDir(1f, 0f)
+    val viewer = Vec3(0f, 1.35f, 0f)
+    val lowestBob = -SpatialHostConfig.INFIE_BOB_AMPLITUDE_M
+    val perch = InfiePlacementCalculator.perch(panel, front, right, lowestBob, viewer)
+    // Viewer's left, slightly toward the viewer, never in front of the panel surface.
+    assertEquals(SpatialHostConfig.INFIE_PERCH_RIGHT_M, perch.position.x, 1e-5f)
+    assertEquals(0.75f - SpatialHostConfig.INFIE_PERCH_TOWARD_VIEWER_M, perch.position.z, 1e-5f)
+    val lowestPoint = perch.position.y - SpatialHostConfig.INFIE_LOWEST_BELOW_ORIGIN_M
+    val panelTop = panel.y + SpatialHostConfig.PANEL_HEIGHT_M / 2f
+    assertTrue("lowest wisp $lowestPoint must clear panel top $panelTop", lowestPoint >= panelTop + 0.015f)
+    // Eyes (+Z) aim at the viewer: fromDirection gets the direction toward the viewer.
+    val facing = InfiePlacementCalculator.facingDirection(perch.faceX, perch.faceZ)
+    val toX = viewer.x - perch.position.x
+    val toZ = viewer.z - perch.position.z
+    val toLength = YawFollower.horizontalLength(toX, toZ)
+    assertEquals(toX / toLength, facing.x, 1e-4f)
+    assertEquals(toZ / toLength, facing.z, 1e-4f)
+    // The panel's own fromDirection argument is the opposite of its front.
+    assertTrue(facing.z < 0f)
+
+    // Untracked or behind the panel: fall back to the panel front, never her back.
+    val untracked = InfiePlacementCalculator.perch(panel, front, right, 0f, null)
+    assertEquals(front, HorizontalDir(untracked.faceX, untracked.faceZ))
+    val behind = InfiePlacementCalculator.perch(panel, front, right, 0f, Vec3(0f, 1.35f, 2f))
+    assertEquals(front, HorizontalDir(behind.faceX, behind.faceZ))
+  }
+
+  @Test
+  fun infieBobStopsForReducedMotion() {
+    assertEquals(0f, InfiePlacementCalculator.bob(1.5f, reducedMotion = true), 0f)
+    assertEquals(0f, InfiePlacementCalculator.bob(0f, reducedMotion = false), 0f)
+    val peak = InfiePlacementCalculator.bob(SpatialHostConfig.INFIE_BOB_PERIOD_S / 4f, reducedMotion = false)
+    assertEquals(SpatialHostConfig.INFIE_BOB_AMPLITUDE_M, peak, 1e-5f)
+  }
+
+  private fun JSONObject.keyNames(): Set<String> = keys().asSequence().toSet()
+
+  private fun walkToEnd(state: MeetInfieState) {
+    while (state.stepId != MeetInfieSteps.LAST) {
+      when (state.stepId) {
+        "facing" -> state.noteRecentered()
+        "targeting" -> state.target()
+      }
+      assertTrue(state.next())
+    }
   }
 }

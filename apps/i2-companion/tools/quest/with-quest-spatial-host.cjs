@@ -24,9 +24,12 @@ tasks.register('syncSpatialHostAssets') {
     def spatialPanelOutRoot = file("$buildDir/generated/spatialPanelAssets/spatialhost")
     def spatialPanelOut = new File(spatialPanelOutRoot, "spatial-panel")
     def legacyPanelOut = file("$projectDir/src/spatialhost/assets/spatial-panel")
+    def infieDir = file("$projectRoot/assets/infie")
+    def infieOut = new File(spatialPanelOutRoot, "infie")
     def spatialJniOut = file("$buildDir/generated/spatialJniLibs/spatialhost")
     def spatialAarFiles = configurations.spatialSdkAar
     inputs.dir(panelBundle).optional()
+    inputs.dir(infieDir).optional()
     inputs.files(spatialAarFiles)
     outputs.dir(spatialPanelOutRoot)
     outputs.dir(spatialJniOut)
@@ -39,6 +42,16 @@ tasks.register('syncSpatialHostAssets') {
         copy {
             from(panelBundle)
             into(spatialPanelOut)
+        }
+        if (!new File(infieDir, 'infie-mist.glb').isFile()) {
+            throw new GradleException('Meet Infie needs assets/infie/infie-mist.glb.')
+        }
+        // Outside spatial-panel/, so the WebView asset loader never serves the model.
+        delete(infieOut)
+        copy {
+            from(infieDir)
+            into(infieOut)
+            include("infie-mist.glb")
         }
         copy {
             from(zipTree(spatialAarFiles.singleFile)) {

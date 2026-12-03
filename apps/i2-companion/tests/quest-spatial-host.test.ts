@@ -104,6 +104,20 @@ test('spatial host gradle patch is idempotent across LF and CRLF and keeps the h
     2
   );
   assert.equal(patched.split('testSpatialhostImplementation("junit:junit:4.13.2")').length, 2);
+
+  // Meet Infie's model ships beside, never inside, the WebView-served spatial-panel folder.
+  const syncStart = patched.indexOf("tasks.register('syncSpatialHostAssets')");
+  const syncTask = patched.slice(syncStart, patched.indexOf('tasks.configureEach', syncStart));
+  assert.match(syncTask, /def infieDir = file\("\$projectRoot\/assets\/infie"\)/);
+  assert.match(syncTask, /def infieOut = new File\(spatialPanelOutRoot, "infie"\)/);
+  assert.match(syncTask, /include\("infie-mist\.glb"\)/);
+  assert.match(syncTask, /infie-mist\.glb'\)\.isFile\(\)/);
+  assert.doesNotMatch(syncTask, /spatialPanelOut, "infie"/);
+  assert.doesNotMatch(syncTask, /homeproof\/index\.html|fontsDir/);
+  assert.equal(patched.split("tasks.register('syncSpatialHostAssets')").length, 2);
+  // Home Proof keeps its own copy of the model.
+  const homeTask = patched.slice(patched.indexOf("tasks.register('syncHomeProofAssets')"));
+  assert.match(homeTask, /into\(new File\(homeProofAssetsOut, "infie"\)\)/);
 });
 
 test('spatial host gradle patch repairs an early build type and a borrowed JNI path', () => {
@@ -259,7 +273,7 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
   }
 });
 
-test('spatial host message contract accepts only the three panel messages and home snapshots', () => {
+test('spatial host message contract accepts only allowlisted panel messages and home snapshots with onboarding state', () => {
   assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'panel.ready' })), {
     version: 1,
     type: 'panel.ready',
@@ -294,14 +308,72 @@ test('spatial host message contract accepts only the three panel messages and ho
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'window.create' })), null);
   assert.equal(parsePanelMessage(''), null);
   assert.equal(parsePanelMessage('{'), null);
+  for (const type of [
+    'onboarding.next',
+    'onboarding.back',
+    'onboarding.target',
+    'onboarding.complete',
+    'onboarding.skip',
+    'onboarding.replay',
+  ]) {
+    assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type })), { version: 1, type });
+    assert.equal(
+      parsePanelMessage(JSON.stringify({ version: 1, type, stepId: 'enter-home' })),
+      null
+    );
+  }
+  assert.deepEqual(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'prefs.reducedMotion', value: 'reduce' })),
+    { version: 1, type: 'prefs.reducedMotion', value: 'reduce' }
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'prefs.reducedMotion', value: 'system' })),
+    null
+  );
+  assert.equal(
+    parsePanelMessage(
+      JSON.stringify({ version: 1, type: 'onboarding.step', stepId: 'enter-home' })
+    ),
+    null
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'layout.recenter', depth: 'onboarding' })),
+    null
+  );
 
+  const experience = {
+    mode: 'meet-infie',
+    stepId: 'intro',
+    status: 'none',
+    level: 0,
+    replay: false,
+    reducedMotion: false,
+    gates: { recenter: false, target: false, chat: false },
+  };
   const snapshot = {
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    experience,
     messages: [{ id: 1, role: 'user', text: 'Hello' }],
   };
   assert.deepEqual(parseHostSnapshot(JSON.stringify(snapshot)), snapshot);
+  // Meet Infie is an experience beside the depth, never a depth itself.
+  for (const bad of [
+    { ...snapshot, context: { depth: 'onboarding' } },
+    { ...snapshot, context: { depth: 'meet-infie' } },
+    { version: 1, type: 'state.snapshot', context: { depth: 'home' }, messages: [] },
+    { ...snapshot, extra: true },
+    { ...snapshot, experience: { ...experience, mode: 'project' } },
+    { ...snapshot, experience: { ...experience, stepId: 'grab-window' } },
+    { ...snapshot, experience: { ...experience, level: 2 } },
+    { ...snapshot, experience: { ...experience, status: 'done' } },
+    { ...snapshot, experience: { ...experience, extra: 1 } },
+    { ...snapshot, experience: { ...experience, gates: { recenter: true, target: true } } },
+    { ...snapshot, experience: { ...experience, gates: { ...experience.gates, chat: 'yes' } } },
+  ]) {
+    assert.equal(parseHostSnapshot(JSON.stringify(bad)), null);
+  }
   assert.equal(
     parseHostSnapshot(
       JSON.stringify({ ...snapshot, context: { depth: 'project', projectId: 'pet' } })
@@ -388,6 +460,23 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.doesNotMatch(activity, /setViewOrigin/);
   assert.doesNotMatch(activity, /IsdkGrabbable/);
   assert.doesNotMatch(activity, /file:\/\/\/android_asset/);
+  // Meet Infie: a separate, never-hittable, animated 3D Infie.
+  assert.match(logic, /const val INFIE_MODEL_URI = "infie\/infie-mist\.glb"/);
+  assert.match(activity, /Uri\.parse\(SpatialHostConfig\.INFIE_MODEL_URI\)/);
+  assert.match(activity, /hittable = MeshCollision\.NoCollision/);
+  assert.match(activity, /Scale\(Vector3\(SpatialHostConfig\.INFIE_SCALE/);
+  assert.match(activity, /PlaybackState\.PAUSED else PlaybackState\.PLAYING/);
+  assert.match(activity, /playbackType = PlaybackType\.LOOP/);
+  assert.match(activity, /track = 0/);
+  assert.match(activity, /Quaternion\.fromDirection\(faceX, 0f, faceZ\)/);
+  assert.doesNotMatch(activity, /TransformParent|IsdkBoxCollider|IsdkGrabProxy/);
+  assert.match(
+    activity,
+    /getSharedPreferences\(SpatialHostConfig\.PREFS_NAME, Context\.MODE_PRIVATE\)/
+  );
+  assert.match(activity, /Settings\.Global\.ANIMATOR_DURATION_SCALE/);
+  assert.match(activity, /meetInfie\.acceptsChat\(\)/);
+  assert.match(activity, /if \(trigger == "recenter"\)/);
 
   const manifest = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/AndroidManifest.xml'),
@@ -402,6 +491,10 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
 
   const panelTsx = fs.readFileSync(
     path.join(process.cwd(), '../i2-ide-prototype/src/spatial/panel.tsx'),
+    'utf8'
+  );
+  const meetInfieTs = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/meetInfie.ts'),
     'utf8'
   );
   const panelCss = fs.readFileSync(
@@ -419,7 +512,15 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   ]) {
     assert.equal(panelTsx.includes(forbidden), false);
     assert.equal(panelCss.includes(forbidden), false);
+    assert.equal(meetInfieTs.includes(forbidden), false);
   }
+  // The window lesson explains instead of pretending a grab happened.
+  assert.match(meetInfieTs, /isn't available yet/);
+  assert.match(
+    meetInfieTs,
+    /\{ id: "windows", gate: "none", activity: "none", interactive: false \}/
+  );
+  assert.match(meetInfieTs, /B07_ORCHESTRATOR_LINE/);
   assert.match(panelCss, /font-family:\s*"Space Grotesk"/);
   assert.match(panelCss, /font-family:\s*"Rounded Mplus 1c"/);
   assert.match(panelTsx, /data-focused=\{focused \? "true" : "false"\}/);
