@@ -1,0 +1,360 @@
+# Quest Meet Infie — Agent Worksheet
+
+- Status: SESSION 3 IMPLEMENTED (2026-12-04): always-on tutorial, orbit entrance, floating messages, controller A, Home panel at the end. Built and installed (not launched) on Quest 3S; worn-headset acceptance pending; phone rebuild blocked by disk space. Previous: SIGN-IN ENTRANCE ADDED (session 2, 2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion` (see "Session 2"). Worn Quest interaction and visual acceptance still pending.
+- Task source: `project/agent/handoffs/2026-12-02-quest-meet-infie.md` (Branch 2 — `feat/quest-meet-infie`) and `C:/Users/DJLeg/Downloads/iSquared_VR_Depths_Branch_Prompts.md`. Unmapped on control roadmap (`project/todo.md`).
+- Starting Git commit: `dbbc5cb3` (`chore: prepare Quest Meet Infie handoff`) above base `c7c0db54` (`Add i² Quest Depth foundation and keyboard input fixes (#96)`).
+- Accountable owner (history):
+  - Google Gemini 4 Neon (XHigh), owner session `ceda9fda-2e79-4793-8a58-39b9d1166098`: verified the context, ran the Round 0 seats, then stopped when its host telemetry PreToolUse hook failed with 0xc0000142. Safeguards were not bypassed.
+  - **Current owner since 2026-12-03:** Anthropic Claude Opus 5.5 (`claude-opus-5-5`, Claude Code), sole writer in `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/mrdj-dev-suite-quest-meet-infie`. The user moved ownership to it after the Gemini owner stopped.
+- Artifact destinations:
+  - Source changes: `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/mrdj-dev-suite-quest-meet-infie`
+  - Generated non-app artifacts: `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/generated/quest-meet-infie/`
+  - Generated test apps (if any): `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/test-apps/`
+- Explicit model constraints:
+  - **ALL OpenAI models FORBIDDEN** for both planning and execution (no `codex`, `gpt-*`, `astra`, `sol`, `terra`, `luna`; no automatic failover routes that could select OpenAI).
+  - Non-OpenAI model families authorized for JamSession PPP & bounded supporting work: Anthropic/Claude (`claude`), Google/Gemini (`agy`), xAI/Grok (`grok`). Exclude secrets, credentials, env-file contents, and unrelated private data.
+  - Prefer efficient models with escalation when stuck.
+
+## Verified initial findings
+
+- Workspace manifest verified at `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/project/mds.workspace.json`.
+- Git worktree clean on `feat/quest-meet-infie` at `dbbc5cb3`.
+- Connected hardware observed (read-only): Quest 3S (`3487C10J3706TQ`, `panther`, Android 14 / SDK 34) via `npx -y metavr device list` / `device info`. `metavr docs search` hit local TLS inspection (`CN=antigravity CA`); verified Spatial SDK `0.15.0` APIs directly against local skill references (`hz-spatial-sdk/references/*.md`) and cached `meta-spatial-sdk-toolkit-0.15.0-api.jar` (`Animated`, `PlaybackState`, `PlaybackType`, `Mesh`, `MeshCollision`, `Scale`, `Visible`).
+- `infie-mist.glb` (1,341,364 B) inspected: animation track 0 = `"Idle"`; 11 meshes, 16 nodes; `Core_Control` at `Y=+1.10` with `EyeControl_L`/`EyeControl_R` at `Z=+0.23`; `Tail_Control` at `Y=+0.72` down to `-1.73`; X width `4.356` units (`MIST_SCALE = 0.0551` yields ~24 cm width).
+- Existing `SpatialHostActivity.kt` (Branch 1, user-accepted on Quest 3S) uses `PanelRenderMode.Mesh()`, `PANEL_FRONT_AXIS = Vector3(0, 0, -1)` (`panelRotationFacing`), `IsdkSystem` + `IsdkDefaultCursorSystem`, `AvatarSystem` (controllers + hands), `PanelWebView` focus-loss guard for Quest OS keyboard, `WebViewAssetLoader` locked to `/assets/spatial-panel/`, and `WebViewCompat.addWebMessageListener("i2Host")`.
+- Worktree currently needs `npm ci` in `apps/i2-ide-prototype` and `apps/i2-companion`, plus `QUEST_BUILD=1 npx expo prebuild --platform android --no-install`.
+
+## Ping-Pong Planning (PPP) log
+
+Council ×1 is complete: Round 0 had three independent seats and Round 1 had two challenge seats. The owner integrated the results. No OpenAI model was used. Artifacts are in `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/generated/quest-meet-infie/`.
+
+| Seat | Provider / model / effort | Session ID | Round 0 | Round 1 |
+|---|---|---|---|---|
+| 1 | Anthropic Claude Opus 5.5 (owner) | this Claude Code session | Evidence checks and candidate: `ppp-r0-seat1-claude-challenge-and-candidate.md` | Integration: `ppp-final-synthesis.md` |
+| 2 | Google `agy` Gemini 4 Neon xhigh (edit transport, no-writes instruction) | `615fb5f9-9f92-41c1-a90d-4e4fc41a6bb3` | `ppp-r0-seat2-gemini-neon.md` (prior owner) | Challenge: `../temp/qmi-r1-gemini.txt` |
+| 3 | xAI Grok `grok-4.7` high (read via no-edits instruction) | `ea103694-cc00-4edb-a8ca-a2029df69fed` | Prior owner's step-142 log | Challenge: `../temp/qmi-r1-grok.txt` |
+
+- **Read-only check.** Before Round 1 the tree was `abe414ba` and the worksheet SHA-256 was `7ecfa30d…`. After Round 1, `git status` listed only files the owner had edited plus this untracked worksheet, and the worksheet hash was unchanged.
+- **Settled by inspection.** These points were checked directly, not decided by vote.
+  - `PlaybackState.PAUSED` exists, per `javap` on the 0.15.0 toolkit jar.
+  - `infie-mist.glb` bounds at scale 0.0551 are 24.4 × 21.6 × 8.7 cm, with Y from −0.095 to +0.121 m. Its eyes sit at glTF +Z.
+  - Infie faces with `fromDirection(+toViewer)`. This is the opposite of the panel and matches Home Proof.
+  - Desktop has no first-run Skip; Exit appears only on replays.
+- **Corrections accepted from Round 1.**
+  - Scale is 0.038. The perch is panel-local (−0.20, +0.36, 0.04 toward the viewer), with a ±6 mm bob.
+  - Progress belongs to the host: `next`/`back`/`target` commands and host-held gates.
+  - The facing gate is set only by a successful recenter placement while on that step.
+  - The chat step does not block Continue.
+  - Skipping and later finishing still awards level 1.
+  - Intro copy is B07. The final step uses B21 without "Speaking of…".
+  - The panel follows the host's reduced-motion flag.
+  - Gradle fails fast if the GLB is missing.
+- **Disagreements kept.**
+  - Protocol stays at version 1, rejecting Gemini's v2 proposal.
+  - The perch uses Y 0.36 with the smaller scale, not Grok's 0.45.
+  - `prefs.reducedMotion` has no `system` value.
+
+## Implementation & verification
+
+### What changed
+- `apps/i2-companion/tools/quest/spatialhost/SpatialHostLogic.kt`
+  - Adds the Meet Infie protocol: `onboarding.next`, `onboarding.back`, `onboarding.target`, `onboarding.complete`, `onboarding.skip`, `onboarding.replay`, and `prefs.reducedMotion`. All use exact key sets.
+  - Adds `MeetInfieSteps` (ordered, with gates), `PersistedOnboarding`, `MeetInfieState` (desktop `finishTutorial` semantics) and `InfiePlacementCalculator`.
+  - The snapshot gains an `experience` object beside the unchanged `context: {depth: "home"}`. The chat cap is computed against the largest possible experience object.
+- `apps/i2-companion/tools/quest/spatialhost/SpatialHostActivity.kt`
+  - Adds a separate Infie entity: `Mesh(infie/infie-mist.glb, MeshCollision.NoCollision)`, `Scale(0.038)`, and `Animated(track 0, LOOP, PLAYING or PAUSED)`. It has no parent, collider or grab component.
+  - Her pose follows the panel every tick, and she faces the viewer.
+  - State persists in `SharedPreferences` `i2_spatial_host` (schema 1).
+  - Reduced motion is an override, otherwise taken from `ANIMATOR_DURATION_SCALE`.
+  - The keyboard is dismissed on lesson transitions. Chat is accepted only on the chat step or in Home.
+- `apps/i2-companion/tools/quest/with-quest-spatial-host.cjs`: `syncSpatialHostAssets` copies `infie-mist.glb` to `spatialhost/infie/`, outside the WebView-served `spatial-panel/`.
+- `apps/i2-ide-prototype/src/spatial/contracts.ts`: the matching TypeScript contract. `Depth` is unchanged.
+- `apps/i2-ide-prototype/src/spatial/meetInfie.ts` (new): the step registry and copy.
+- `apps/i2-ide-prototype/src/spatial/panel.tsx` and `panel.css`:
+  - Lesson UI with Back, Skip tutorial (Exit tutorial on replay), Continue and Enter Home.
+  - Progress bar, speech bubbles and a glowing target.
+  - The header highlights Recenter on the facing step.
+  - `Lvl. N` pill, a Reduce motion toggle and a Replay Meet Infie entry in Home.
+  - The page blurs the active field on every step or mode change.
+- Tests:
+  - `SpatialHostLogicTest.kt`: 8 new JVM tests. The tiny-cap case now measures the envelope instead of assuming 120 characters.
+  - `tests/quest-spatial-host.test.ts`: contract allowlist, GLB sync isolation, and native guards.
+  - `scripts/__tests__/spatial-panel.test.mjs`: a stateful mock host and a full lesson-flow browser test.
+
+### Commands and results (2026-12-03)
+- **Baselines before any change:** companion `typecheck` passed; `test:unit` 35/35; `lint` 0 errors / 10 warnings; spatial panel tests 2/2.
+- **After the change, companion:**
+  - `npm run typecheck`: pass.
+  - `npm run test:unit`: 35/35.
+  - `npm run lint`: 0 errors / 10 existing warnings. Prettier fixed the test file's formatting.
+  - `npm run expo-doctor`: 21/21.
+- **After the change, prototype:**
+  - `npm run build:spatial`: pass.
+  - `node --test scripts/__tests__/spatial-panel.test.mjs`: 3/3.
+  - `tsc` reports 313 errors in the prototype, none in `src/spatial`.
+  - Full `npm test`: 104 pass / 13 fail. All failures predate this change. 11 browser tests need `pnpm build:hosted`, which was not run because the disk was full. 2 source-contract tests read only desktop files this branch did not touch.
+- **Android, Quest tree:** `QUEST_BUILD=1 npx expo prebuild --platform android --no-install` passed.
+- **Spatialhost build and native tests:** `gradlew :app:testSpatialhostUnitTest :app:assembleSpatialhost -I ../tools/quest/short-cmake.gradle` reported BUILD SUCCESSFUL with 13/13 JVM tests.
+  - Two earlier attempts failed and were fixed. The first used `JSONObject.keySet` (not in `android.jar`). The second hit the old 120-character tiny-cap test.
+  - APK `app-spatialhost.apk`: 196,919,500 B, SHA-256 `ae11cb6d0d9ccf3c98ccce96ea584fb7843b9ad086591a550daa4238167bd1c5`.
+  - It contains `assets/infie/infie-mist.glb` and the current panel bundle (`index-t-fnTUdZ.js`), and no Home Proof assets.
+- **Legacy builds:**
+  - `:app:assembleHomeproof`: BUILD SUCCESSFUL. That APK contains `assets/homeproof/index.html` and its own `infie-mist.glb`, with no `spatial-panel/`.
+  - `:app:assembleDebug` (Viro): the first attempt failed with "not enough space on the disk". After the Home Proof variant's generated intermediates were removed, it reported BUILD SUCCESSFUL. Its APK has no `infie/`, `spatial-panel/` or `homeproof/` assets.
+- **Phone build:** not rerun. It needs a separate clean non-Quest Android tree, and F: had under 1 GB free. Phone code is untouched: the Quest plugins load only when `QUEST_BUILD === '1'`, and the phone suite passes.
+- `git diff --check`: clean.
+- `mds doctor --fast apps/i2-companion`: score 95, 0 errors, 1 warning (the existing SEO metadata warning).
+- **Desktop Chrome renders** of all 8 lesson and Home states at the panel's 532×395 size: `generated/quest-meet-infie/desktop-renders/`.
+
+### Device evidence (Quest 3S `3487C10J3706TQ`)
+- `adb install -r app-spatialhost.apk`: Success. This replaced the previously accepted APK and kept app data. The Meet Infie preferences are new, so the next launch opens the lesson.
+- The headset was asleep and off-head. After a `KEYCODE_WAKEUP` and `am start`, Horizon's `SensorLockActivity` stayed on top, so the app could not run and logged nothing. The headset was put back to sleep. Proximity and other device settings were not changed.
+- **No Quest screenshot, video or worn interaction exists for this build.**
+
+### Unverified (needs the user wearing the headset)
+1. 3D Infie appears above the panel's upper-left, with eyes toward the user. This also checks glTF import handedness.
+2. Scale and perch are comfortable, and the Idle animation loops. With Reduce motion on, she holds a paused pose.
+3. Rays and pinches reach header buttons near Infie.
+4. Each lesson step works by controller and by hand: the Recenter gate, the target, typing on the chat step with the keyboard, and Skip, Back, Continue and Enter Home.
+5. Completion persists across a force-stop. Replay keeps `Lvl. 1`. A first-run Skip opens Home at `Lvl. 0`.
+6. Turning 90° and 180°, walking around, recentering, pause/resume and cold start.
+7. Compare a Quest capture with the desktop renders.
+
+### Risks
+- F: is full (about 0.5 GB free, and free space keeps dropping while other processes write). Builds and commits can fail without warning.
+- The perch math assumes the SDK's head and rotation frames treat +X as right. JVM tests cover the math but not the SDK's conventions.
+- The panel is still the 0.70 m Mesh box. Infie floats 4 cm in front of its plane and above its top edge.
+
+### Commit
+- Local commit on top of `dbbc5cb3` on `feat/quest-meet-infie` (`git log -1`). Not pushed, merged or published.
+
+## Session 2 (2026-12-03): sign-in entrance and Infie entrance
+
+- Owner: Anthropic Claude Opus 5.5 (`claude-opus-5-5`, Claude Code), sole writer in this worktree. No OpenAI model was used, and no other agent was started. The existing PPP synthesis was reused; planning was not rerun.
+- Request: at app entrance, show a sign-in view like the iSquared prototype with the fields prefilled. "Create an account" explains that accounts are created in the desktop app first. After sign-in, a large Infie fades in front and center; about a second later the conversation panel fades in beside her on the right; then the existing tutorial continues. Open a DRAFT PR to `i2-companion`.
+- Start: `d19ad21` on `feat/quest-meet-infie`, clean tree. Workspace manifest re-verified at `project/mds.workspace.json`. F: had about 8.4 GB free.
+
+### Inspected before changing anything
+- Prototype sign-in: `apps/i2-ide-prototype/src/app/App.tsx` `AuthScreen`.
+  - Copy: "Infinite Intelligence", "Welcome back", placeholder `you@studio.dev`, "Sign In", "new to i2?", "Create an account".
+  - Fields start empty. It accepts only `dev@i2.app` (trimmed, lowercased) / `password` (exact). On failure it shows the generic "Invalid email or password.".
+  - Its "Create an account" starts the desktop onboarding, which ends by showing that same email and password.
+  - Captured from the hosted build at `generated/quest-meet-infie/sign-in-renders/prototype-auth-screen-1280x800.png`. The handoff's three desktop screenshots show Home, not sign-in.
+- Existing auth in the companion: a plainly simulated local demo login. `src/data/seeded-workspace.ts` holds `DEMO_AUTH_EMAIL`, `DEMO_AUTH_PASSWORD` and `DEMO_AUTH_ERROR`; `src/features/auth/AuthScreen.tsx` prefills the email. There is no account server. The spatial host is a separate native activity with no access to the companion's SQLite session, so it had no sign-in at all. No secrets or env files were read.
+- Spatial SDK 0.15.0 (via `javap` on the cached jars and `npx -y metavr docs`):
+  - The coordinate system is right-handed, +Y up, -Z forward.
+  - `SceneObject.materials` exposes per-object `SceneMaterial`s with `setBlendMode` and `setAlbedoColor`. The original colors cannot be read back.
+  - `PanelRenderMode.Mesh()` takes no blend options.
+  - There is no opacity component; `Visible` is on/off only.
+
+### What changed
+- **Host sign-in** (`SpatialHostLogic.kt`, `SpatialHostActivity.kt`):
+  - A new `auth.signIn {email, password}` message. The host checks it against `DemoAccount` (the prototype pair, same normalization rules).
+  - `HostSession` holds the stage: `sign-in` → `entrance` → `ready`, plus a `rejected` flag. The snapshot gains a `session` object beside `context`; the protocol stays at version 1.
+  - Sign-in lasts until the activity is destroyed and is not persisted. Typed values are never logged (`SignIn.toString()` is redacted).
+  - Lesson, chat and replay commands are refused until `ready`. Recenter and reduced motion stay open.
+- **Entrance** (activity):
+  - The sign-in panel sits front and center. Infie is created hidden.
+  - On sign-in, the anchor (where the sign-in panel was) is re-aimed at the viewer. The panel is hidden and moved to the beside slot. Infie becomes visible on the anchor at scale 0.05 (about 22 × 20 cm at 0.75 m) and fades in over 0.8 s.
+  - At 1.0 s the panel is shown again and the panel's HTML fades in over 0.6 s.
+  - The Idle animation, ±6 mm bob, facing the viewer, the yaw-follow, Recenter (which re-places the whole layout) and the recover-on-out-of-view all continue to work.
+  - The beside slot is on the same 0.75 m arc around the viewer, 38° to the viewer's right. "Right" is computed in world space as f × up.
+- **Infie fade**: albedo alpha with `BlendMode.TRANSLUCENT`, using `infie-mist.glb`'s four glTF materials in glTF order. At full opacity each material's own baseColorFactor and blend mode (opaque, or translucent for the BLEND tail) are put back.
+  - It runs only when the loaded object reports four materials and the tail material is textured. Otherwise she simply appears, and a debug line `infie_fade_materials count=N usable=false` is logged.
+  - Reduced motion skips the fade entirely and never touches her materials. The 1 s beat before the panel appears is kept.
+- **Panel** (`src/spatial/panel.tsx`, `panel.css`, new `signIn.ts`, `contracts.ts`):
+  - The prototype `AuthScreen` copy, colors and hierarchy, compacted for the 532 × 395 px panel.
+  - The fields are prefilled with `dev@i2.app` and a masked `password`, with the note "Demo account prefilled. Sign-in is checked on this headset only."
+  - A Recenter button sits in the corner. Autocomplete is off, so the headset does not offer to save a password.
+  - "Create an account" opens a separate view: "Accounts are created in the i2 desktop app. Create yours there first, then come back here to sign in." It has a "Back to sign in" button and sends nothing to the host.
+  - The panel's content is transparent during `entrance` and fades in once on `entrance → ready`; it does not fade with reduced motion. The speech-bubble tail now points left toward Infie.
+- **Copy**: in `meetInfie.ts` the windows line now reads "Recenter brings me and this panel back in front of you", which matches the new layout.
+- **Tests**:
+  - Kotlin: 16 JVM tests, 5 of them new. They cover sign-in rules, stage timing, protocol, snapshot shape, the stage layout including handedness, the gap between Infie and the panel, re-aiming, and restoring materials.
+  - `tests/quest-spatial-host.test.ts`: session and sign-in contract, native guards, and a check that the demo account and error copy match the companion's `seeded-workspace.ts`.
+  - `spatial-panel.test.mjs`: the mock host has session state, plus a new browser test covering prefill, create-account, rejection, refused lesson commands before sign-in, the entrance, the reveal, the tutorial continuing, and reduced motion.
+
+### Finding about the committed perch (d19ad21)
+- Under the documented right-handed frame, a panel rotated by `fromDirection(-front)` has its local +X on the **viewer's left**. So the old `INFIE_PERCH_RIGHT_M = -0.20` along panel +X put Infie above the panel's upper-**right**, not upper-left as intended. The old JVM test assumed +X was the viewer's right.
+- The new layout no longer uses panel-local axes, so this is replaced rather than patched. Headset confirmation is still needed.
+
+### Commands and results (session 2)
+- Companion:
+  - `npm run typecheck`: pass.
+  - `npm run test:unit`: 35/35.
+  - `npm run lint`: 0 errors / 10 existing warnings, after Prettier fixed the test file.
+  - `npm run expo-doctor`: 21/21.
+- Prototype:
+  - `npm run build:spatial`: pass.
+  - `node --test scripts/__tests__/spatial-panel.test.mjs`: 4/4.
+  - `npm run build:hosted`: OK (131 files, 69.5 MiB, verification passed). This was deferred last session.
+  - Full `npm test`: 167 tests, 162 pass, 4 fail, 1 skipped (log: `generated/quest-meet-infie/prototype-full-test.log`). Before the hosted build there were 13 failures.
+  - The 4 failures are desktop-only and predate this change: the two R01–R15 source-contract tests (onboarding copy and `overflow-y-auto`), and the What's Next browser tests (a strict-mode duplicate "Scanning your open projects…"). The hosted bundle contains no spatial sign-in code.
+- Android, Quest tree:
+  - `QUEST_BUILD=1 npx expo prebuild --platform android --no-install`: twice, synced, no tracked changes.
+  - `gradlew :app:testSpatialhostUnitTest :app:assembleSpatialhost -I ../tools/quest/short-cmake.gradle`: BUILD SUCCESSFUL, 16/16. The first run had 1 failure, a `-0.0` vs `0.0` data-class compare in a new test, fixed with a tolerance.
+  - APK `app-spatialhost.apk`: 196,921,848 B, SHA-256 `ed8ae366b6d96d02aa3c16561c2e4db901743b1506f583629dc57001ef002b97`. It contains `assets/infie/infie-mist.glb` and the new panel bundle `index-D8DzaVFU.js`. A copy is at `generated/quest-meet-infie/app-spatialhost-signin.apk`.
+- Legacy builds: `gradlew :app:assembleHomeproof :app:assembleDebug`: BUILD SUCCESSFUL.
+  - The Home Proof APK has `assets/homeproof/index.html` and its own `assets/infie/` from the unchanged plugin, with no `spatial-panel/`.
+  - The Viro debug APK has no `infie/` or `spatial-panel/`.
+- Phone build, previously deferred: run this session.
+  - A separate worktree would have needed its own `node_modules`, which did not fit. Instead the generated tree was regenerated cleanly without `QUEST_BUILD`, using `EXPO_NO_GIT_STATUS=1 CI=1 npx expo prebuild --platform android --clean --no-install`. That tree had no spatialhost or Home Proof variants.
+  - `gradlew :app:assembleDebug -I ../tools/quest/short-cmake.gradle`: BUILD SUCCESSFUL in 4m 21s. `app-debug.apk` is 312,359,178 B, with no `infie/`, `spatial-panel/` or `homeproof/` assets and no Quest manifest entries.
+  - The Quest tree was then restored with `QUEST_BUILD=1 ... prebuild --platform android --clean --no-install`. It has the spatialhost, Home Proof and testSpatialhost source sets again.
+  - Free space on F: briefly fell to about 0.55 GB while the regenerated tree was being deleted, then recovered to about 4.4 GB. Nothing outside this session's outputs was deleted.
+- `git diff --check`: clean.
+- `mds doctor --fast apps/i2-companion`: 95, 0 errors, 1 warning (the existing SEO one). `mds doctor --fast apps/i2-ide-prototype`: 65, 0 errors, 7 warnings (repo config and docs).
+- Renders at the panel's 532 × 395 size, in `generated/quest-meet-infie/sign-in-renders/`: `01-sign-in-prefilled.png`, `02-create-account-desktop.png`, `03-sign-in-rejected.png`, `04-tutorial-after-entrance.png`, and the prototype reference.
+
+### Device evidence (session 2)
+- Quest 3S `3487C10J3706TQ`: connected over adb; `dumpsys power` reported `mWakefulness=Asleep`, and the headset was not being worn.
+- `adb install -r app-spatialhost-signin.apk`: Success (lastUpdateTime 2026-12-03 19:16:10). App data was kept. It was not launched. Last session, waking the headset while it was not worn left Horizon's `SensorLockActivity` on top.
+- **There is no Quest screenshot, video, logcat of the entrance, or worn interaction for this build.**
+
+### Unverified (needs the user wearing the headset)
+1. Sign-in panel: readable, front and center, prefilled. The headset keyboard opens on the email and password fields and typing works. "Sign In" is reachable by controller ray and pinch. A wrong password shows the error. Create an account → explanation → Back.
+2. Entrance:
+   - The panel disappears and Infie fades in, large, where the panel was, with no full-opacity flash.
+   - About 1 s later the panel fades in on the viewer's right (it was computed in world space and needs to be seen).
+   - Check `infie_fade_materials count=… usable=…` in logcat. If it says `usable=false`, she appears without a fade.
+   - Her colors after the fade must match the pre-change build. Material order is assumed from glTF order.
+3. The tutorial then continues: Recenter gate (Recenter brings back Infie and the panel together), target, chat with keyboard, windows explanation, Enter Home, Skip/Exit, Replay. Completion persists across a force-stop. A cold start asks for sign-in again, then goes to Home or the lesson according to the stored status.
+4. Reduced motion (panel toggle, or animator scale 0): no fades, the 1 s beat is kept, the Idle animation is paused, no bob.
+5. Comfort: the panel sits 38° to the right of Infie. Check head turns of 90° and 180°, walking around, pause/resume during the entrance, and whether the panel ever shows its back.
+6. The black scene background makes the panel's HTML fade look like a whole-panel fade. The panel quad itself (#0a0814) is not translucent.
+
+### Risks (session 2)
+- The material-alpha fade relies on the SDK listing the GLB's materials in glTF order. It has two guards, the material count and the textured tail, and falls back to no fade. A wrong order would tint her parts after the fade.
+- The panel is hidden with `Visible(false)` during the entrance. Its WebView keeps rendering, but the texture update after showing it again has not been seen on a device.
+- Sign-in is a local demo check, not authentication. It reuses the public prototype demo pair, stores nothing, and is not connected to any account server.
+- The 38° offset is wide for long Home sessions. `PANEL_BESIDE_YAW_RAD` and `INFIE_SCALE` are the single places to tune it.
+- F: has little free space. A full rebuild across all trees needs about 4–5 GB.
+
+### Commit and PR (session 2)
+- `f29c3b2` "Add sign-in entrance and Infie fade-in to the i² Quest spatial host", on top of `d19ad21`, which is preserved.
+- `mds doctor --fast` was run immediately before the commit: 0 errors.
+- Pushed `feat/quest-meet-infie` to `origin` (https://github.com/DavidJGrimsley/mrdj-dev-suite.git), after verifying the remote and that `origin/i2-companion` (`c7c0db5`) is an ancestor.
+- Draft PR: https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97 (base `i2-companion`). Not merged or published.
+
+## Session 3 (2026-12-03): always-on tutorial, orbit entrance, floating messages, controller A
+
+- Owner: Anthropic Claude Opus 5.5 (`claude-opus-5-5`, Claude Code), sole writer in this worktree. No OpenAI model used. Prior PPP synthesis reused; no new seats started.
+- Start: `4bb546a` on `feat/quest-meet-infie`, clean tree, draft PR #97 → `i2-companion`. Manifest re-verified (`../project/mds.workspace.json`, worktree prefix `mrdj-dev-suite-`). F: 4.4 GB free.
+- Request (user, via coordinator): keep sign-in; after sign-in always enter the tutorial (no landing on the Home panel); after the fade, Infie swirls in front of the view, does a full 360° around the player, lands front slightly left of center with room for messages on her right; replace the whole tutorial panel with floating INDEPENDENT messages like the desktop prototype (keep copy and progression, remove the forced recenter step); Continue shows the Quest A icon and the real controller A advances; pointer/hand/keyboard still work; show the full panel at the end; keep reduced motion; no faked capabilities.
+
+### Verified before design
+- Baseline (unchanged tree): `node --test scripts/__tests__/spatial-panel.test.mjs` 4/4 after `npm run build:spatial`.
+- Desktop prototype: `src/app/onboarding/FloatingPrimitives.tsx` ("Floating means unboxed": thin teal border, transparent interior, no enclosing card), `OnboardingStage.tsx` message stack (latest border `rgba(45,212,191,0.45)`, 13.5px Rounded Mplus, Continue appears after text reveal), `FloatingContinueButton` (teal 0.14 fill, 0.45 border, Space Grotesk 13/600), `RevealingInfieText` (Normal speed 18 ms/char, click to reveal, full text for screen readers).
+- Spatial SDK 0.15.0 (javap on cached jars + `npx -y metavr docs fetch` of v0.15.0 `PanelConfigOptions`, `AlphaMode`, `PanelStyleOptions`, "Layer blending modes", "Layer and mesh rendering modes"):
+  - `PanelConfigOptions` defaults: `alphaMode = MASKED` (documented cutout of alpha-0 pixels, recommended for text), `includeGlass = true` ("glass frame effect"), `clickButtons = DEFAULT_CLICK_BUTTONS`.
+  - `DEFAULT_CLICK_BUTTONS` includes `ButtonBits.ButtonA` (bytecode of `PanelConfigOptions.<clinit>`): pointing at a panel and pressing A already simulates a click.
+  - `enableTransparent` is documented for **layer** panels (hole-punch shader). This host uses mesh panels (layer quad was invisible on device in Branch 1), so the documented mesh path is `MASKED` cutout.
+  - `toolkit.Controller`: `buttonState`, `changedButtons`, `isActive`, `type` (CONTROLLER/HAND/EYES); `isPressed(bits)` = down AND changed this frame (rising edge). `runtime.ButtonBits.ButtonA` exists.
+  - The skill reference's `getController(Handedness.RIGHT).isButtonJustPressed(...)` does not exist in the 0.15.0 jars; not used.
+
+### Decisions
+- Two mesh panels, one WebView bundle: the existing main panel (sign-in, final Home panel, unchanged config) and a new messages panel (`?surface=messages`) with `includeGlass = false`, `alphaMode = MASKED`, transparent window/WebView/page, and `clickButtons = DEFAULT_CLICK_BUTTONS and ButtonA.inv()` so A is only Continue there.
+- MASKED is a binary alpha test, so every visible message pixel is opaque: each bubble/button keeps the desktop rgba border/fill layered over an opaque `#0a0814` base (what the desktop bubble sits on). No glows outside elements.
+- Controller A: host reads `Controller.isPressed(ButtonA)` on active controllers each tick, gated to ready + lesson + debounce, and posts `{version:1,type:"input.continue"}` to the messages surface. The panel treats it exactly like the visible Continue: finishes a running text reveal, otherwise activates Continue/Enter Home; ignored while a text field is focused. Host gates still decide progression.
+- Entrance (host-driven, paused with the activity): fade 0.8 s at center → swirl in front → full orbit around the player (rightward first, ends arriving from the left) → land 15° left of center at 0.75 m → messages panel 15° right. Reduced motion: no fade/swirl/orbit; Infie appears at the landing spot; 1 s beat kept.
+- Always-on tutorial: `MeetInfieState` starts in the lesson for every sign-in; a prior completion makes it a replay (no second level, "Exit tutorial").
+- Final step: "Enter Home" (A) opens the full Home panel (the panel shown after the tutorial today).
+
+### Session 3 continued (2026-12-04): resumed after the usage limit
+- Owner: Anthropic Claude Opus 5.5 (`claude-opus-5-5`, Claude Code), fresh session continuing `d7c368eb-47fa-4d83-989f-26f1469c5f37`, sole writer. No OpenAI model was used and no other agent was started.
+- `jamsession recall claude d7c368eb…` failed on Windows (`ModuleNotFoundError: No module named 'fcntl'` in `jamsession_recall.py`). The prior transcript (`~/.claude/projects/…/d7c368eb-….jsonl`) was read directly instead.
+- The prior session had stopped after editing `SpatialHostLogic.kt`, rewriting `SpatialHostActivity.kt` and patching `with-quest-spatial-host.cjs`. Those edits were kept, not reset or stashed. Its Python edits had left four files with CRLF endings; they were normalized back to LF, matching the index.
+
+#### What changed (session 3 total)
+- **Host logic** (`SpatialHostLogic.kt`):
+  - Every sign-in starts the lesson. After a stored completion or skip it runs as a replay: "Exit tutorial", and no second level.
+  - The `facing` step, the `RECENTER` gate and `noteRecentered` are removed. Recenter stays as a control.
+  - `HostSession` runs the entrance on active tick time (`tick(dt, reducedMotion)`, at most 0.1 s per tick), so it pauses with the app.
+  - `InfieEntrance` is a pure path:
+    - 0.8 s fade at center.
+    - 1.8 s swirl in front of the viewer, a 1.5-turn loop of at most 12 cm that returns to center.
+    - 7.5 s orbit around the viewer that sweeps 345°: rightward first, behind them, and in from the left to land 15° left of center. Its radius swells from 0.75 to 0.95 m, with a 5 cm lift.
+    - 0.4 s settle.
+    - The orbit's center eases toward a viewer who stepped aside, by at most 0.6 m. She never comes within 0.5 m of the head horizontally.
+  - `StageLayout`: on one 0.75 m arc around the nominal viewer, Infie lands at −15°, the messages at +15° and the Home panel at +22°.
+  - `ContinueButtonGate`: 0.3 s debounce, lesson only. `PanelProtocol.CONTINUE_INPUT` = `{version:1,type:"input.continue"}`, host to panel only.
+- **Activity** (`SpatialHostActivity.kt`):
+  - There are two mesh panels from one bundle. The main panel (`?` none) shows sign-in and the end Home panel, with its config unchanged.
+  - The new messages panel (`R.id.spatial_host_messages`, `?surface=messages`) is 0.52 × 0.42 m, with `includeGlass = false`, `alphaMode = MASKED`, a transparent window, WebView and page, and `clickButtons = DEFAULT_CLICK_BUTTONS and ButtonA.inv()`.
+  - Layouts are SIGN_IN, ENTRANCE (all panels hidden while Infie flies), LESSON (messages) and HOME (full panel).
+  - Each tick, a rising-edge `Controller.isPressed(ButtonBits.ButtonA)` on an active `ControllerType.CONTROLLER` is posted to the messages page while LESSON is showing. The debounce clock counts from activity start, so its Float seconds stay precise.
+- **Plugin** (`with-quest-spatial-host.cjs`): `ids.xml` gets both panel ids, idempotently. Only these lines changed. An accidental Prettier reformat of the `.cjs` was reverted.
+- **Panel** (`src/spatial/panel.tsx`, `panel.css`, `contracts.ts`, `meetInfie.ts`):
+  - On the `messages` surface, `FloatingLesson` shows independent floating messages like desktop `OnboardingStage`. There is no card or header.
+    - The latest line reveals at 18 ms/char, while screen readers get the full line at once.
+    - Up to 2 dimmed history lines appear above it, dropped oldest-first when they do not fit, so no message is cut off.
+    - Then come the step's target or composer, Back, Skip/Exit tutorial, and Continue (or Enter Home), which shows a Quest **A** badge. Continue's `aria-describedby` reads "Or press A on the right controller."
+    - A small meta pill holds "Meet Infie · N of 5", progress, Lvl on the last step, Reduce motion and Recenter.
+  - `input.continue` first finishes a running reveal and otherwise acts as the visible button. It is ignored while a text field is focused, and the host's gates still decide.
+  - A pointer click and an A press within 400 ms count once (a module-level guard). This protects against the system pointer also clicking with A.
+  - MASKED has no partial alpha, so every drawn element on that surface is opaque. The desktop teal tints are pre-blended over `#0a0814`. There are no glows or opacity fades.
+  - The main surface shows Home once the lesson ends, fading in once unless motion is reduced. While the lesson runs it is hidden.
+  - Copy: the recenter line is removed. The windows line now reads "…Recenter brings me and these messages back in front of you."
+  - Contract: steps are `intro, targeting, chat, windows, enter-home`, gates are `{target, chat}`, and `parseHostInput` was added.
+- **Tests**:
+  - Kotlin: 18 JVM tests. They cover the always-on lesson and replay, relaunching after a skip, entrance timing on active time, reduced motion, the layout (left/right, the same arc, the gap from Infie to each panel ≥ 2°, and turning with the anchor), and the flight. The flight checks cover the swirl staying near center and returning, the orbit going rightward first, passing behind, a 345° sweep, head clearance even when leaning in, landing, reduced motion and lost tracking. They also cover the A gate and the input shape.
+  - `tests/quest-spatial-host.test.ts`: both ids, the contract (no recenter gate or facing step, exact `input.continue`), and native guards (messages panel config, A polling, no `isButtonJustPressed`/`getController(`, no `noteRecentered`).
+  - `spatial-panel.test.mjs`:
+    - The mock host forwards A only while the lesson shows.
+    - A new floating-lesson browser test runs at 395 × 319 (0.52 × 0.42 m at 760 dp/m). It covers A revealing and then continuing, click plus A counting once, Recenter with no gate, the target gate blocking A, A ignored while typing, the keyboard blur, history, A doing Enter Home, the surface going empty and A no longer forwarded in Home, the replay with reduced motion, and skip.
+    - A MASKED-alpha check runs on every lesson step: no translucent fills, no translucent borders on a cut-out backdrop, no glow, opacity 1, no text without an opaque fill, a transparent body, and no enclosing card. Fit checks confirm nothing overflows and no message is clipped.
+    - The sign-in test now covers always-lesson-after-sign-in, the Home reveal at the end, and an empty messages surface during sign-in and the entrance.
+
+#### Commands and results (2026-12-04)
+- Companion:
+  - `npm run typecheck`: pass.
+  - `npm run test:unit`: 35/35.
+  - `npm run lint`: 0 errors / 10 existing warnings; all files pass Prettier.
+  - `npm run expo-doctor`: 21/21.
+- Prototype:
+  - `npm run build:spatial`: pass (`index-Dhyyuc6h.js`).
+  - `node --test scripts/__tests__/spatial-panel.test.mjs`: 4/4 on three consecutive runs before the history-fit change and two after it.
+  - `tsc --noEmit -p .`: 313 errors, all pre-existing and none in `src/spatial`.
+- Failures on the way, all fixed:
+  - Two browser locator issues: a strict-mode duplicate from the screen-reader copy, and a race between Back and A.
+  - A double A press in the test.
+  - The 400 ms guard correctly blocking headless clicks 78 ms apart, confirmed by tracing. Tests now space A presses 450 ms apart.
+  - Three JVM test mistakes: the `tick` clamp, org.json key order, and a float edge at 1.3 − 1.0.
+  - The first Gradle reruns used a stale test copy, because prebuild installs the `.kt` files.
+- Android, Quest tree:
+  - `QUEST_BUILD=1 EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform android --no-install`: pass. `ids.xml` has `spatial_host_panel` and `spatial_host_messages`.
+  - `gradlew :app:testSpatialhostUnitTest :app:assembleSpatialhost :app:assembleHomeproof :app:assembleDebug -I ../tools/quest/short-cmake.gradle`: BUILD SUCCESSFUL in 2m 33s, with JVM tests 18/18 (0 failures, 0 errors). Log: `generated/quest-meet-infie/s3-gradle-quest.log`.
+  - The Kotlin compiled against the 0.15.0 jars, which confirms these APIs exist: `PanelConfigOptions.DEFAULT_CLICK_BUTTONS`, mutable `includeGlass`/`alphaMode`, `AlphaMode.MASKED`, `PanelSettings`, `Controller.isPressed/isActive/type`, `ControllerType.CONTROLLER` and `ButtonBits.ButtonA`.
+- APKs:
+  - `app-spatialhost.apk`: 196,939,692 B, SHA-256 `28b43b9c1f54e7fcea53579dc423056904fd571a3b6cbbe4904ce99db31e4835`. It contains `assets/infie/infie-mist.glb` and `assets/spatial-panel/assets/index-Dhyyuc6h.js`.
+  - The Home Proof APK has `assets/homeproof/index.html` and no `spatial-panel/`.
+  - The Viro debug APK has no `infie/`, `spatial-panel/` or `homeproof/` assets.
+  - No APK copy was added to `generated/`, to save disk space.
+- Phone build: **not rerun. Blocker:** F: had 2.4 GB free, and the last clean phone-tree regeneration dipped from 4.4 GB to 0.55 GB. Phone code is untouched: the changed files are only `tools/quest/**`, the Quest plugin (loaded only when `QUEST_BUILD === '1'`, `app.config.ts`), the prototype `src/spatial/**` and tests. The companion's phone suite (35/35) passes.
+- `git diff --check`: clean.
+- `mds doctor --fast apps/i2-companion`: 95, 0 errors, 1 warning. `mds doctor --fast apps/i2-ide-prototype`: 65, 0 errors, 7 warnings (all existing).
+- Desktop renders at 395 × 319 (transparent PNG) and 532 × 395, in `generated/quest-meet-infie/floating-renders/`: `10-messages-intro`, `11-messages-target`, `12-messages-chat`, `13-messages-enter-home`, `04-home-after-lesson`, and sign-in `01`–`03`.
+
+#### Device evidence (session 3)
+- Quest 3S `3487C10J3706TQ` over adb: `mWakefulness=Asleep`, not worn.
+- `adb install -r app-spatialhost.apk`: Success. `com.mrdj.i2companion.spatial` lastUpdateTime 2026-12-04 13:15:00; app data was kept. It was **not launched**.
+- **No Quest screenshot, video, logcat or worn interaction exists for this build.** Nothing below is verified on the headset.
+
+#### Unverified (needs the user wearing the headset)
+1. The messages panel's transparency: only the bubbles and buttons draw, with no glass frame or dark rectangle. If a dark quad shows, MASKED cutout is not being applied to this WebView texture.
+2. The entrance: fade, then swirl, then a full circle (passing behind you), then landing slightly left; she always faces you. Then the messages appear on her right. Check comfort, speed (peak about 1.3 m/s on the orbit), and that nothing comes too close. Logcat `entrance_phase …` and `entrance_landed`.
+3. The real **A** advances (logcat `controller_continue step=…`). Pointing at Continue and pulling the trigger also works, and one A press never skips two steps. Hand pinch on the buttons works. Typing in the chat composer with the headset keyboard works, and A does nothing while the field is focused.
+4. Enter Home (A) shows the full Home panel on the right. Replay from Home runs the floating lesson again.
+5. Reduced motion (the toggle, or animator scale 0): Infie appears at her landing spot with no fade or flight, the 1 s beat is kept, text and Continue appear at once, and the Idle animation is paused.
+6. A cold start always asks for sign-in and then runs the lesson, as a replay after an earlier finish. A force-stop keeps completion and level.
+
+#### Risks (session 3)
+- MASKED cutout of a transparent mesh-panel WebView is documented, but not yet seen on this device. Branch 1 saw a layer-panel quad go invisible, which is why mesh panels are used.
+- A hidden (`Visible(false)`) messages panel is expected to keep its WebView loaded and bridged. This has not been seen on the device.
+- If the user turns away during the orbit, landing triggers the existing out-of-view recovery, which re-places the layout in front of them, so Infie may hop once after landing.
+- The A badge shows even when only hands are tracked. Its hint names the right controller, and the button itself works by pinch.
+
+#### Commit and PR (session 3)
+- `40b9bf1` "Run Meet Infie as floating messages with an orbit entrance and controller A", on top of `4bb546a`. `git diff --check` and `mds doctor --fast apps/i2-companion` (95, 0 errors) were run immediately before.
+- Pushed `feat/quest-meet-infie` to `origin` (`4bb546a..40b9bf1`).
+- Draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97): title and body updated for session 3. It is still OPEN and a draft, with head `40b9bf1` and base `i2-companion`. Not merged or published.

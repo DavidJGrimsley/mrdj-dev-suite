@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
@@ -115,7 +116,9 @@ class SpatialHostLogicTest {
     }
     assertTrue(state.size() in 1..SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT)
 
-    val tinyCapState = BoundedChatState(maxCount = 50, maxSnapshotChars = 120)
+    // Room for the fixed envelope (including the experience object) plus one short line.
+    val envelopeChars = BoundedChatState().snapshotJson().length
+    val tinyCapState = BoundedChatState(maxCount = 50, maxSnapshotChars = envelopeChars + 60)
     assertTrue(tinyCapState.appendMessage("hello"))
     assertFalse(tinyCapState.appendMessage("x".repeat(200)))
     assertEquals(1, tinyCapState.size())
@@ -201,5 +204,474 @@ class SpatialHostLogicTest {
     assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0f, 1.36f, 2f)))
     assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0f, 1.36f, -0.75f)))
     assertTrue(PanelPlacementCalculator.isOutOfView(viewer, look, Vec3(0.75f, 1.36f, 0f)))
+  }
+  @Test
+  fun panelProtocolAcceptsOnlyExactOnboardingCommands() {
+    assertEquals(PanelCommand.OnboardingNext, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.next"}"""))
+    assertEquals(PanelCommand.OnboardingBack, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.back"}"""))
+    assertEquals(PanelCommand.OnboardingTarget, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.target"}"""))
+    assertEquals(PanelCommand.OnboardingComplete, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.complete"}"""))
+    assertEquals(PanelCommand.OnboardingSkip, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.skip"}"""))
+    assertEquals(PanelCommand.OnboardingReplay, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.replay"}"""))
+    assertEquals(
+      PanelCommand.ReducedMotion(MotionPreference.REDUCE),
+      PanelProtocol.parseCommand("""{"version":1,"type":"prefs.reducedMotion","value":"reduce"}"""),
+    )
+    assertEquals(
+      PanelCommand.ReducedMotion(MotionPreference.MOTION),
+      PanelProtocol.parseCommand("""{"version":1,"type":"prefs.reducedMotion","value":"motion"}"""),
+    )
+    assertEquals(PanelCommand.Ready, PanelProtocol.parseCommand("""{"version":1,"type":"panel.ready"}"""))
+    assertEquals(PanelCommand.Submit("Hi"), PanelProtocol.parseCommand("""{"version":1,"type":"chat.submit","text":"Hi"}"""))
+    val signIn = PanelProtocol.parseCommand("""{"version":1,"type":"auth.signIn","email":"dev@i2.app","password":"password"}""")
+    assertEquals(PanelCommand.SignIn("dev@i2.app", "password"), signIn)
+    // Typed values never reach a log line through toString.
+    assertEquals("SignIn(redacted)", signIn.toString())
+    // Empty fields still reach the host, which answers with the generic rejection.
+    assertEquals(
+      PanelCommand.SignIn("", ""),
+      PanelProtocol.parseCommand("""{"version":1,"type":"auth.signIn","email":"","password":""}"""),
+    )
+    for (raw in listOf(
+      """{"version":1,"type":"onboarding.next","stepId":"enter-home"}""",
+      """{"version":1,"type":"onboarding.step","stepId":"enter-home"}""",
+      """{"version":2,"type":"onboarding.next"}""",
+      """{"version":1,"type":"prefs.reducedMotion","value":"system"}""",
+      """{"version":1,"type":"prefs.reducedMotion","value":true}""",
+      """{"version":1,"type":"prefs.reducedMotion"}""",
+      """{"version":1,"type":"layout.recenter","depth":"onboarding"}""",
+      """{"version":1,"type":"window.create"}""",
+      """{"version":1,"type":"chat.submit","text":"   "}""",
+      """{"version":1,"type":"auth.signIn","email":"dev@i2.app"}""",
+      """{"version":1,"type":"auth.signIn","email":"dev@i2.app","password":1}""",
+      """{"version":1,"type":"auth.signIn","email":"dev@i2.app","password":"password","remember":true}""",
+      """{"version":1,"type":"auth.signIn","email":"${"a".repeat(DemoAccount.EMAIL_MAX_CHARS + 1)}","password":"p"}""",
+      """{"version":1,"type":"auth.signIn","email":"a","password":"${"p".repeat(DemoAccount.PASSWORD_MAX_CHARS + 1)}"}""",
+      """{"version":1,"type":"auth.signUp"}""",
+    )) {
+      assertNull(raw, PanelProtocol.parseCommand(raw))
+    }
+  }
+
+  @Test
+  fun persistedOnboardingFallsBackToFreshOnUnknownData() {
+    assertEquals(PersistedOnboarding(), PersistedOnboarding.fromStored(0, "completed", 1, "reduce"))
+    assertEquals(PersistedOnboarding(), PersistedOnboarding.fromStored(1, "finished", 1, "reduce"))
+    assertEquals(
+      PersistedOnboarding(MeetInfieStatus.COMPLETED, 1, MotionPreference.REDUCE),
+      PersistedOnboarding.fromStored(1, "completed", 0, "reduce"),
+    )
+    assertEquals(
+      PersistedOnboarding(MeetInfieStatus.SKIPPED, 0, MotionPreference.SYSTEM),
+      PersistedOnboarding.fromStored(1, "skipped", 7, "sideways"),
+    )
+  }
+
+  @Test
+  fun meetInfieFirstCompletionAwardsLevelAndPersists() {
+    val saved = ArrayList<PersistedOnboarding>()
+    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
+    assertEquals(ExperienceMode.MEET_INFIE, state.mode)
+    assertEquals("intro", state.stepId)
+    assertFalse(state.back())
+    assertFalse(state.complete())
+    assertFalse(state.replay)
+    // There is no recenter step: intro goes straight to the target.
+    assertFalse(state.target())
+    assertTrue(state.next())
+    assertEquals("targeting", state.stepId)
+    assertFalse(state.next())
+    assertTrue(state.target())
+    assertTrue(state.next())
+    assertEquals("chat", state.stepId)
+    assertTrue(state.acceptsChat())
+    state.noteChatSent()
+    assertTrue(state.chatted)
+    assertTrue(state.back())
+    assertEquals("targeting", state.stepId)
+    assertFalse(state.acceptsChat())
+    assertTrue(state.next())
+    assertTrue(state.next())
+    assertEquals("windows", state.stepId)
+    assertFalse(state.complete())
+    assertTrue(state.next())
+    assertEquals("enter-home", state.stepId)
+    assertFalse(state.next())
+    assertTrue(saved.isEmpty())
+    assertTrue(state.complete())
+    assertEquals(ExperienceMode.HOME, state.mode)
+    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1)), saved)
+    assertTrue(state.acceptsChat())
+    assertFalse(state.next())
+    assertFalse(state.skip())
+
+    // Every sign-in starts the lesson again. After a completion it is a replay.
+    val relaunched = MeetInfieState(saved.last()) {}
+    assertEquals(ExperienceMode.MEET_INFIE, relaunched.mode)
+    assertEquals(MeetInfieSteps.FIRST, relaunched.stepId)
+    assertTrue(relaunched.replay)
+    assertEquals(1, relaunched.persisted.level)
+  }
+
+  @Test
+  fun meetInfieSkipAndReplayNeverLowerTheLevel() {
+    val saved = ArrayList<PersistedOnboarding>()
+    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
+    assertTrue(state.skip())
+    assertEquals(ExperienceMode.HOME, state.mode)
+    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.SKIPPED, 0)), saved)
+
+    // A skipped first run can still earn the first level from Home.
+    assertTrue(state.startReplay())
+    assertTrue(state.replay)
+    assertFalse(state.startReplay())
+    walkToEnd(state)
+    assertTrue(state.complete())
+    assertEquals(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1), saved.last())
+
+    // Replaying after completion stores nothing, whether finished or left early.
+    val writes = saved.size
+    assertTrue(state.startReplay())
+    assertFalse(state.targeted)
+    assertTrue(state.skip())
+    assertTrue(state.startReplay())
+    walkToEnd(state)
+    assertTrue(state.complete())
+    assertEquals(writes, saved.size)
+    assertEquals(1, state.persisted.level)
+    assertEquals(MeetInfieStatus.COMPLETED, state.persisted.status)
+
+    // A relaunch after a first-run skip also starts the lesson, as a replay that
+    // can still award the first level on finishing.
+    val afterSkip = ArrayList<PersistedOnboarding>()
+    val skipped = MeetInfieState(PersistedOnboarding(MeetInfieStatus.SKIPPED, 0)) { afterSkip.add(it) }
+    assertEquals(ExperienceMode.MEET_INFIE, skipped.mode)
+    assertTrue(skipped.replay)
+    walkToEnd(skipped)
+    assertTrue(skipped.complete())
+    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1)), afterSkip)
+  }
+
+  @Test
+  fun reducedMotionFollowsOverrideThenSystem() {
+    val saved = ArrayList<PersistedOnboarding>()
+    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
+    assertTrue(state.reducedMotion(systemAnimationsOff = true))
+    assertFalse(state.reducedMotion(systemAnimationsOff = false))
+    state.setMotion(MotionPreference.REDUCE)
+    assertTrue(state.reducedMotion(systemAnimationsOff = false))
+    state.setMotion(MotionPreference.MOTION)
+    assertFalse(state.reducedMotion(systemAnimationsOff = true))
+    state.setMotion(MotionPreference.MOTION)
+    assertEquals(2, saved.size)
+    assertEquals(MeetInfieStatus.NONE, saved.last().status)
+  }
+
+  @Test
+  fun snapshotCarriesExperienceBesideHomeDepthWithinCap() {
+    val state = MeetInfieState(PersistedOnboarding()) {}
+    val chat = BoundedChatState()
+    repeat(SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT + 5) {
+      assertTrue(chat.appendMessage("\u0000".repeat(SpatialHostConfig.CHAT_TEXT_MAX_CHARS)))
+    }
+    val raw = chat.snapshotJson(state.experienceJson(reducedMotion = true), HostSession().json())
+    assertTrue(raw.length <= SpatialHostConfig.SNAPSHOT_MAX_CHARS)
+    val json = JSONObject(raw)
+    assertEquals(setOf("version", "type", "context", "session", "experience", "messages"), json.keyNames())
+    assertEquals("""{"stage":"sign-in","rejected":false}""", json.getJSONObject("session").toString())
+    assertEquals("""{"depth":"home"}""", json.getJSONObject("context").toString())
+    val experience = json.getJSONObject("experience")
+    assertEquals(
+      setOf("mode", "stepId", "status", "level", "replay", "reducedMotion", "gates"),
+      experience.keyNames(),
+    )
+    assertEquals("meet-infie", experience.getString("mode"))
+    assertEquals("intro", experience.getString("stepId"))
+    assertEquals("none", experience.getString("status"))
+    assertEquals(0, experience.getInt("level"))
+    assertTrue(experience.getBoolean("reducedMotion"))
+    assertEquals(setOf("target", "chat"), experience.getJSONObject("gates").keyNames())
+  }
+
+  @Test
+  fun demoSignInMatchesThePrototypeRules() {
+    assertTrue(DemoAccount.matches("dev@i2.app", "password"))
+    assertTrue(DemoAccount.matches("  DEV@I2.APP  ", "password"))
+    assertFalse(DemoAccount.matches("dev@i2.app", "PASSWORD"))
+    assertFalse(DemoAccount.matches("dev@i2.app", " password"))
+    assertFalse(DemoAccount.matches("someone@i2.app", "password"))
+    assertFalse(DemoAccount.matches("", ""))
+  }
+
+  @Test
+  fun sessionSignsInOnceThenRunsTheEntranceOnActiveTime() {
+    val session = HostSession()
+    assertEquals(SessionStage.SIGN_IN, session.stage)
+    assertEquals(0f, session.infieOpacity(reducedMotion = false), 0f)
+    assertFalse(session.tick(10f, reducedMotion = false))
+
+    assertFalse(session.signIn("dev@i2.app", "wrong"))
+    assertTrue(session.rejected)
+    assertEquals(SessionStage.SIGN_IN, session.stage)
+    assertEquals("""{"stage":"sign-in","rejected":true}""", session.json().toString())
+
+    assertTrue(session.signIn(" Dev@i2.app ", "password"))
+    assertFalse(session.rejected)
+    assertEquals(SessionStage.ENTRANCE, session.stage)
+    assertFalse(session.isReady())
+    // Already signed in: a second attempt changes nothing.
+    assertFalse(session.signIn("dev@i2.app", "password"))
+
+    // Infie fades in over INFIE_FADE_S of active time.
+    assertEquals(0f, session.infieOpacity(reducedMotion = false), 0f)
+    // Frames advance at most 0.1 s each, so step there in frame-sized ticks.
+    repeat(4) { session.tick(SpatialHostConfig.INFIE_FADE_S * 0.125f, reducedMotion = false) }
+    assertEquals(0.5f, session.infieOpacity(reducedMotion = false), 0.01f)
+    assertEquals(1f, session.infieOpacity(reducedMotion = true), 0f)
+    // A long hitch (a pause, a dropped frame) advances at most 0.1 s.
+    session.tick(30f, reducedMotion = false)
+    assertEquals(SpatialHostConfig.INFIE_FADE_S * 0.5f + 0.1f, session.entranceSeconds, 1e-4f)
+
+    // Ready only once the whole flight and settle have run.
+    var ticks = 0
+    while (!session.tick(1f / 72f, reducedMotion = false)) {
+      ticks++
+      assertTrue("entrance never ended", ticks < 72 * 60)
+    }
+    assertEquals(InfieEntrance.duration(reducedMotion = false), session.entranceSeconds, 1f / 72f + 1e-4f)
+    assertEquals(SessionStage.READY, session.stage)
+    assertTrue(session.isReady())
+    assertEquals(1f, session.infieOpacity(reducedMotion = false), 0f)
+    assertFalse(session.tick(60f, reducedMotion = false))
+    assertEquals("""{"stage":"ready","rejected":false}""", session.json().toString())
+
+    // Reduced motion: no fade or flight, but the one-second beat before the first message stays.
+    val reduced = HostSession()
+    assertTrue(reduced.signIn("dev@i2.app", "password"))
+    assertEquals(1f, reduced.infieOpacity(reducedMotion = true), 0f)
+    var reducedTicks = 0
+    while (!reduced.tick(0.05f, reducedMotion = true)) reducedTicks++
+    assertEquals(SpatialHostConfig.REDUCED_ENTRANCE_S, reduced.entranceSeconds, 0.05f + 1e-4f)
+    assertTrue(InfieEntrance.duration(reducedMotion = true) < InfieEntrance.duration(reducedMotion = false))
+  }
+
+  @Test
+  fun stageLayoutPutsInfieLeftAndTheMessagesAndHomePanelOnHerRight() {
+    // Viewer at the origin looking along +Z. Spatial SDK is right-handed with +Y up,
+    // so this viewer's right is world -X.
+    val viewer = Vec3(0f, 1.35f, 0f)
+    val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M
+    val front = HorizontalDir(0f, -1f)
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, distance), front)
+    assertDir(HorizontalDir(-1f, 0f), StageLayout.viewerRight(front))
+    // A viewer looking along -Z (the SDK's default forward) has +X on their right.
+    assertDir(HorizontalDir(1f, 0f), StageLayout.viewerRight(HorizontalDir(0f, 1f)))
+    assertVec(viewer, StageLayout.nominalViewer(anchor))
+    // Yaw 0 is the anchor itself.
+    assertVec(anchor.position, StageLayout.slot(anchor, 0f).position)
+
+    val landing = StageLayout.infieLanding(anchor)
+    val messages = StageLayout.messages(anchor)
+    val home = StageLayout.homePanel(anchor)
+    // Infie lands left of center (world +X here); messages and Home are on the viewer's right.
+    assertTrue("Infie must land on the viewer's left, was ${landing.position.x}", landing.position.x > 0.1f)
+    assertTrue("messages must be on the viewer's right, was ${messages.position.x}", messages.position.x < -0.1f)
+    assertTrue(home.position.x < messages.position.x)
+    for (slot in listOf(landing, messages, home)) {
+      // Same reading distance and height as the sign-in panel, facing the viewer.
+      assertEquals(anchor.position.y, slot.position.y, 0f)
+      assertEquals(
+        distance,
+        YawFollower.horizontalLength(slot.position.x - viewer.x, slot.position.z - viewer.z),
+        1e-4f,
+      )
+      val toX = viewer.x - slot.position.x
+      val toZ = viewer.z - slot.position.z
+      val toLength = YawFollower.horizontalLength(toX, toZ)
+      assertEquals(toX / toLength, slot.forwardToViewer.x, 1e-4f)
+      assertEquals(toZ / toLength, slot.forwardToViewer.z, 1e-4f)
+      // A viewer facing ahead does not count any of them as out of view.
+      assertFalse(PanelPlacementCalculator.isOutOfView(viewer, Vec3(0f, 0f, 1f), slot.position))
+    }
+
+    // Seen from the viewer, each panel's left edge clears Infie's widest point.
+    val infieHalfWidth = SpatialHostConfig.INFIE_HALF_WIDTH_UNITS * SpatialHostConfig.INFIE_SCALE
+    val infieRightEdge = SpatialHostConfig.INFIE_LAND_YAW_RAD + atan2(infieHalfWidth, distance)
+    for ((name, yaw, width) in listOf(
+      Triple("messages", SpatialHostConfig.MESSAGES_YAW_RAD, SpatialHostConfig.MESSAGES_WIDTH_M),
+      Triple("home", SpatialHostConfig.HOME_PANEL_YAW_RAD, SpatialHostConfig.PANEL_WIDTH_M),
+    )) {
+      val leftEdge = yaw - atan2(width / 2f, distance)
+      val gapDeg = (leftEdge - infieRightEdge) * 180f / PI.toFloat()
+      assertTrue("gap between Infie and the $name panel was $gapDeg deg", gapDeg >= 2f)
+    }
+
+    // The layout turns with the anchor: rotate the whole scene 90 degrees.
+    val turned = PanelPlacement(Vec3(-distance, 1.31f, 0f), HorizontalDir(1f, 0f))
+    val right = StageLayout.viewerRight(turned.forwardToViewer)
+    val turnedMessages = StageLayout.messages(turned).position
+    val turnedLanding = StageLayout.infieLanding(turned).position
+    assertTrue((turnedMessages.x - turned.position.x) * right.x + (turnedMessages.z - turned.position.z) * right.z > 0.1f)
+    assertTrue((turnedLanding.x - turned.position.x) * right.x + (turnedLanding.z - turned.position.z) * right.z < -0.1f)
+
+    // At the entrance the layout re-aims at where the viewer now stands.
+    val moved = StageLayout.reaim(anchor, Vec3(0.75f, 1.35f, 0.75f))
+    assertEquals(anchor.position, moved.position)
+    assertEquals(1f, moved.forwardToViewer.x, 1e-5f)
+    assertEquals(0f, moved.forwardToViewer.z, 1e-5f)
+    assertEquals(anchor, StageLayout.reaim(anchor, Vec3(0.01f, 1.35f, 0.75f)))
+
+    // Untracked or behind the layout: Infie falls back to the anchor front, never her back.
+    val stand = InfiePlacementCalculator.stand(anchor.position, front, 0f, viewer)
+    val facing = InfiePlacementCalculator.facingDirection(stand.faceX, stand.faceZ)
+    assertEquals(0f, facing.x, 1e-5f)
+    assertEquals(-1f, facing.z, 1e-5f)
+    val untracked = InfiePlacementCalculator.stand(anchor.position, front, 0f, null)
+    assertDir(front, HorizontalDir(untracked.faceX, untracked.faceZ))
+    val behind = InfiePlacementCalculator.stand(anchor.position, front, 0f, Vec3(0f, 1.35f, 2f))
+    assertDir(front, HorizontalDir(behind.faceX, behind.faceZ))
+  }
+
+  @Test
+  fun entranceFadesSwirlsCirclesTheViewerOnceAndLandsLeft() {
+    val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, distance), HorizontalDir(0f, -1f))
+    val viewer = StageLayout.nominalViewer(anchor)
+    val landing = StageLayout.infieLanding(anchor).position
+
+    // Fade: front and center, looking at the viewer.
+    val fading = InfieEntrance.stand(SpatialHostConfig.INFIE_FADE_S / 2f, false, anchor, viewer)
+    assertVec(anchor.position, fading.position)
+    assertDir(HorizontalDir(0f, -1f), HorizontalDir(fading.faceX, fading.faceZ))
+    assertEquals("fade", InfieEntrance.phase(0f, reducedMotion = false))
+
+    // Swirl: leaves the center, stays near it, and returns to it.
+    var maxOffset = 0f
+    for (i in 0..100) {
+      val t = InfieEntrance.SWIRL_START + SpatialHostConfig.SWIRL_S * i / 100f
+      val p = InfieEntrance.stand(t, false, anchor, viewer).position
+      val dx = p.x - anchor.position.x
+      val dy = p.y - anchor.position.y
+      val dz = p.z - anchor.position.z
+      val offset = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+      // The loop rises as it turns, so its reach is at most 2/sqrt(3) of the radius.
+      assertTrue("swirl offset $offset", offset <= SpatialHostConfig.SWIRL_RADIUS_M * 1.155f + 1e-4f)
+      maxOffset = maxOf(maxOffset, offset)
+    }
+    assertTrue("swirl never left the center: $maxOffset", maxOffset > 0.05f)
+    assertEquals("swirl", InfieEntrance.phase(InfieEntrance.SWIRL_START + 0.1f, reducedMotion = false))
+    assertVec(anchor.position, InfieEntrance.stand(InfieEntrance.ORBIT_START, false, anchor, viewer).position)
+
+    // Orbit: one full turn around the viewer, rightward first, never too close to the head.
+    var unwrapped = 0f
+    var lastAngle = 0f
+    var wentRightFirst: Boolean? = null
+    var visitedBehind = false
+    val steps = 400
+    for (i in 0..steps) {
+      val t = InfieEntrance.ORBIT_START + SpatialHostConfig.ORBIT_S * i / steps
+      val p = InfieEntrance.stand(t, false, anchor, viewer).position
+      val dx = p.x - viewer.x
+      val dz = p.z - viewer.z
+      val radius = YawFollower.horizontalLength(dx, dz)
+      assertTrue("orbit came within $radius m of the head", radius >= SpatialHostConfig.MIN_HEAD_CLEARANCE_M)
+      assertTrue(radius <= SpatialHostConfig.ORBIT_RADIUS_M + 1e-3f)
+      assertTrue(p.y - anchor.position.y <= SpatialHostConfig.ORBIT_LIFT_M + 1e-4f)
+      // Angle from straight ahead (+Z), positive toward the viewer's right (-X).
+      val angle = atan2(-dx, dz)
+      if (i > 0) {
+        var delta = angle - lastAngle
+        if (delta > PI.toFloat()) delta -= 2f * PI.toFloat()
+        if (delta < -PI.toFloat()) delta += 2f * PI.toFloat()
+        unwrapped += delta
+        if (wentRightFirst == null && abs(unwrapped) > 0.05f) wentRightFirst = unwrapped > 0f
+      }
+      if (dz < -0.3f) visitedBehind = true
+      lastAngle = angle
+    }
+    assertEquals(true, wentRightFirst)
+    assertTrue("she must pass behind the viewer", visitedBehind)
+    assertEquals(InfieEntrance.ORBIT_SWEEP_RAD, unwrapped, 0.02f)
+    assertTrue("a full turn is at least 330 degrees, was ${unwrapped * 180f / PI.toFloat()}", unwrapped >= 330f * PI.toFloat() / 180f)
+    assertVec(landing, InfieEntrance.stand(InfieEntrance.LANDED_AT, false, anchor, viewer).position)
+    assertEquals("landed", InfieEntrance.phase(InfieEntrance.LANDED_AT, reducedMotion = false))
+
+    // A viewer who leans in toward her path still keeps the clearance.
+    val leaning = Vec3(viewer.x - 0.2f, viewer.y, viewer.z + 0.1f)
+    for (i in 0..steps) {
+      val t = InfieEntrance.ORBIT_START + SpatialHostConfig.ORBIT_S * i / steps
+      val p = InfieEntrance.stand(t, false, anchor, leaning).position
+      assertTrue(YawFollower.horizontalLength(p.x - leaning.x, p.z - leaning.z) >= SpatialHostConfig.MIN_HEAD_CLEARANCE_M - 1e-4f)
+    }
+
+    // Reduced motion: at the landing spot from the first frame, still facing the viewer.
+    for (t in listOf(0f, 0.5f, 5f)) {
+      val reduced = InfieEntrance.stand(t, true, anchor, viewer)
+      assertVec(landing, reduced.position)
+      assertEquals("landed", InfieEntrance.phase(t, reducedMotion = true))
+    }
+    // Lost tracking: she keeps flying the nominal path and faces the nominal viewer.
+    val lost = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, null)
+    val nominal = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, viewer)
+    assertVec(nominal.position, lost.position)
+  }
+
+  @Test
+  fun controllerAContinuesOncePerPressOnlyDuringTheLesson() {
+    val input = JSONObject(PanelProtocol.CONTINUE_INPUT)
+    assertEquals(setOf("version", "type"), input.keyNames())
+    assertEquals(1, input.getInt("version"))
+    assertEquals("input.continue", input.getString("type"))
+    // The panel cannot send it back as a command.
+    assertNull(PanelProtocol.parseCommand(PanelProtocol.CONTINUE_INPUT))
+    val gate = ContinueButtonGate()
+    assertFalse(gate.accept(pressed = false, nowSeconds = 1f, lessonShowing = true))
+    assertFalse(gate.accept(pressed = true, nowSeconds = 1f, lessonShowing = false))
+    assertTrue(gate.accept(pressed = true, nowSeconds = 1f, lessonShowing = true))
+    // A second press inside the debounce window is ignored.
+    assertFalse(gate.accept(pressed = true, nowSeconds = 1f + SpatialHostConfig.CONTINUE_DEBOUNCE_S / 2f, lessonShowing = true))
+    assertTrue(gate.accept(pressed = true, nowSeconds = 1.01f + SpatialHostConfig.CONTINUE_DEBOUNCE_S, lessonShowing = true))
+  }
+
+  @Test
+  fun infieFadeRestoresEachGlbMaterial() {
+    assertEquals(4, InfieMaterials.ORIGINALS.size)
+    assertTrue(InfieMaterials.ORIGINALS[InfieMaterials.TEXTURED_INDEX].translucent)
+    for (index in InfieMaterials.ORIGINALS.indices) {
+      val original = InfieMaterials.ORIGINALS[index]
+      val faded = InfieMaterials.albedo(index, 0.25f)
+      assertEquals(0.25f, faded[3], 0f)
+      val restored = InfieMaterials.albedo(index, 1f)
+      assertEquals(listOf(original.r, original.g, original.b, 1f), restored.toList())
+      assertEquals(0f, InfieMaterials.albedo(index, -1f)[3], 0f)
+    }
+  }
+
+  @Test
+  fun infieBobStopsForReducedMotion() {
+    assertEquals(0f, InfiePlacementCalculator.bob(1.5f, reducedMotion = true), 0f)
+    assertEquals(0f, InfiePlacementCalculator.bob(0f, reducedMotion = false), 0f)
+    val peak = InfiePlacementCalculator.bob(SpatialHostConfig.INFIE_BOB_PERIOD_S / 4f, reducedMotion = false)
+    assertEquals(SpatialHostConfig.INFIE_BOB_AMPLITUDE_M, peak, 1e-5f)
+  }
+
+  private fun assertVec(expected: Vec3, actual: Vec3) {
+    assertEquals(expected.x, actual.x, 1e-4f)
+    assertEquals(expected.y, actual.y, 1e-4f)
+    assertEquals(expected.z, actual.z, 1e-4f)
+  }
+
+  private fun assertDir(expected: HorizontalDir, actual: HorizontalDir) {
+    assertEquals(expected.x, actual.x, 1e-5f)
+    assertEquals(expected.z, actual.z, 1e-5f)
+  }
+
+  private fun JSONObject.keyNames(): Set<String> = keys().asSequence().toSet()
+
+  private fun walkToEnd(state: MeetInfieState) {
+    while (state.stepId != MeetInfieSteps.LAST) {
+      if (state.stepId == "targeting") state.target()
+      assertTrue(state.next())
+    }
   }
 }

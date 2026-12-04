@@ -7,9 +7,20 @@ import test from 'node:test';
 import {
   CHAT_MESSAGE_MAX_COUNT,
   CHAT_TEXT_MAX_CHARS,
+  parseHostInput,
   parseHostSnapshot,
   parsePanelMessage,
 } from '../../i2-ide-prototype/src/spatial/contracts.ts';
+import {
+  DEMO_EMAIL,
+  DEMO_PASSWORD,
+  SIGN_IN_ERROR,
+} from '../../i2-ide-prototype/src/spatial/signIn.ts';
+import {
+  DEMO_AUTH_EMAIL,
+  DEMO_AUTH_ERROR,
+  DEMO_AUTH_PASSWORD,
+} from '../src/data/seeded-workspace.ts';
 
 const withQuestHomeProof = (await import('../tools/quest/with-quest-home-proof.cjs')).default;
 const withQuestSpatialHost = (await import('../tools/quest/with-quest-spatial-host.cjs')).default;
@@ -104,6 +115,20 @@ test('spatial host gradle patch is idempotent across LF and CRLF and keeps the h
     2
   );
   assert.equal(patched.split('testSpatialhostImplementation("junit:junit:4.13.2")').length, 2);
+
+  // Meet Infie's model ships beside, never inside, the WebView-served spatial-panel folder.
+  const syncStart = patched.indexOf("tasks.register('syncSpatialHostAssets')");
+  const syncTask = patched.slice(syncStart, patched.indexOf('tasks.configureEach', syncStart));
+  assert.match(syncTask, /def infieDir = file\("\$projectRoot\/assets\/infie"\)/);
+  assert.match(syncTask, /def infieOut = new File\(spatialPanelOutRoot, "infie"\)/);
+  assert.match(syncTask, /include\("infie-mist\.glb"\)/);
+  assert.match(syncTask, /infie-mist\.glb'\)\.isFile\(\)/);
+  assert.doesNotMatch(syncTask, /spatialPanelOut, "infie"/);
+  assert.doesNotMatch(syncTask, /homeproof\/index\.html|fontsDir/);
+  assert.equal(patched.split("tasks.register('syncSpatialHostAssets')").length, 2);
+  // Home Proof keeps its own copy of the model.
+  const homeTask = patched.slice(patched.indexOf("tasks.register('syncHomeProofAssets')"));
+  assert.match(homeTask, /into\(new File\(homeProofAssetsOut, "infie"\)\)/);
 });
 
 test('spatial host gradle patch repairs an early build type and a borrowed JNI path', () => {
@@ -250,6 +275,8 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
       'utf8'
     );
     assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
+    // The lesson's floating messages are a second panel.
+    assert.equal(idsXml.split('name="spatial_host_messages"').length, 2);
     assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
 
     const mainApp = fs.readFileSync(path.join(mainJava, 'MainApplication.kt'), 'utf8');
@@ -259,7 +286,7 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
   }
 });
 
-test('spatial host message contract accepts only the three panel messages and home snapshots', () => {
+test('spatial host message contract accepts only allowlisted panel messages and home snapshots with onboarding state', () => {
   assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'panel.ready' })), {
     version: 1,
     type: 'panel.ready',
@@ -292,16 +319,96 @@ test('spatial host message contract accepts only the three panel messages and ho
     null
   );
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'window.create' })), null);
+  assert.deepEqual(
+    parsePanelMessage(
+      JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })
+    ),
+    { version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' }
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app' })),
+    null
+  );
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signUp' })), null);
   assert.equal(parsePanelMessage(''), null);
   assert.equal(parsePanelMessage('{'), null);
+  for (const type of [
+    'onboarding.next',
+    'onboarding.back',
+    'onboarding.target',
+    'onboarding.complete',
+    'onboarding.skip',
+    'onboarding.replay',
+  ]) {
+    assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type })), { version: 1, type });
+    assert.equal(
+      parsePanelMessage(JSON.stringify({ version: 1, type, stepId: 'enter-home' })),
+      null
+    );
+  }
+  assert.deepEqual(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'prefs.reducedMotion', value: 'reduce' })),
+    { version: 1, type: 'prefs.reducedMotion', value: 'reduce' }
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'prefs.reducedMotion', value: 'system' })),
+    null
+  );
+  assert.equal(
+    parsePanelMessage(
+      JSON.stringify({ version: 1, type: 'onboarding.step', stepId: 'enter-home' })
+    ),
+    null
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'layout.recenter', depth: 'onboarding' })),
+    null
+  );
 
+  const experience = {
+    mode: 'meet-infie',
+    stepId: 'intro',
+    status: 'none',
+    level: 0,
+    replay: false,
+    reducedMotion: false,
+    gates: { target: false, chat: false },
+  };
+  const session = { stage: 'ready', rejected: false };
   const snapshot = {
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    session,
+    experience,
     messages: [{ id: 1, role: 'user', text: 'Hello' }],
   };
   assert.deepEqual(parseHostSnapshot(JSON.stringify(snapshot)), snapshot);
+  // Meet Infie is an experience beside the depth, never a depth itself.
+  for (const bad of [
+    { ...snapshot, context: { depth: 'onboarding' } },
+    { ...snapshot, context: { depth: 'meet-infie' } },
+    { version: 1, type: 'state.snapshot', context: { depth: 'home' }, messages: [] },
+    { ...snapshot, extra: true },
+    { ...snapshot, experience: { ...experience, mode: 'project' } },
+    { ...snapshot, experience: { ...experience, stepId: 'grab-window' } },
+    { ...snapshot, experience: { ...experience, level: 2 } },
+    { ...snapshot, experience: { ...experience, status: 'done' } },
+    { ...snapshot, experience: { ...experience, extra: 1 } },
+    { ...snapshot, experience: { ...experience, gates: { recenter: true, target: true } } },
+    // The forced recenter step and gate are gone.
+    {
+      ...snapshot,
+      experience: { ...experience, gates: { recenter: false, target: false, chat: false } },
+    },
+    { ...snapshot, experience: { ...experience, stepId: 'facing' } },
+    { ...snapshot, experience: { ...experience, gates: { ...experience.gates, chat: 'yes' } } },
+    { ...snapshot, session: undefined },
+    { ...snapshot, session: { stage: 'signed-in', rejected: false } },
+    { ...snapshot, session: { ...session, email: 'dev@i2.app' } },
+  ]) {
+    assert.equal(parseHostSnapshot(JSON.stringify(bad)), null);
+  }
   assert.equal(
     parseHostSnapshot(
       JSON.stringify({ ...snapshot, context: { depth: 'project', projectId: 'pet' } })
@@ -327,6 +434,13 @@ test('spatial host message contract accepts only the three panel messages and ho
     ),
     null
   );
+  // The host forwards the controller's A as exact input, never as a panel command.
+  assert.deepEqual(parseHostInput('{"version":1,"type":"input.continue"}'), {
+    version: 1,
+    type: 'input.continue',
+  });
+  assert.equal(parseHostInput('{"version":1,"type":"input.continue","button":"A"}'), null);
+  assert.equal(parsePanelMessage('{"version":1,"type":"input.continue"}'), null);
 });
 
 test('spatial host native configuration enforces origin isolation, lifecycle, recenter, and no private imm reflection', () => {
@@ -351,10 +465,58 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.doesNotMatch(activity, /InputSystem|SIMPLE_CONTROLLER|VrInputSystemType|dispatchKeyEvent/);
   assert.doesNotMatch(activity, /class PanelPointer|dispatchTouchEvent|verifyPanelInput/);
   assert.match(activity, /Visible\(true\)/);
+  // Entrance: sign-in first; Infie starts hidden, fades in, flies, and lands; the panels follow.
+  assert.match(
+    activity,
+    /Transform\(infiePose\(InfieStand\(anchor\.position,[^\n]*\)\)\),\s*Visible\(false\)/
+  );
+  assert.match(activity, /session\.signIn\(command\.email, command\.password\)/);
+  assert.match(activity, /session\.tick\(dtSeconds, reducedMotion\)/);
+  assert.match(activity, /InfieEntrance\.stand\(session\.entranceSeconds, reduced, anchor, live\)/);
+  assert.match(logic, /val ORBIT_SWEEP_RAD = 2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
+  assert.match(logic, /const val MIN_HEAD_CLEARANCE_M = /);
+  // Always the lesson after sign-in; a prior finish only makes it a replay.
+  assert.match(logic, /var mode: ExperienceMode = ExperienceMode\.MEET_INFIE\n/);
+  assert.match(logic, /var replay: Boolean = initial\.status != MeetInfieStatus\.NONE/);
+  assert.doesNotMatch(logic, /StepGate\.RECENTER|"facing"|noteRecentered/);
+  assert.doesNotMatch(activity, /noteRecentered/);
+  // The floating messages: a second mesh panel, no glass, MASKED cutout, A left to the host.
+  assert.match(activity, /registrationId = R\.id\.spatial_host_messages/);
+  assert.match(activity, /MESSAGES\("surface=messages", Color\.TRANSPARENT\)/);
+  assert.match(activity, /includeGlass = false/);
+  assert.match(activity, /alphaMode = AlphaMode\.MASKED/);
+  assert.match(
+    activity,
+    /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/
+  );
+  // The real controller A: a rising edge on an active controller, debounced, lesson only.
+  assert.match(activity, /controller\.isPressed\(ButtonBits\.ButtonA\)/);
+  assert.match(activity, /controller\.type == ControllerType\.CONTROLLER/);
+  assert.match(
+    activity,
+    /continueGate\.accept\(pressed, nowSeconds, appliedLayout == Layout\.LESSON\)/
+  );
+  assert.match(activity, /proxy\.postMessage\(PanelProtocol\.CONTINUE_INPUT\)/);
+  // Not in the 0.15.0 jars.
+  assert.doesNotMatch(activity, /isButtonJustPressed|getController\(/);
+  assert.match(activity, /if \(!session\.isReady\(\) && command\.needsSignedIn\(\)\)/);
+  assert.match(activity, /panel\.setComponent\(Visible\(false\)\)/);
+  assert.match(activity, /material\.setBlendMode\(BlendMode\.TRANSLUCENT\)/);
+  assert.match(
+    activity,
+    /InfieMaterials\.ORIGINALS\[index\]\.translucent\) BlendMode\.TRANSLUCENT else BlendMode\.OPAQUE/
+  );
+  assert.match(
+    activity,
+    /chatState\.snapshotJson\(meetInfie\.experienceJson\(reducedMotion\), session\.json\(\)\)/
+  );
+  // Typed sign-in values are never logged.
+  assert.doesNotMatch(activity, /Log\.[a-z]\([^)]*command\.(email|password)/);
+  assert.match(logic, /override fun toString\(\): String = "SignIn\(redacted\)"/);
   assert.match(activity, /override fun onVRReady\(\)/);
   assert.match(activity, /WebChromeClient/);
   assert.match(activity, /onConsoleMessage/);
-  assert.match(activity, /view\?\.setBackgroundColor\(PANEL_BACKGROUND\)/);
+  assert.match(activity, /view\?\.setBackgroundColor\(surface\.background\)/);
   assert.match(activity, /WebViewFeature\.WEB_MESSAGE_LISTENER/);
   assert.match(activity, /addWebMessageListener/);
   assert.match(logic, /const val ASSET_HOST = "appassets\.androidplatform\.net"/);
@@ -368,7 +530,8 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // SDK panels face along local -Z, so +Z must point away from the viewer.
   assert.match(activity, /PANEL_FRONT_AXIS = Vector3\(0f, 0f, -1f\)/);
   assert.match(activity, /Quaternion\.fromDirection\(-frontX, 0f, -frontZ\)/);
-  assert.match(activity, /panelRotationFacing\(toViewerX, toViewerZ\)/);
+  // Every panel slot faces the viewer from its spot on the arc.
+  assert.match(activity, /panelRotationFacing\(front\.x, front\.z\)/);
   assert.match(activity, /panelRotationFacing\(nextDir\.x, nextDir\.z\)/);
   assert.match(activity, /override fun onRecenter\(isUserInitiated: Boolean\)/);
   assert.match(activity, /override fun onReceivedHttpError\(/);
@@ -381,13 +544,29 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /val webView = PanelWebView\(context\)/);
   assert.match(activity, /focusLossHeld = !hasWindowFocus && editing && !paused/);
   assert.match(activity, /if \(!focusLossHeld\) super\.onWindowFocusChanged\(hasWindowFocus\)/);
-  assert.match(activity, /showUnavailable\(view\)/);
+  assert.match(activity, /showUnavailable\(view, surface\)/);
   assert.doesNotMatch(activity, /JavascriptInterface/);
   assert.doesNotMatch(activity, /addJavascriptInterface/);
   assert.doesNotMatch(activity, /PanelDisplayBase/);
   assert.doesNotMatch(activity, /setViewOrigin/);
   assert.doesNotMatch(activity, /IsdkGrabbable/);
   assert.doesNotMatch(activity, /file:\/\/\/android_asset/);
+  // Meet Infie: a separate, never-hittable, animated 3D Infie.
+  assert.match(logic, /const val INFIE_MODEL_URI = "infie\/infie-mist\.glb"/);
+  assert.match(activity, /Uri\.parse\(SpatialHostConfig\.INFIE_MODEL_URI\)/);
+  assert.match(activity, /hittable = MeshCollision\.NoCollision/);
+  assert.match(activity, /Scale\(Vector3\(SpatialHostConfig\.INFIE_SCALE/);
+  assert.match(activity, /PlaybackState\.PAUSED else PlaybackState\.PLAYING/);
+  assert.match(activity, /playbackType = PlaybackType\.LOOP/);
+  assert.match(activity, /track = 0/);
+  assert.match(activity, /Quaternion\.fromDirection\(faceX, 0f, faceZ\)/);
+  assert.doesNotMatch(activity, /TransformParent|IsdkBoxCollider|IsdkGrabProxy/);
+  assert.match(
+    activity,
+    /getSharedPreferences\(SpatialHostConfig\.PREFS_NAME, Context\.MODE_PRIVATE\)/
+  );
+  assert.match(activity, /Settings\.Global\.ANIMATOR_DURATION_SCALE/);
+  assert.match(activity, /meetInfie\.acceptsChat\(\)/);
 
   const manifest = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/AndroidManifest.xml'),
@@ -402,6 +581,10 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
 
   const panelTsx = fs.readFileSync(
     path.join(process.cwd(), '../i2-ide-prototype/src/spatial/panel.tsx'),
+    'utf8'
+  );
+  const meetInfieTs = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/meetInfie.ts'),
     'utf8'
   );
   const panelCss = fs.readFileSync(
@@ -419,7 +602,32 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   ]) {
     assert.equal(panelTsx.includes(forbidden), false);
     assert.equal(panelCss.includes(forbidden), false);
+    assert.equal(meetInfieTs.includes(forbidden), false);
   }
+  // The sign-in panel reuses the prototype and companion demo account; it is not a real credential.
+  assert.equal(DEMO_EMAIL, DEMO_AUTH_EMAIL);
+  assert.equal(DEMO_PASSWORD, DEMO_AUTH_PASSWORD);
+  assert.equal(SIGN_IN_ERROR, DEMO_AUTH_ERROR);
+  assert.match(logic, new RegExp(`const val EMAIL = "${DEMO_AUTH_EMAIL.replace(/\./g, '\.')}"`));
+  assert.match(logic, new RegExp(`const val PASSWORD = "${DEMO_AUTH_PASSWORD}"`));
+  const signInTs = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/signIn.ts'),
+    'utf8'
+  );
+  assert.match(signInTs, /Accounts are created in the i2 desktop app\./);
+  assert.match(signInTs, /Sign-in is checked on this headset only\./);
+  // The window lesson explains instead of pretending a grab happened.
+  assert.match(meetInfieTs, /isn't available yet/);
+  assert.match(
+    meetInfieTs,
+    /\{ id: "windows", gate: "none", activity: "none", interactive: false \}/
+  );
+  assert.match(meetInfieTs, /B07_ORCHESTRATOR_LINE/);
+  assert.doesNotMatch(meetInfieTs, /RECENTER_LINE|"facing"/);
+  // The panel acts on the host's A like its visible Continue, never while typing.
+  assert.match(panelTsx, /parseHostInput\(event\.data\)/);
+  assert.match(panelTsx, /if \(isEditingText\(\)\) return;/);
+  assert.match(panelTsx, /className="a-badge"/);
   assert.match(panelCss, /font-family:\s*"Space Grotesk"/);
   assert.match(panelCss, /font-family:\s*"Rounded Mplus 1c"/);
   assert.match(panelTsx, /data-focused=\{focused \? "true" : "false"\}/);
