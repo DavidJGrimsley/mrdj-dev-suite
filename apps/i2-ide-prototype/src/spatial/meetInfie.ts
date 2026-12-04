@@ -44,7 +44,7 @@ export const RECENTER_LINE = "If I drift out of view, use Recenter and I'll come
 export const TARGET_LINE = "Point at the glowing button and select it. A controller ray, a pinch, or a tap all work.";
 /** VR-only; states plainly that grabbing is not available. */
 export const WINDOWS_LINE =
-  "Grabbing and moving windows isn't available yet. Until then, Recenter brings this panel back in front of you.";
+  "Grabbing and moving windows isn't available yet. Until then, Recenter brings me and this panel back in front of you.";
 
 export const MEET_INFIE_STEPS: readonly MeetInfieStep[] = [
   { id: "intro", gate: "none", activity: "none", interactive: true },

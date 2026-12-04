@@ -7,6 +7,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+import java.util.Locale
 
 internal object SpatialHostConfig {
   const val ASSET_HOST = "appassets.androidplatform.net"
@@ -34,19 +35,23 @@ internal object SpatialHostConfig {
   const val CHAT_MESSAGE_MAX_COUNT = 50
 
   // Meet Infie: infie-mist.glb bind-pose bounds X [-2.196, 2.232], Y [-1.717, 2.203],
-  // Z [-0.804, 0.769]. At 0.0551 she is 24.4 x 21.6 x 8.7 cm, spanning Y [-0.095, +0.121] m
-  // around her origin. Eyes sit on her +Z side.
+  // Z [-0.804, 0.769]. Eyes sit on her +Z side.
   const val INFIE_MODEL_URI = "infie/infie-mist.glb"
-  // Home Proof's 0.0551 was sized for 1.40 m. At 0.75 m, 0.038 keeps her about 17 x 15 cm.
-  const val INFIE_SCALE = 0.038f
-  /** Lowest point below her origin at INFIE_SCALE, including the Idle clip's dip (0.143 units). */
-  const val INFIE_LOWEST_BELOW_ORIGIN_M = (1.717f + 0.143f) * INFIE_SCALE
-  /** Perch in panel space: above the panel's upper-left, like Infie above the Home greeting. */
-  const val INFIE_PERCH_RIGHT_M = -0.20f
-  const val INFIE_PERCH_UP_M = 0.36f
-  const val INFIE_PERCH_TOWARD_VIEWER_M = 0.04f
+  /** Large and front and center: about 22 x 20 cm at the 0.75 m workspace distance. */
+  const val INFIE_SCALE = 0.05f
+  /** Her widest half-extent in model units, for keeping the panel clear of her. */
+  const val INFIE_HALF_WIDTH_UNITS = 2.232f
   const val INFIE_BOB_AMPLITUDE_M = 0.006f
   const val INFIE_BOB_PERIOD_S = 6f
+
+  /**
+   * After sign-in the panel sits beside Infie on the viewer's right, on the same
+   * 0.75 m arc around the viewer, so its text stays at the tuned reading distance.
+   */
+  const val PANEL_BESIDE_YAW_RAD = 0.6632251f // 38 degrees
+  /** Infie fades in first; the panel follows about a second after sign-in. */
+  const val INFIE_FADE_S = 0.8f
+  const val PANEL_REVEAL_DELAY_S = 1.0f
 
   const val PREFS_NAME = "i2_spatial_host"
   const val PREFS_SCHEMA = 1
@@ -58,6 +63,10 @@ internal object SpatialHostConfig {
 
 internal sealed class PanelCommand {
   data object Ready : PanelCommand()
+  /** The demo account is checked here; the panel never decides sign-in itself. */
+  data class SignIn(val email: String, val password: String) : PanelCommand() {
+    override fun toString(): String = "SignIn(redacted)"
+  }
   data class Submit(val text: String) : PanelCommand()
   data object Recenter : PanelCommand()
   data object OnboardingNext : PanelCommand()
@@ -160,6 +169,14 @@ internal object PanelProtocol {
         }
         return PanelCommand.ReducedMotion(preference)
       }
+      "auth.signIn" -> {
+        if (keys != setOf("version", "type", "email", "password")) return null
+        val email = json.opt("email")
+        val password = json.opt("password")
+        if (email !is String || email.length > DemoAccount.EMAIL_MAX_CHARS) return null
+        if (password !is String || password.length > DemoAccount.PASSWORD_MAX_CHARS) return null
+        return PanelCommand.SignIn(email, password)
+      }
       "chat.submit" -> {
         if (keys != setOf("version", "type", "text")) return null
         val text = json.opt("text")
@@ -168,6 +185,94 @@ internal object PanelProtocol {
       }
     }
     return null
+  }
+}
+
+/**
+ * The desktop prototype's local demo account (`dev@i2.app` / `password`, see
+ * App.tsx AuthScreen and the companion's seeded-workspace.ts). It is not a real
+ * credential and nothing here talks to an account server: sign-in is checked on
+ * the headset and lasts until the activity is destroyed.
+ */
+internal object DemoAccount {
+  const val EMAIL = "dev@i2.app"
+  const val PASSWORD = "password"
+  const val EMAIL_MAX_CHARS = 254
+  const val PASSWORD_MAX_CHARS = 128
+
+  fun matches(email: String, password: String): Boolean =
+    email.trim().lowercase(Locale.ROOT) == EMAIL && password == PASSWORD
+}
+
+internal enum class SessionStage(val wire: String) {
+  /** The panel shows sign-in, front and center. Infie is hidden. */
+  SIGN_IN("sign-in"),
+  /** Infie fades in where the panel was; the panel is hidden while it moves beside her. */
+  ENTRANCE("entrance"),
+  /** The panel is visible beside Infie and the lesson or Home continues. */
+  READY("ready"),
+}
+
+/** Sign-in and the entrance that follows it. Times are System.nanoTime() values. */
+internal class HostSession {
+  var stage: SessionStage = SessionStage.SIGN_IN
+    @Synchronized get
+    private set
+  var rejected: Boolean = false
+    @Synchronized get
+    private set
+  private var entranceStartNanos = 0L
+
+  @Synchronized
+  fun signIn(email: String, password: String, nowNanos: Long): Boolean {
+    if (stage != SessionStage.SIGN_IN) return false
+    if (!DemoAccount.matches(email, password)) {
+      rejected = true
+      return false
+    }
+    rejected = false
+    stage = SessionStage.ENTRANCE
+    entranceStartNanos = nowNanos
+    return true
+  }
+
+  /** Moves from the entrance to ready once the panel's delay has passed. */
+  @Synchronized
+  fun advance(nowNanos: Long): Boolean {
+    if (stage != SessionStage.ENTRANCE) return false
+    if (secondsSinceEntrance(nowNanos) < SpatialHostConfig.PANEL_REVEAL_DELAY_S) return false
+    stage = SessionStage.READY
+    return true
+  }
+
+  @Synchronized
+  fun isReady(): Boolean = stage == SessionStage.READY
+
+  /** Infie's opacity: hidden before sign-in, then a fade unless motion is reduced. */
+  @Synchronized
+  fun infieOpacity(nowNanos: Long, reducedMotion: Boolean): Float = when (stage) {
+    SessionStage.SIGN_IN -> 0f
+    SessionStage.READY -> 1f
+    SessionStage.ENTRANCE ->
+      if (reducedMotion) 1f else (secondsSinceEntrance(nowNanos) / SpatialHostConfig.INFIE_FADE_S).coerceIn(0f, 1f)
+  }
+
+  @Synchronized
+  fun json(): JSONObject = sessionJson(stage, rejected)
+
+  private fun secondsSinceEntrance(nowNanos: Long): Float =
+    ((nowNanos - entranceStartNanos).coerceAtLeast(0L)) / 1_000_000_000f
+
+  companion object {
+    fun sessionJson(stage: SessionStage, rejected: Boolean): JSONObject = JSONObject()
+      .put("stage", stage.wire)
+      .put("rejected", rejected)
+
+    /** The longest session object, so chat trimming leaves room for any state. */
+    val LARGEST_SESSION: JSONObject = sessionJson(
+      SessionStage.entries.maxBy { it.wire.length },
+      rejected = false,
+    )
   }
 }
 
@@ -449,8 +554,11 @@ internal class BoundedChatState(
     return true
   }
 
-  /** Defaults to the largest experience object so the cap holds for every state. */
-  fun snapshotJson(experience: JSONObject = MeetInfieState.LARGEST_EXPERIENCE): String {
+  /** Defaults to the largest session and experience objects so the cap holds for every state. */
+  fun snapshotJson(
+    experience: JSONObject = MeetInfieState.LARGEST_EXPERIENCE,
+    session: JSONObject = HostSession.LARGEST_SESSION,
+  ): String {
     val encoded = JSONArray()
     for (message in messages) {
       encoded.put(
@@ -464,6 +572,7 @@ internal class BoundedChatState(
       .put("version", 1)
       .put("type", "state.snapshot")
       .put("context", JSONObject().put("depth", "home"))
+      .put("session", session)
       .put("experience", experience)
       .put("messages", encoded)
       .toString()
@@ -520,46 +629,83 @@ internal object PanelPlacementCalculator {
   }
 }
 
-internal data class InfiePerch(val position: Vec3, val faceX: Float, val faceZ: Float)
+/** Where Infie stands and which way her eyes look. */
+internal data class InfieStand(val position: Vec3, val faceX: Float, val faceZ: Float)
 
 /**
- * Infie floats beside the panel as her own entity. Her position is fixed in panel space,
- * so she turns and recenters with the panel and can never drift across its surface.
- * Her eyes are on her +Z side, the opposite of the panel's front (local -Z), so she
- * is aimed with the un-negated direction toward the viewer.
+ * The layout after sign-in. Infie stands at the anchor, the spot in front of the
+ * viewer where the sign-in panel was. The panel sits beside her on the viewer's
+ * right, on the same arc around the viewer.
+ *
+ * Spatial SDK is right-handed with +Y up: for a viewer looking along f, their right
+ * is f x up. [front] points from the anchor toward the viewer (f = -front).
+ */
+internal object StageLayout {
+  fun viewerRight(front: HorizontalDir): HorizontalDir = HorizontalDir(front.z, -front.x)
+
+  /** Panel center beside Infie, [distanceMeters] from the nominal viewer in front of the anchor. */
+  fun panelBeside(
+    anchor: Vec3,
+    front: HorizontalDir,
+    distanceMeters: Float = SpatialHostConfig.WORKSPACE_DISTANCE_M,
+    yawRad: Float = SpatialHostConfig.PANEL_BESIDE_YAW_RAD,
+  ): Vec3 {
+    val right = viewerRight(front)
+    val lateral = distanceMeters * sin(yawRad)
+    val toward = distanceMeters * (1f - cos(yawRad))
+    return Vec3(
+      x = anchor.x + right.x * lateral + front.x * toward,
+      y = anchor.y,
+      z = anchor.z + right.z * lateral + front.z * toward,
+    )
+  }
+
+  /** Keeps the anchor's position and turns its front toward [viewer], when far enough away. */
+  fun reaim(anchor: PanelPlacement, viewer: Vec3): PanelPlacement {
+    val toX = viewer.x - anchor.position.x
+    val toZ = viewer.z - anchor.position.z
+    val length = YawFollower.horizontalLength(toX, toZ)
+    if (length < SpatialHostConfig.MIN_FACING_DISTANCE_M) return anchor
+    return anchor.copy(forwardToViewer = HorizontalDir(toX / length, toZ / length))
+  }
+
+  /** Direction from the beside slot back toward the nominal viewer. */
+  fun panelBesideFront(
+    front: HorizontalDir,
+    yawRad: Float = SpatialHostConfig.PANEL_BESIDE_YAW_RAD,
+  ): HorizontalDir {
+    val right = viewerRight(front)
+    val x = front.x * cos(yawRad) - right.x * sin(yawRad)
+    val z = front.z * cos(yawRad) - right.z * sin(yawRad)
+    val length = YawFollower.horizontalLength(x, z).coerceAtLeast(0.001f)
+    return HorizontalDir(x / length, z / length)
+  }
+}
+
+/**
+ * Infie is her own entity, never a child of the panel and never hittable. She stays
+ * on the anchor while the panel turns, so she never drifts across its surface.
+ * Her eyes are on her +Z side, so she is aimed with the direction toward the viewer.
  */
 internal object InfiePlacementCalculator {
-  /**
-   * @param panelFront horizontal unit vector from the panel toward the viewer.
-   * @param panelRight horizontal unit vector of the panel's local +X (the viewer's right).
-   */
-  fun perch(
-    panelPos: Vec3,
-    panelFront: HorizontalDir,
-    panelRight: HorizontalDir,
-    bobMeters: Float,
-    viewerPos: Vec3?,
-  ): InfiePerch {
-    val x = panelPos.x + panelRight.x * SpatialHostConfig.INFIE_PERCH_RIGHT_M +
-      panelFront.x * SpatialHostConfig.INFIE_PERCH_TOWARD_VIEWER_M
-    val z = panelPos.z + panelRight.z * SpatialHostConfig.INFIE_PERCH_RIGHT_M +
-      panelFront.z * SpatialHostConfig.INFIE_PERCH_TOWARD_VIEWER_M
-    val y = panelPos.y + SpatialHostConfig.INFIE_PERCH_UP_M + bobMeters
-    var faceX = panelFront.x
-    var faceZ = panelFront.z
+  /** @param front horizontal unit vector from the anchor toward the viewer. */
+  fun stand(anchor: Vec3, front: HorizontalDir, bobMeters: Float, viewerPos: Vec3?): InfieStand {
+    val position = Vec3(anchor.x, anchor.y + bobMeters, anchor.z)
+    var faceX = front.x
+    var faceZ = front.z
     if (viewerPos != null) {
-      val toX = viewerPos.x - x
-      val toZ = viewerPos.z - z
+      val toX = viewerPos.x - position.x
+      val toZ = viewerPos.z - position.z
       val length = YawFollower.horizontalLength(toX, toZ)
-      // Only look at the viewer while they stay on the panel's front side.
+      // Only look at the viewer while they stay on the front side of the layout.
       if (length >= SpatialHostConfig.MIN_FACING_DISTANCE_M &&
-        (toX * panelFront.x + toZ * panelFront.z) / length > 0f
+        (toX * front.x + toZ * front.z) / length > 0f
       ) {
         faceX = toX / length
         faceZ = toZ / length
       }
     }
-    return InfiePerch(Vec3(x, y, z), faceX, faceZ)
+    return InfieStand(position, faceX, faceZ)
   }
 
   /** Arguments for Quaternion.fromDirection that put Infie's +Z (her eyes) toward [faceX, faceZ]. */
@@ -572,6 +718,29 @@ internal object InfiePlacementCalculator {
   }
 
   private const val PI_F = 3.1415927f
+}
+
+/**
+ * infie-mist.glb's four materials in glTF order, used to fade her in and then put
+ * each one back exactly. The fade runs only when the loaded object reports the same
+ * four materials; otherwise she simply appears.
+ */
+internal object InfieMaterials {
+  data class Original(val r: Float, val g: Float, val b: Float, val translucent: Boolean)
+
+  val ORIGINALS = listOf(
+    Original(0.7f, 0.95f, 1f, translucent = false), // GLB_Eyes
+    Original(0.026f, 0.658f, 0.521f, translucent = false), // GLB_Core
+    Original(0.72f, 0.88f, 0.92f, translucent = false), // GLB_Silver
+    Original(0.026f, 0.658f, 0.521f, translucent = true), // GLB_Tail (alphaMode BLEND, textured)
+  )
+  const val TEXTURED_INDEX = 3
+
+  /** Opacity is applied as the albedo alpha; 1 restores the original color. */
+  fun albedo(index: Int, opacity: Float): FloatArray {
+    val original = ORIGINALS[index]
+    return floatArrayOf(original.r, original.g, original.b, opacity.coerceIn(0f, 1f))
+  }
 }
 
 internal class YawFollower(

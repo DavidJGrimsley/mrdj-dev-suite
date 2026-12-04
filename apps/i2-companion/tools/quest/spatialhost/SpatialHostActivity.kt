@@ -42,7 +42,9 @@ import com.meta.spatial.core.Vector3
 import com.meta.spatial.isdk.IsdkDefaultCursorSystem
 import com.meta.spatial.isdk.IsdkPanelDimensions
 import com.meta.spatial.isdk.IsdkSystem
+import com.meta.spatial.runtime.BlendMode
 import com.meta.spatial.runtime.ReferenceSpace
+import com.meta.spatial.runtime.SceneMaterial
 import com.meta.spatial.toolkit.Animated
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.AvatarSystem
@@ -85,9 +87,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * +Z away from the head for panels. A mesh panel is a box that draws its texture
  * on every face, so a reversed panel still looks right.
  *
- * Meet Infie is an onboarding experience on this host, not a depth. A 3D Infie
- * floats above the panel as her own entity, never hittable, while the panel's
- * HTML carries her speech and the lesson controls. Completion is stored here.
+ * The app opens on a sign-in panel, front and center. The demo account is
+ * checked here and kept only for this activity's life. After sign-in, a large
+ * 3D Infie fades in where the panel was; about a second later the panel fades
+ * in beside her on the viewer's right and the lesson or Home continues.
+ *
+ * Meet Infie is an onboarding experience on this host, not a depth. Infie is her
+ * own entity, never hittable, while the panel's HTML carries her speech and the
+ * lesson controls. Completion is stored here.
  */
 class SpatialHostActivity : AppSystemActivity() {
 
@@ -110,6 +117,21 @@ class SpatialHostActivity : AppSystemActivity() {
   private var infieAnimationReduced: Boolean? = null
   @Volatile private var infieClockStart = 0L
   private lateinit var meetInfie: MeetInfieState
+  private val session = HostSession()
+  /** Where Infie stands, and where the sign-in panel sits, in front of the viewer. */
+  @Volatile private var stageAnchor = PanelPlacement(
+    position = Vec3(
+      0f,
+      SpatialHostConfig.DEFAULT_EYE_HEIGHT_M - SpatialHostConfig.PANEL_BELOW_EYE_M,
+      SpatialHostConfig.WORKSPACE_DISTANCE_M,
+    ),
+    forwardToViewer = HorizontalDir(0f, -1f),
+  )
+  /** The session stage last applied to the entities, on the system thread. */
+  @Volatile private var appliedStage: SessionStage? = null
+  private var infieMaterialsUsable: Boolean? = null
+  private var infieMaterialsTouched = false
+  private var infieAppliedOpacity = -1f
   @Volatile private var sceneReady = false
   private var panelContainer: FrameLayout? = null
   private var hostWebView: WebView? = null
@@ -269,20 +291,14 @@ class SpatialHostActivity : AppSystemActivity() {
     systemManager.tryFindSystem<LocomotionSystem>()?.enableLocomotion(false)
     // Show the panel before head tracking arrives so entry is never an empty
     // scene. The first tracked pose moves it in front of the viewer.
-    val startPose = Pose(
-      Vector3(
-        0f,
-        SpatialHostConfig.DEFAULT_EYE_HEIGHT_M - SpatialHostConfig.PANEL_BELOW_EYE_M,
-        SpatialHostConfig.WORKSPACE_DISTANCE_M,
-      ),
-      panelRotationFacing(0f, -1f),
-    )
+    val anchor = stageAnchor
     panelEntity = Entity.create(
       Panel(R.id.spatial_host_panel),
-      Transform(startPose),
+      Transform(panelPoseFor(anchor, session.stage)),
       Visible(true),
     )
     // Infie is a separate entity with no collider, so every ray reaches the panel.
+    // She stays hidden until sign-in succeeds.
     val reduced = reducedMotion
     infieEntity = Entity.create(
       Mesh(
@@ -291,8 +307,8 @@ class SpatialHostActivity : AppSystemActivity() {
       ),
       Scale(Vector3(SpatialHostConfig.INFIE_SCALE, SpatialHostConfig.INFIE_SCALE, SpatialHostConfig.INFIE_SCALE)),
       infieAnimation(reduced),
-      Transform(infiePose(startPose, null, 0f)),
-      Visible(true),
+      Transform(infiePose(anchor, null, 0f)),
+      Visible(false),
     )
     infieAnimationReduced = reduced
     infieClockStart = System.nanoTime()
@@ -630,10 +646,25 @@ class SpatialHostActivity : AppSystemActivity() {
       return
     }
     replyProxy = proxy
+    if (!session.isReady() && command.needsSignedIn()) {
+      Log.w(TAG, "rejected_before_sign_in")
+      publishSnapshot()
+      return
+    }
     when (command) {
       PanelCommand.Ready -> {
         publishSnapshot()
         Log.i(TAG, "panel_bridge_ready")
+      }
+      is PanelCommand.SignIn -> {
+        // Never log what was typed.
+        if (session.signIn(command.email, command.password, System.nanoTime())) {
+          hideSoftKeyboard()
+          Log.i(TAG, "signed_in demo=true")
+        } else {
+          Log.i(TAG, "sign_in_rejected stage=${session.stage.wire}")
+        }
+        publishSnapshot()
       }
       is PanelCommand.Submit -> {
         if (!meetInfie.acceptsChat()) {
@@ -692,6 +723,16 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
+  /** Lesson, chat and replay commands wait until the panel is shown after sign-in. */
+  private fun PanelCommand.needsSignedIn(): Boolean = when (this) {
+    PanelCommand.Ready,
+    PanelCommand.Recenter,
+    is PanelCommand.SignIn,
+    is PanelCommand.ReducedMotion,
+    -> false
+    else -> true
+  }
+
   /** Returns true when the effective reduced-motion flag changed. */
   private fun refreshReducedMotion(): Boolean {
     val animatorScale = try {
@@ -713,7 +754,7 @@ class SpatialHostActivity : AppSystemActivity() {
 
   private fun publishSnapshot() {
     val proxy = replyProxy ?: return
-    val payload = chatState.snapshotJson(meetInfie.experienceJson(reducedMotion))
+    val payload = chatState.snapshotJson(meetInfie.experienceJson(reducedMotion), session.json())
     if (payload.length > SpatialHostConfig.SNAPSHOT_MAX_CHARS) {
       Log.e(TAG, "snapshot_too_large")
       return
@@ -745,13 +786,13 @@ class SpatialHostActivity : AppSystemActivity() {
       return false
     }
     loggedUntrackedPose = false
-    val targetPos = Vector3(placement.position.x, placement.position.y, placement.position.z)
-    val toViewerX = placement.forwardToViewer.x
-    val toViewerZ = placement.forwardToViewer.z
-    val face = panelRotationFacing(toViewerX, toViewerZ)
     val panel = panelEntity ?: return false
     if (!panel.hasComponent<Transform>()) return false
-    panel.setComponent(Transform(Pose(targetPos, face)))
+    stageAnchor = placement
+    val panelPose = panelPoseFor(placement, appliedStage ?: session.stage)
+    val targetPos = panelPose.t
+    val face = panelPose.q
+    panel.setComponent(Transform(panelPose))
     yawFollower.reset()
     hasPlaced = true
     if (trigger == "recenter") {
@@ -762,15 +803,19 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     val panelFront = face * PANEL_FRONT_AXIS
     val forwardLength = YawFollower.horizontalLength(panelFront.x, panelFront.z)
-    val dot = if (forwardLength < 0.001f) {
+    val toViewerX = viewer.t.x - targetPos.x
+    val toViewerZ = viewer.t.z - targetPos.z
+    val toViewerLength = YawFollower.horizontalLength(toViewerX, toViewerZ)
+    val dot = if (forwardLength < 0.001f || toViewerLength < 0.001f) {
       0f
     } else {
-      (panelFront.x / forwardLength) * placement.forwardToViewer.x +
-        (panelFront.z / forwardLength) * placement.forwardToViewer.z
+      (panelFront.x / forwardLength) * (toViewerX / toViewerLength) +
+        (panelFront.z / forwardLength) * (toViewerZ / toViewerLength)
     }
     Log.i(
       TAG,
-      "placed_panel trigger=$trigger viewer=${viewer.t.x},${viewer.t.y},${viewer.t.z} " +
+      "placed_panel trigger=$trigger stage=${(appliedStage ?: session.stage).wire} " +
+        "viewer=${viewer.t.x},${viewer.t.y},${viewer.t.z} " +
         "pos=${targetPos.x},${targetPos.y},${targetPos.z} " +
         "panelFront=${panelFront.x / forwardLength.coerceAtLeast(0.001f)},0," +
         "${panelFront.z / forwardLength.coerceAtLeast(0.001f)} dot=$dot",
@@ -800,22 +845,29 @@ class SpatialHostActivity : AppSystemActivity() {
     )
   }
 
-  /** Infie's pose from the panel's: perched above its upper-left, eyes toward the viewer. */
-  private fun infiePose(panelPose: Pose, viewer: Pose?, bob: Float): Pose {
-    val front = panelPose.q * PANEL_FRONT_AXIS
-    val right = panelPose.q * Vector3(1f, 0f, 0f)
-    val frontLength = YawFollower.horizontalLength(front.x, front.z).coerceAtLeast(0.001f)
-    val rightLength = YawFollower.horizontalLength(right.x, right.z).coerceAtLeast(0.001f)
-    val perch = InfiePlacementCalculator.perch(
-      panelPos = Vec3(panelPose.t.x, panelPose.t.y, panelPose.t.z),
-      panelFront = HorizontalDir(front.x / frontLength, front.z / frontLength),
-      panelRight = HorizontalDir(right.x / rightLength, right.z / rightLength),
+  /** Sign-in sits on the anchor; afterwards the panel sits beside Infie on the viewer's right. */
+  private fun panelPoseFor(anchor: PanelPlacement, stage: SessionStage): Pose {
+    val front = anchor.forwardToViewer
+    if (stage == SessionStage.SIGN_IN) {
+      val p = anchor.position
+      return Pose(Vector3(p.x, p.y, p.z), panelRotationFacing(front.x, front.z))
+    }
+    val slot = StageLayout.panelBeside(anchor.position, front)
+    val slotFront = StageLayout.panelBesideFront(front)
+    return Pose(Vector3(slot.x, slot.y, slot.z), panelRotationFacing(slotFront.x, slotFront.z))
+  }
+
+  /** Infie's pose on the anchor, eyes toward the viewer. */
+  private fun infiePose(anchor: PanelPlacement, viewer: Pose?, bob: Float): Pose {
+    val stand = InfiePlacementCalculator.stand(
+      anchor = anchor.position,
+      front = anchor.forwardToViewer,
       bobMeters = bob,
       viewerPos = viewer?.let { Vec3(it.t.x, it.t.y, it.t.z) },
     )
-    val facing = InfiePlacementCalculator.facingDirection(perch.faceX, perch.faceZ)
+    val facing = InfiePlacementCalculator.facingDirection(stand.faceX, stand.faceZ)
     return Pose(
-      Vector3(perch.position.x, perch.position.y, perch.position.z),
+      Vector3(stand.position.x, stand.position.y, stand.position.z),
       infieRotationFacing(facing.x, facing.z),
     )
   }
@@ -827,20 +879,109 @@ class SpatialHostActivity : AppSystemActivity() {
       .normalize()
   }
 
-  private fun updateInfie(viewer: Pose?, tracked: Boolean) {
-    val infie = infieEntity ?: return
+  /**
+   * Applies sign-in stage changes to the entities. Runs on the system thread.
+   * Entrance: hide the panel, move it beside Infie, show her. Ready: show the panel.
+   */
+  private fun applySessionStage(now: Long) {
+    if (session.advance(now)) Log.i(TAG, "entrance_panel_revealed")
+    val stage = session.stage
+    if (stage == appliedStage) return
     val panel = panelEntity ?: return
-    if (!infie.hasComponent<Transform>() || !panel.hasComponent<Transform>()) return
+    val infie = infieEntity ?: return
+    if (!panel.hasComponent<Transform>() || !infie.hasComponent<Transform>()) return
+    val previous = appliedStage
+    appliedStage = stage
+    when (stage) {
+      SessionStage.SIGN_IN -> {
+        infie.setComponent(Visible(false))
+        panel.setComponent(Visible(true))
+      }
+      SessionStage.ENTRANCE -> {
+        // Infie appears where the sign-in panel was; aim the layout at the viewer's current spot.
+        val viewer = scene.getViewerPose()
+        if (viewerIsTracked(viewer)) {
+          stageAnchor = StageLayout.reaim(stageAnchor, Vec3(viewer.t.x, viewer.t.y, viewer.t.z))
+        }
+        panel.setComponent(Visible(false))
+        panel.setComponent(Transform(panelPoseFor(stageAnchor, stage)))
+        yawFollower.reset()
+        infieClockStart = now
+        // Start fully transparent before she becomes visible, so she never flashes in.
+        applyInfieOpacity(session.infieOpacity(now, reducedMotion))
+        infie.setComponent(Visible(true))
+        Log.i(TAG, "entrance_infie_shown reduced=$reducedMotion")
+      }
+      SessionStage.READY -> {
+        if (previous == SessionStage.SIGN_IN) {
+          panel.setComponent(Transform(panelPoseFor(stageAnchor, stage)))
+          infie.setComponent(Visible(true))
+        }
+        applyInfieOpacity(1f)
+        panel.setComponent(Visible(true))
+        runOnUiThread { publishSnapshot() }
+      }
+    }
+  }
+
+  /**
+   * Fades Infie by her materials' albedo alpha. Only runs when the loaded model has
+   * infie-mist.glb's four materials, and puts each back to its own color and blend
+   * mode at full opacity. Anything else shows her at full opacity.
+   */
+  private fun applyInfieOpacity(opacity: Float) {
+    if (opacity == infieAppliedOpacity) return
+    if (opacity >= 1f && !infieMaterialsTouched) {
+      infieAppliedOpacity = 1f
+      return
+    }
+    val materials = infieMaterials() ?: return
+    for (index in materials.indices) {
+      val albedo = InfieMaterials.albedo(index, opacity)
+      val material = materials[index]
+      if (opacity < 1f) {
+        material.setBlendMode(BlendMode.TRANSLUCENT)
+      } else {
+        material.setBlendMode(
+          if (InfieMaterials.ORIGINALS[index].translucent) BlendMode.TRANSLUCENT else BlendMode.OPAQUE,
+        )
+      }
+      material.setAlbedoColor(Color.valueOf(albedo[0], albedo[1], albedo[2], albedo[3]))
+    }
+    infieMaterialsTouched = opacity < 1f
+    infieAppliedOpacity = opacity
+  }
+
+  /** Infie's per-object materials once loaded, or null when the fade cannot apply. */
+  private fun infieMaterials(): List<SceneMaterial>? {
+    if (infieMaterialsUsable == false) return null
+    val infie = infieEntity ?: return null
+    val future = systemManager.findSystem<SceneObjectSystem>().getSceneObject(infie) ?: return null
+    if (!future.isDone || future.isCompletedExceptionally) return null
+    val materials = future.getNow(null)?.materials ?: return null
+    val usable = materials.size == InfieMaterials.ORIGINALS.size &&
+      materials[InfieMaterials.TEXTURED_INDEX].texture != null
+    if (infieMaterialsUsable == null) {
+      infieMaterialsUsable = usable
+      Log.i(TAG, "infie_fade_materials count=${materials.size} usable=$usable")
+    }
+    return if (usable) materials else null
+  }
+
+  private fun updateInfie(viewer: Pose?, tracked: Boolean, now: Long) {
+    val infie = infieEntity ?: return
+    if (!infie.hasComponent<Transform>()) return
     val reduced = reducedMotion
     if (infieAnimationReduced != reduced) {
       infie.setComponent(infieAnimation(reduced))
       infieAnimationReduced = reduced
       Log.i(TAG, "infie_motion reduced=$reduced")
     }
-    val elapsed = (System.nanoTime() - infieClockStart) / 1_000_000_000f
+    if (appliedStage == null || appliedStage == SessionStage.SIGN_IN) return
+    applyInfieOpacity(session.infieOpacity(now, reduced))
+    val elapsed = (now - infieClockStart) / 1_000_000_000f
     val bob = InfiePlacementCalculator.bob(elapsed, reduced)
-    val panelPose = panel.getComponent<Transform>().transform
-    infie.setComponent(Transform(infiePose(panelPose, if (tracked) viewer else null, bob)))
+    infie.setComponent(Transform(infiePose(stageAnchor, if (tracked) viewer else null, bob)))
   }
 
   /** Yaw that points the panel's front (local -Z) along the horizontal direction. */
@@ -984,9 +1125,10 @@ class SpatialHostActivity : AppSystemActivity() {
       val now = System.nanoTime()
       val dt = if (lastNanos == 0L) 0f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
       lastNanos = now
+      applySessionStage(now)
       movePanel(panel, dt)
       val viewer = scene.getViewerPose()
-      updateInfie(viewer, viewerIsTracked(viewer))
+      updateInfie(viewer, viewerIsTracked(viewer), now)
     }
 
     private fun movePanel(panel: Entity, dt: Float) {

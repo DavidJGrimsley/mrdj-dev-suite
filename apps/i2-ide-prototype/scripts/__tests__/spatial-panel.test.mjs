@@ -44,10 +44,17 @@ function createStaticServer(distDir) {
 }
 
 /**
- * Installs a stateful mock of the native host. It mirrors MeetInfieState in
- * SpatialHostLogic.kt: host-owned steps and gates, first completion awards level 1.
+ * Installs a stateful mock of the native host. It mirrors HostSession and
+ * MeetInfieState in SpatialHostLogic.kt: host-checked demo sign-in, an entrance
+ * before the panel is shown, host-owned steps and gates, first completion awards level 1.
  */
-function installMockHost({ status = 'completed', level = status === 'completed' ? 1 : 0, reducedMotion = false } = {}) {
+function installMockHost({
+  status = 'completed',
+  level = status === 'completed' ? 1 : 0,
+  reducedMotion = false,
+  stage = 'ready',
+  revealDelayMs = 60,
+} = {}) {
   const steps = ['intro', 'facing', 'targeting', 'chat', 'windows', 'enter-home']
   const gateFor = { facing: 'recenter', targeting: 'target' }
   const messages = []
@@ -62,18 +69,21 @@ function installMockHost({ status = 'completed', level = status === 'completed' 
     reducedMotion,
     gates: { recenter: false, target: false, chat: false },
   }
+  const session = { stage, rejected: false }
   const clearGates = () => { host.gates = { recenter: false, target: false, chat: false } }
   const goHome = () => { host.mode = 'home'; host.replay = false; host.stepId = 'intro'; clearGates() }
   const snapshot = () => JSON.stringify({
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    session: { ...session },
     experience: { ...host, gates: { ...host.gates } },
     messages,
   })
   const publish = () => { const snap = snapshot(); queueMicrotask(() => window.i2Host.onmessage?.({ data: snap })) }
   window.__posted = []
   window.__host = host
+  window.__session = session
   window.__setFailNextPost = (v) => { failNext = v }
   window.__publish = publish
   window.i2Host = {
@@ -87,7 +97,22 @@ function installMockHost({ status = 'completed', level = status === 'completed' 
       const cmd = JSON.parse(raw)
       const lesson = host.mode === 'meet-infie'
       const index = steps.indexOf(host.stepId)
+      const open = ['panel.ready', 'layout.recenter', 'auth.signIn', 'prefs.reducedMotion']
+      if (session.stage !== 'ready' && !open.includes(cmd.type)) {
+        publish()
+        return
+      }
       switch (cmd.type) {
+        case 'auth.signIn':
+          if (session.stage === 'sign-in') {
+            const ok = cmd.email.trim().toLowerCase() === 'dev@i2.app' && cmd.password === 'password'
+            session.rejected = !ok
+            if (ok) {
+              session.stage = 'entrance'
+              setTimeout(() => { session.stage = 'ready'; publish() }, revealDelayMs)
+            }
+          }
+          break
         case 'chat.submit':
           if (!lesson || host.stepId === 'chat') {
             messages.push({ id: nextId++, role: 'user', text: cmd.text })
@@ -151,10 +176,12 @@ test('spatial contracts enforce bounds and reject malformed inputs', () => {
     reducedMotion: false,
     gates: { recenter: false, target: false, chat: false },
   }
+  const session = { stage: 'ready', rejected: false }
   assert.equal(parseHostSnapshot(JSON.stringify({
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    session,
     experience,
     messages: Array.from({ length: CHAT_MESSAGE_MAX_COUNT }, (_, i) => ({ id: i + 1, role: 'user', text: 'ok' })),
   }))?.messages.length, CHAT_MESSAGE_MAX_COUNT)
@@ -166,6 +193,24 @@ test('spatial contracts enforce bounds and reject malformed inputs', () => {
     version: 1, type: 'state.snapshot', context: { depth: 'meet-infie' }, experience, messages: [],
   })), null)
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'onboarding.step', stepId: 'enter-home' })), null)
+  // Sign-in state is required and exact; sign-in messages carry only email and password.
+  const base = { version: 1, type: 'state.snapshot', context: { depth: 'home' }, session, experience, messages: [] }
+  assert.deepEqual(parseHostSnapshot(JSON.stringify(base))?.session, session)
+  for (const bad of [
+    { ...base, session: undefined },
+    { ...base, session: { stage: 'signed-in', rejected: false } },
+    { ...base, session: { stage: 'ready' } },
+    { ...base, session: { ...session, user: 'dev@i2.app' } },
+  ]) {
+    assert.equal(parseHostSnapshot(JSON.stringify(bad)), null)
+  }
+  assert.deepEqual(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })),
+    { version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' },
+  )
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app' })), null)
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'a', password: 'p', remember: true })), null)
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signUp' })), null)
 })
 
 test('browser: spatial panel fonts, typed bridge, draft preservation, and debug gate', async () => {
@@ -190,7 +235,10 @@ test('browser: spatial panel fonts, typed bridge, draft preservation, and debug 
     const alertText = await noBridgePage.locator('[role="alert"]').textContent()
     assert.match(alertText, /Unable to connect/)
     assert.equal(await noBridgePage.getByRole('button', { name: 'Recenter' }).isDisabled(), true)
-    assert.equal(await noBridgePage.getByLabel('Talk to Infie').isDisabled(), true)
+    // The entrance is sign-in; it cannot be submitted without the host.
+    assert.equal(await noBridgePage.getByRole('region', { name: 'Sign in' }).count(), 1)
+    assert.equal(await noBridgePage.getByRole('button', { name: /Sign In/ }).isDisabled(), true)
+    assert.equal(await noBridgePage.getByLabel('Talk to Infie').count(), 0)
 
     // 2. Without debugMode=1, ?debug=1 and Alt+Shift+D cannot reveal DebugInstrumentPanel
     await noBridgePage.goto(`http://127.0.0.1:${port}/index.html?debug=1`, { waitUntil: 'networkidle' })
@@ -379,6 +427,121 @@ test('browser: Meet Infie lesson completes, skips, replays, and keeps keyboard a
     const lessonCopy = (await motionPage.getByRole('region', { name: 'Meet Infie' }).textContent()) + windowsText
     for (const forbidden of ['Spatial Home Proof', 'Meta Spatial SDK', 'OpenXR', 'Viro', 'layer slots', 'Submitted:']) {
       assert.equal(lessonCopy.includes(forbidden), false)
+    }
+    assert.deepEqual(pageErrors, [])
+  } finally {
+    await browser.close()
+    await close(server)
+  }
+})
+
+test('browser: sign-in entrance is prefilled, explains account creation, and reveals the tutorial after the host entrance', async () => {
+  const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
+  const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
+  const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
+  const server = createStaticServer(spatialBuild)
+  const port = await listen(server)
+  const browser = await chromium.launch({ executablePath: chromePath, headless: true })
+  const pageErrors = []
+  const url = `http://127.0.0.1:${port}/index.html`
+  const shotDir = process.env.SPATIAL_SHOT_DIR
+  const shot = async (page, name) => {
+    if (shotDir) await page.screenshot({ path: path.join(shotDir, name) })
+  }
+  try {
+    const context = await browser.newContext({ viewport: { width: 532, height: 395 } })
+    const page = await context.newPage()
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+    await page.addInitScript(installMockHost, { status: 'none', stage: 'sign-in', revealDelayMs: 400 })
+    await page.goto(url, { waitUntil: 'networkidle' })
+
+    // Entrance: the prototype's sign-in copy, prefilled with the demo account.
+    const signIn = page.getByRole('region', { name: 'Sign in' })
+    await signIn.waitFor()
+    assert.equal(await page.locator('.spatial-panel').getAttribute('data-stage'), 'sign-in')
+    for (const copy of ['Infinite Intelligence', 'Welcome back', 'new to i2?', 'Create an account']) {
+      assert.ok((await signIn.textContent()).includes(copy), `missing ${copy}`)
+    }
+    assert.match(await signIn.textContent(), /Demo account prefilled\. Sign-in is checked on this headset only\./)
+    const email = page.getByLabel('Email address')
+    const password = page.getByLabel('Password')
+    assert.equal(await email.inputValue(), 'dev@i2.app')
+    assert.equal(await password.inputValue(), 'password')
+    assert.equal(await password.getAttribute('type'), 'password')
+    // No lesson, Home, or Infie speech before sign-in.
+    assert.equal(await page.getByRole('region', { name: 'Meet Infie' }).count(), 0)
+    assert.equal(await page.getByLabel('Talk to Infie').count(), 0)
+    assert.equal(await page.locator('header').count(), 0)
+    // The whole view fits the 0.70 m panel.
+    assert.equal(await page.evaluate(() => {
+      const auth = document.querySelector('.auth')
+      return auth.scrollHeight <= auth.clientHeight && auth.scrollWidth <= auth.clientWidth
+    }), true)
+    await shot(page, '01-sign-in-prefilled.png')
+
+    // Create an account: another view explains accounts start in the desktop app.
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    const create = page.getByRole('region', { name: 'Create an account' })
+    await create.waitFor()
+    assert.match(await create.textContent(), /Accounts are created in the i2 desktop app\./)
+    assert.match(await create.textContent(), /Create yours there first, then come back here to sign in\./)
+    assert.equal(await page.getByLabel('Password').count(), 0)
+    const postedBefore = await page.evaluate(() => window.__posted.map((raw) => JSON.parse(raw).type))
+    assert.equal(postedBefore.includes('auth.signIn'), false)
+    await shot(page, '02-create-account-desktop.png')
+    await page.getByRole('button', { name: 'Back to sign in' }).click()
+    await signIn.getByRole('button', { name: /Sign In/ }).waitFor()
+    assert.equal(await page.getByLabel('Email address').inputValue(), 'dev@i2.app')
+
+    // A wrong password is refused by the host with the prototype's generic error.
+    await page.getByLabel('Password').fill('wrong')
+    await page.getByRole('button', { name: /Sign In/ }).click()
+    const alert = page.locator('.auth-error[role="alert"]')
+    await alert.waitFor()
+    assert.equal((await alert.textContent()).trim(), 'Invalid email or password.')
+    assert.equal(await page.getByLabel('Password').getAttribute('aria-invalid'), 'true')
+    assert.equal(await page.evaluate(() => window.__session.stage), 'sign-in')
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY')
+    assert.equal(await page.evaluate(() => document.querySelector('.auth').scrollHeight <= document.querySelector('.auth').clientHeight), true)
+    await shot(page, '03-sign-in-rejected.png')
+    // Lesson commands are refused before sign-in.
+    await page.evaluate(() => window.i2Host.postMessage(JSON.stringify({ version: 1, type: 'onboarding.skip' })))
+    assert.equal(await page.evaluate(() => window.__host.status), 'none')
+    // Editing clears the error, as in the prototype.
+    await page.getByLabel('Password').fill('password')
+    assert.equal(await alert.count(), 0)
+
+    // Sign in: the panel hides for the entrance, then fades in with the lesson.
+    await page.getByRole('button', { name: /Sign In/ }).click()
+    await page.waitForFunction(() => document.querySelector('.spatial-panel').dataset.stage === 'entrance')
+    assert.equal(await page.locator('.spatial-panel').evaluate((el) => getComputedStyle(el).opacity), '0')
+    const signInMessages = await page.evaluate(() => window.__posted.map((raw) => JSON.parse(raw)).filter((m) => m.type === 'auth.signIn'))
+    assert.deepEqual(signInMessages.at(-1), { version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })
+    await page.waitForFunction(() => document.querySelector('.spatial-panel').dataset.stage === 'ready')
+    assert.equal(await page.locator('.spatial-panel').getAttribute('data-reveal'), 'true')
+    assert.equal(await page.locator('.spatial-panel').evaluate((el) => getComputedStyle(el).animationName), 'panel-reveal')
+    await page.getByRole('region', { name: 'Meet Infie' }).waitFor()
+    await page.getByText("I'm your orchestrator, coordinator, question-answerer, and maybe friend.", { exact: false }).waitFor()
+    assert.equal(await page.getByLabel('Step 1 of 6').count(), 1)
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.spatial-panel')).opacity === '1')
+    await shot(page, '04-tutorial-after-entrance.png')
+    // The tutorial continues as before.
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.getByText('use Recenter', { exact: false }).waitFor()
+
+    // Reduced motion: no reveal animation after the entrance.
+    const calm = await context.newPage()
+    calm.on('pageerror', (err) => pageErrors.push(err.message))
+    await calm.addInitScript(installMockHost, { status: 'completed', stage: 'sign-in', reducedMotion: true })
+    await calm.goto(url, { waitUntil: 'networkidle' })
+    await calm.getByRole('button', { name: /Sign In/ }).click()
+    await calm.getByText('Hey! Infie here', { exact: false }).waitFor()
+    assert.equal(await calm.locator('.spatial-panel').getAttribute('data-reveal'), 'false')
+    assert.equal(await calm.locator('.spatial-panel').evaluate((el) => getComputedStyle(el).animationName), 'none')
+    assert.equal(await calm.locator('.level-pill').textContent(), 'Lvl. 1')
+
+    for (const forbidden of ['Spatial Home Proof', 'Meta Spatial SDK', 'OpenXR', 'Viro', 'layer slots', 'Submitted:']) {
+      assert.equal((await page.locator('body').textContent()).includes(forbidden), false)
     }
     assert.deepEqual(pageErrors, [])
   } finally {

@@ -4,6 +4,16 @@ export const PANEL_MESSAGE_MAX_CHARS = 4096;
 export const CHAT_TEXT_MAX_CHARS = 500;
 export const SNAPSHOT_MAX_CHARS = 65536;
 export const CHAT_MESSAGE_MAX_COUNT = 50;
+export const SIGN_IN_EMAIL_MAX_CHARS = 254;
+export const SIGN_IN_PASSWORD_MAX_CHARS = 128;
+
+/**
+ * Sign-in and the entrance after it, owned by the host. "entrance": Infie fades in
+ * while the panel is hidden; "ready": the panel is shown beside her.
+ */
+export type SessionStage = "sign-in" | "entrance" | "ready";
+/** `rejected` is true after the host refused the last sign-in attempt. */
+export type SessionState = { stage: SessionStage; rejected: boolean };
 
 /**
  * Meet Infie is an onboarding experience on the host, never a Depth. Its ordered
@@ -45,6 +55,7 @@ export type SpatialWindowDescriptor = { id: string; context: DepthContext; widge
 
 export type PanelMessage =
   | { version: 1; type: "panel.ready" }
+  | { version: 1; type: "auth.signIn"; email: string; password: string }
   | { version: 1; type: "chat.submit"; text: string }
   | { version: 1; type: "layout.recenter" }
   | { version: 1; type: "onboarding.next" }
@@ -73,6 +84,7 @@ export type HostSnapshot = {
   version: 1;
   type: "state.snapshot";
   context: { depth: "home" };
+  session: SessionState;
   experience: ExperienceState;
   messages: ChatMessage[];
 };
@@ -113,6 +125,14 @@ function parseExperience(value: unknown): ExperienceState | null {
   return { mode, stepId, status, level, replay, reducedMotion, gates };
 }
 
+function parseSession(value: unknown): SessionState | null {
+  if (!isRecord(value) || !hasExactKeys(value, ["stage", "rejected"])) return null;
+  const { stage, rejected } = value;
+  if (stage !== "sign-in" && stage !== "entrance" && stage !== "ready") return null;
+  if (typeof rejected !== "boolean") return null;
+  return { stage, rejected };
+}
+
 export function parsePanelMessage(raw: unknown): PanelMessage | null {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > PANEL_MESSAGE_MAX_CHARS) return null;
   try {
@@ -122,6 +142,13 @@ export function parsePanelMessage(raw: unknown): PanelMessage | null {
     if ((BARE_MESSAGE_TYPES as readonly unknown[]).includes(data.type)) {
       if (!hasExactKeys(data, ["version", "type"])) return null;
       return { version: 1, type: data.type as BareMessageType };
+    }
+    if (data.type === "auth.signIn") {
+      if (!hasExactKeys(data, ["version", "type", "email", "password"])) return null;
+      const { email, password } = data;
+      if (typeof email !== "string" || email.length > SIGN_IN_EMAIL_MAX_CHARS) return null;
+      if (typeof password !== "string" || password.length > SIGN_IN_PASSWORD_MAX_CHARS) return null;
+      return { version: 1, type: "auth.signIn", email, password };
     }
     if (data.type === "prefs.reducedMotion") {
       if (!hasExactKeys(data, ["version", "type", "value"])) return null;
@@ -144,8 +171,10 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
     const data: unknown = JSON.parse(raw);
     if (!isRecord(data) || !isRecord(data.context)) return null;
     if (data.version !== 1 || data.type !== "state.snapshot" || data.context.depth !== "home") return null;
-    if (!hasExactKeys(data, ["version", "type", "context", "experience", "messages"])) return null;
+    if (!hasExactKeys(data, ["version", "type", "context", "session", "experience", "messages"])) return null;
     if (Object.keys(data.context).length !== 1) return null;
+    const session = parseSession(data.session);
+    if (!session) return null;
     const experience = parseExperience(data.experience);
     if (!experience) return null;
     if (!Array.isArray(data.messages) || data.messages.length > CHAT_MESSAGE_MAX_COUNT) return null;
@@ -157,7 +186,7 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
       if (typeof message.text !== "string" || message.text.length > CHAT_TEXT_MAX_CHARS) return null;
       messages.push({ id, role: "user", text: message.text });
     }
-    return { version: 1, type: "state.snapshot", context: { depth: "home" }, experience, messages };
+    return { version: 1, type: "state.snapshot", context: { depth: "home" }, session, experience, messages };
   } catch {
     return null;
   }

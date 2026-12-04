@@ -317,7 +317,7 @@ header {
   gap: 12px;
 }
 
-/* Infie floats above the panel's upper-left; her speech points up toward her. */
+/* Infie stands to the panel's left (the viewer's left); her speech points toward her. */
 .bubble.speech {
   position: relative;
   max-width: 92%;
@@ -333,13 +333,13 @@ header {
 .bubble.speech::before {
   content: "";
   position: absolute;
-  top: -6px;
-  left: 22px;
+  top: 16px;
+  left: -6px;
   width: 10px;
   height: 10px;
   background: inherit;
   border-left: inherit;
-  border-top: inherit;
+  border-bottom: inherit;
   transform: rotate(45deg);
 }
 
@@ -440,6 +440,227 @@ header {
   }
   50% {
     box-shadow: 0 0 22px rgba(45, 212, 191, 0.55);
+  }
+}
+
+/* Sign-in: the desktop prototype's AuthScreen, compacted for the 0.70 m panel. */
+.spatial-panel[data-stage="sign-in"] {
+  background: #000000;
+}
+
+.auth {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 24px 10px;
+  overflow-y: auto;
+}
+
+.auth-recenter {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+}
+
+.auth-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.auth-logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.auth-logo-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9.6px;
+  background: #abefa3;
+  color: #0a0814;
+}
+
+.auth-logo-wordmark {
+  font: 700 18px "Space Grotesk", sans-serif;
+  color: #ffffff;
+  letter-spacing: -0.03em;
+}
+
+.auth-tagline {
+  margin: 0;
+  font: 500 12px "Space Grotesk", sans-serif;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.auth-title {
+  margin: 0;
+  font: 700 17px/22px "Space Grotesk", sans-serif;
+  color: #ffffff;
+}
+
+.auth-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auth-input {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  font: 400 13px/18px "Rounded Mplus 1c", sans-serif;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.auth-input::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.auth-input:focus {
+  border-color: rgba(45, 212, 191, 0.6);
+}
+
+.auth-input[aria-invalid="true"] {
+  border-color: rgba(239, 68, 68, 0.75);
+}
+
+.auth-error {
+  margin: 0;
+  padding: 0 4px;
+  color: #fca5a5;
+  font: 400 12px/18px "Rounded Mplus 1c", sans-serif;
+}
+
+.auth-submit,
+.auth-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font: 700 14px/18px "Space Grotesk", sans-serif;
+  cursor: pointer;
+}
+
+.auth-submit {
+  border: 0;
+  background: #2dd4bf;
+  color: #06201d;
+}
+
+.auth-submit:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.auth-submit:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.auth-secondary {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.9);
+  font-weight: 500;
+}
+
+.auth-secondary:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.auth-submit:focus-visible,
+.auth-secondary:focus-visible {
+  outline: 2px solid #2dd4bf;
+  outline-offset: 2px;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 500 11px/14px "Space Grotesk", sans-serif;
+  color: rgba(255, 255, 255, 0.52);
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.auth-body {
+  margin: 0;
+  font: 400 13px/20px "Rounded Mplus 1c", sans-serif;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.auth-body + .auth-secondary {
+  margin-top: 6px;
+}
+
+.auth-note {
+  margin: 8px 0 0;
+  font: 400 11px/16px "Rounded Mplus 1c", sans-serif;
+  color: rgba(255, 255, 255, 0.45);
+  text-align: center;
+}
+
+.auth .notice {
+  margin: 6px 0 0;
+  text-align: center;
+}
+
+/* Entrance: hidden while Infie fades in, then one fade when the host shows the panel. */
+.spatial-panel[data-stage="entrance"] {
+  opacity: 0;
+}
+
+.spatial-panel[data-reveal="true"] {
+  animation: panel-reveal 0.6s ease-out both;
+}
+
+.spatial-panel[data-reveal="true"][data-reduced-motion="true"] {
+  animation: none;
+}
+
+@keyframes panel-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 

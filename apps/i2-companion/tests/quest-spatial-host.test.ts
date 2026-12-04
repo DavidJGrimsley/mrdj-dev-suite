@@ -10,6 +10,16 @@ import {
   parseHostSnapshot,
   parsePanelMessage,
 } from '../../i2-ide-prototype/src/spatial/contracts.ts';
+import {
+  DEMO_EMAIL,
+  DEMO_PASSWORD,
+  SIGN_IN_ERROR,
+} from '../../i2-ide-prototype/src/spatial/signIn.ts';
+import {
+  DEMO_AUTH_EMAIL,
+  DEMO_AUTH_ERROR,
+  DEMO_AUTH_PASSWORD,
+} from '../src/data/seeded-workspace.ts';
 
 const withQuestHomeProof = (await import('../tools/quest/with-quest-home-proof.cjs')).default;
 const withQuestSpatialHost = (await import('../tools/quest/with-quest-spatial-host.cjs')).default;
@@ -306,6 +316,17 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     null
   );
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'window.create' })), null);
+  assert.deepEqual(
+    parsePanelMessage(
+      JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })
+    ),
+    { version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' }
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app' })),
+    null
+  );
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signUp' })), null);
   assert.equal(parsePanelMessage(''), null);
   assert.equal(parsePanelMessage('{'), null);
   for (const type of [
@@ -350,10 +371,12 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     reducedMotion: false,
     gates: { recenter: false, target: false, chat: false },
   };
+  const session = { stage: 'ready', rejected: false };
   const snapshot = {
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    session,
     experience,
     messages: [{ id: 1, role: 'user', text: 'Hello' }],
   };
@@ -371,6 +394,9 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     { ...snapshot, experience: { ...experience, extra: 1 } },
     { ...snapshot, experience: { ...experience, gates: { recenter: true, target: true } } },
     { ...snapshot, experience: { ...experience, gates: { ...experience.gates, chat: 'yes' } } },
+    { ...snapshot, session: undefined },
+    { ...snapshot, session: { stage: 'signed-in', rejected: false } },
+    { ...snapshot, session: { ...session, email: 'dev@i2.app' } },
   ]) {
     assert.equal(parseHostSnapshot(JSON.stringify(bad)), null);
   }
@@ -423,6 +449,26 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.doesNotMatch(activity, /InputSystem|SIMPLE_CONTROLLER|VrInputSystemType|dispatchKeyEvent/);
   assert.doesNotMatch(activity, /class PanelPointer|dispatchTouchEvent|verifyPanelInput/);
   assert.match(activity, /Visible\(true\)/);
+  // Entrance: sign-in first; Infie starts hidden and fades in; the panel follows.
+  assert.match(activity, /Transform\(infiePose\(anchor, null, 0f\)\),\s*Visible\(false\)/);
+  assert.match(
+    activity,
+    /session\.signIn\(command\.email, command\.password, System\.nanoTime\(\)\)/
+  );
+  assert.match(activity, /if \(!session\.isReady\(\) && command\.needsSignedIn\(\)\)/);
+  assert.match(activity, /panel\.setComponent\(Visible\(false\)\)/);
+  assert.match(activity, /material\.setBlendMode\(BlendMode\.TRANSLUCENT\)/);
+  assert.match(
+    activity,
+    /InfieMaterials\.ORIGINALS\[index\]\.translucent\) BlendMode\.TRANSLUCENT else BlendMode\.OPAQUE/
+  );
+  assert.match(
+    activity,
+    /chatState\.snapshotJson\(meetInfie\.experienceJson\(reducedMotion\), session\.json\(\)\)/
+  );
+  // Typed sign-in values are never logged.
+  assert.doesNotMatch(activity, /Log\.[a-z]\([^)]*command\.(email|password)/);
+  assert.match(logic, /override fun toString\(\): String = "SignIn\(redacted\)"/);
   assert.match(activity, /override fun onVRReady\(\)/);
   assert.match(activity, /WebChromeClient/);
   assert.match(activity, /onConsoleMessage/);
@@ -440,7 +486,9 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // SDK panels face along local -Z, so +Z must point away from the viewer.
   assert.match(activity, /PANEL_FRONT_AXIS = Vector3\(0f, 0f, -1f\)/);
   assert.match(activity, /Quaternion\.fromDirection\(-frontX, 0f, -frontZ\)/);
-  assert.match(activity, /panelRotationFacing\(toViewerX, toViewerZ\)/);
+  // Sign-in faces the viewer from the anchor; afterwards the panel faces them from beside Infie.
+  assert.match(activity, /panelRotationFacing\(front\.x, front\.z\)/);
+  assert.match(activity, /panelRotationFacing\(slotFront\.x, slotFront\.z\)/);
   assert.match(activity, /panelRotationFacing\(nextDir\.x, nextDir\.z\)/);
   assert.match(activity, /override fun onRecenter\(isUserInitiated: Boolean\)/);
   assert.match(activity, /override fun onReceivedHttpError\(/);
@@ -514,6 +562,18 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     assert.equal(panelCss.includes(forbidden), false);
     assert.equal(meetInfieTs.includes(forbidden), false);
   }
+  // The sign-in panel reuses the prototype and companion demo account; it is not a real credential.
+  assert.equal(DEMO_EMAIL, DEMO_AUTH_EMAIL);
+  assert.equal(DEMO_PASSWORD, DEMO_AUTH_PASSWORD);
+  assert.equal(SIGN_IN_ERROR, DEMO_AUTH_ERROR);
+  assert.match(logic, new RegExp(`const val EMAIL = "${DEMO_AUTH_EMAIL.replace(/\./g, '\.')}"`));
+  assert.match(logic, new RegExp(`const val PASSWORD = "${DEMO_AUTH_PASSWORD}"`));
+  const signInTs = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/signIn.ts'),
+    'utf8'
+  );
+  assert.match(signInTs, /Accounts are created in the i2 desktop app\./);
+  assert.match(signInTs, /Sign-in is checked on this headset only\./);
   // The window lesson explains instead of pretending a grab happened.
   assert.match(meetInfieTs, /isn't available yet/);
   assert.match(
