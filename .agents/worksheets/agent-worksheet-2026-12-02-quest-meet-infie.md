@@ -1,6 +1,6 @@
 # Quest Meet Infie — Agent Worksheet
 
-- Status: SIGN-IN ENTRANCE ADDED (session 2, 2026-12-03); draft PR to `i2-companion` (see "Session 2"). Worn Quest interaction and visual acceptance still pending.
+- Status: SIGN-IN ENTRANCE ADDED (session 2, 2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion` (see "Session 2"). Worn Quest interaction and visual acceptance still pending.
 - Task source: `project/agent/handoffs/2026-12-02-quest-meet-infie.md` (Branch 2 — `feat/quest-meet-infie`) and `C:/Users/DJLeg/Downloads/iSquared_VR_Depths_Branch_Prompts.md`. Unmapped on control roadmap (`project/todo.md`).
 - Starting Git commit: `dbbc5cb3` (`chore: prepare Quest Meet Infie handoff`) above base `c7c0db54` (`Add i² Quest Depth foundation and keyboard input fixes (#96)`).
 - Accountable owner (history):
@@ -229,3 +229,9 @@ Council ×1 is complete: Round 0 had three independent seats and Round 1 had two
 - Sign-in is a local demo check, not authentication. It reuses the public prototype demo pair, stores nothing, and is not connected to any account server.
 - The 38° offset is wide for long Home sessions. `PANEL_BESIDE_YAW_RAD` and `INFIE_SCALE` are the single places to tune it.
 - F: has little free space. A full rebuild across all trees needs about 4–5 GB.
+
+### Commit and PR (session 2)
+- `f29c3b2` "Add sign-in entrance and Infie fade-in to the i² Quest spatial host", on top of `d19ad21`, which is preserved.
+- `mds doctor --fast` was run immediately before the commit: 0 errors.
+- Pushed `feat/quest-meet-infie` to `origin` (https://github.com/DavidJGrimsley/mrdj-dev-suite.git), after verifying the remote and that `origin/i2-companion` (`c7c0db5`) is an ancestor.
+- Draft PR: https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97 (base `i2-companion`). Not merged or published.
