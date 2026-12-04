@@ -353,3 +353,8 @@ Council ×1 is complete: Round 0 had three independent seats and Round 1 had two
 - A hidden (`Visible(false)`) messages panel is expected to keep its WebView loaded and bridged. This has not been seen on the device.
 - If the user turns away during the orbit, landing triggers the existing out-of-view recovery, which re-places the layout in front of them, so Infie may hop once after landing.
 - The A badge shows even when only hands are tracked. Its hint names the right controller, and the button itself works by pinch.
+
+#### Commit and PR (session 3)
+- `40b9bf1` "Run Meet Infie as floating messages with an orbit entrance and controller A", on top of `4bb546a`. `git diff --check` and `mds doctor --fast apps/i2-companion` (95, 0 errors) were run immediately before.
+- Pushed `feat/quest-meet-infie` to `origin` (`4bb546a..40b9bf1`).
+- Draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97): title and body updated for session 3. It is still OPEN and a draft, with head `40b9bf1` and base `i2-companion`. Not merged or published.
