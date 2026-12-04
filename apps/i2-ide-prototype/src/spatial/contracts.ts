@@ -8,8 +8,9 @@ export const SIGN_IN_EMAIL_MAX_CHARS = 254;
 export const SIGN_IN_PASSWORD_MAX_CHARS = 128;
 
 /**
- * Sign-in and the entrance after it, owned by the host. "entrance": Infie fades in
- * while the panel is hidden; "ready": the panel is shown beside her.
+ * Sign-in and the entrance after it, owned by the host. "entrance": Infie fades in,
+ * swirls, circles the viewer and lands while every panel is hidden; "ready": she has
+ * landed and the lesson's floating messages (or, after it, the full panel) show.
  */
 export type SessionStage = "sign-in" | "entrance" | "ready";
 /** `rejected` is true after the host refused the last sign-in attempt. */
@@ -19,14 +20,14 @@ export type SessionState = { stage: SessionStage; rejected: boolean };
  * Meet Infie is an onboarding experience on the host, never a Depth. Its ordered
  * steps; later window lessons append without renumbering.
  */
-export const MEET_INFIE_STEP_IDS = ["intro", "facing", "targeting", "chat", "windows", "enter-home"] as const;
+export const MEET_INFIE_STEP_IDS = ["intro", "targeting", "chat", "windows", "enter-home"] as const;
 export type MeetInfieStepId = (typeof MEET_INFIE_STEP_IDS)[number];
 export type ExperienceMode = "meet-infie" | "home";
 export type MeetInfieStatus = "none" | "completed" | "skipped";
 export type MotionChoice = "reduce" | "motion";
 
 /** Lesson actions the host has seen. Next is accepted only once a step's gate is met. */
-export type ExperienceGates = { recenter: boolean; target: boolean; chat: boolean };
+export type ExperienceGates = { target: boolean; chat: boolean };
 
 /** Host-authoritative onboarding state; carried beside, not inside, the depth context. */
 export type ExperienceState = {
@@ -80,6 +81,14 @@ type BareMessageType = (typeof BARE_MESSAGE_TYPES)[number];
 
 export type ChatMessage = { id: number; role: "user"; text: string };
 
+/**
+ * Host to panel input that is not state: the controller's A button. The messages
+ * surface treats it exactly like its visible Continue (or Enter Home) button.
+ */
+export type HostInput = { version: 1; type: "input.continue" };
+
+export const HOST_INPUT_MAX_CHARS = 64;
+
 export type HostSnapshot = {
   version: 1;
   type: "state.snapshot";
@@ -103,13 +112,13 @@ export function isMeetInfieStepId(value: unknown): value is MeetInfieStepId {
 }
 
 const EXPERIENCE_KEYS = ["mode", "stepId", "status", "level", "replay", "reducedMotion", "gates"] as const;
-const GATE_KEYS = ["recenter", "target", "chat"] as const;
+const GATE_KEYS = ["target", "chat"] as const;
 
 function parseGates(value: unknown): ExperienceGates | null {
   if (!isRecord(value) || !hasExactKeys(value, GATE_KEYS)) return null;
-  const { recenter, target, chat } = value;
-  if (typeof recenter !== "boolean" || typeof target !== "boolean" || typeof chat !== "boolean") return null;
-  return { recenter, target, chat };
+  const { target, chat } = value;
+  if (typeof target !== "boolean" || typeof chat !== "boolean") return null;
+  return { target, chat };
 }
 
 function parseExperience(value: unknown): ExperienceState | null {
@@ -187,6 +196,18 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
       messages.push({ id, role: "user", text: message.text });
     }
     return { version: 1, type: "state.snapshot", context: { depth: "home" }, session, experience, messages };
+  } catch {
+    return null;
+  }
+}
+
+export function parseHostInput(raw: unknown): HostInput | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > HOST_INPUT_MAX_CHARS) return null;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!isRecord(data) || !hasExactKeys(data, ["version", "type"])) return null;
+    if (data.version !== 1 || data.type !== "input.continue") return null;
+    return { version: 1, type: "input.continue" };
   } catch {
     return null;
   }

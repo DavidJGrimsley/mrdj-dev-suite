@@ -10,10 +10,10 @@ import { MEET_INFIE_STEP_IDS, type ExperienceState, type MeetInfieStepId } from 
  */
 
 /** What must happen before Continue is accepted. Mirrors MeetInfieSteps.GATES on the host. */
-export type StepGate = "none" | "recenter" | "target";
+export type StepGate = "none" | "target";
 
-/** In-panel content a step shows below Infie's speech. */
-export type StepActivity = "none" | "recenter" | "target" | "chat";
+/** Content a step shows below Infie's message. */
+export type StepActivity = "none" | "target" | "chat";
 
 export type MeetInfieStep = {
   id: MeetInfieStepId;
@@ -39,16 +39,13 @@ export const REPLAY_CLOSING_LINE =
   "I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.";
 
 /** VR-only. */
-export const RECENTER_LINE = "If I drift out of view, use Recenter and I'll come back in front of you.";
-/** VR-only. */
 export const TARGET_LINE = "Point at the glowing button and select it. A controller ray, a pinch, or a tap all work.";
 /** VR-only; states plainly that grabbing is not available. */
 export const WINDOWS_LINE =
-  "Grabbing and moving windows isn't available yet. Until then, Recenter brings me and this panel back in front of you.";
+  "Grabbing and moving windows isn't available yet. Until then, Recenter brings me and these messages back in front of you.";
 
 export const MEET_INFIE_STEPS: readonly MeetInfieStep[] = [
   { id: "intro", gate: "none", activity: "none", interactive: true },
-  { id: "facing", gate: "recenter", activity: "recenter", interactive: true },
   { id: "targeting", gate: "target", activity: "target", interactive: true },
   { id: "chat", gate: "none", activity: "chat", interactive: true },
   { id: "windows", gate: "none", activity: "none", interactive: false },
@@ -77,8 +74,6 @@ export function stepLines(experience: ExperienceState): string[] {
   switch (experience.stepId) {
     case "intro":
       return [B07_ORCHESTRATOR_LINE];
-    case "facing":
-      return [RECENTER_LINE];
     case "targeting":
       return [TARGET_LINE];
     case "chat":
@@ -92,8 +87,6 @@ export function stepLines(experience: ExperienceState): string[] {
 
 export function gatePassed(experience: ExperienceState): boolean {
   switch (stepFor(experience.stepId).gate) {
-    case "recenter":
-      return experience.gates.recenter;
     case "target":
       return experience.gates.target;
     default:
@@ -110,4 +103,25 @@ export function displayLevel(experience: ExperienceState): number {
     return 1;
   }
   return experience.level;
+}
+
+/**
+ * The floating message stack, like desktop OnboardingStage: the current step's
+ * lines last, after up to [historyCount] lines from the steps before it.
+ */
+export function messageStack(
+  experience: ExperienceState,
+  historyCount = 2,
+): { id: string; text: string; latest: boolean }[] {
+  const index = stepIndex(experience.stepId);
+  const earlier: { id: string; text: string }[] = [];
+  for (let i = 0; i < index; i++) {
+    const id = MEET_INFIE_STEPS[i].id;
+    stepLines({ ...experience, stepId: id }).forEach((text, n) => earlier.push({ id: `${id}-${n}`, text }));
+  }
+  const current = stepLines(experience).map((text, n) => ({ id: `${experience.stepId}-${n}`, text }));
+  return [
+    ...earlier.slice(-historyCount).map((line) => ({ ...line, latest: false })),
+    ...current.map((line, n) => ({ ...line, latest: n === current.length - 1 })),
+  ];
 }

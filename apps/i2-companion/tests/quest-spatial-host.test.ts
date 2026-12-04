@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   CHAT_MESSAGE_MAX_COUNT,
   CHAT_TEXT_MAX_CHARS,
+  parseHostInput,
   parseHostSnapshot,
   parsePanelMessage,
 } from '../../i2-ide-prototype/src/spatial/contracts.ts';
@@ -274,6 +275,8 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
       'utf8'
     );
     assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
+    // The lesson's floating messages are a second panel.
+    assert.equal(idsXml.split('name="spatial_host_messages"').length, 2);
     assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
 
     const mainApp = fs.readFileSync(path.join(mainJava, 'MainApplication.kt'), 'utf8');
@@ -369,7 +372,7 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     level: 0,
     replay: false,
     reducedMotion: false,
-    gates: { recenter: false, target: false, chat: false },
+    gates: { target: false, chat: false },
   };
   const session = { stage: 'ready', rejected: false };
   const snapshot = {
@@ -393,6 +396,12 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     { ...snapshot, experience: { ...experience, status: 'done' } },
     { ...snapshot, experience: { ...experience, extra: 1 } },
     { ...snapshot, experience: { ...experience, gates: { recenter: true, target: true } } },
+    // The forced recenter step and gate are gone.
+    {
+      ...snapshot,
+      experience: { ...experience, gates: { recenter: false, target: false, chat: false } },
+    },
+    { ...snapshot, experience: { ...experience, stepId: 'facing' } },
     { ...snapshot, experience: { ...experience, gates: { ...experience.gates, chat: 'yes' } } },
     { ...snapshot, session: undefined },
     { ...snapshot, session: { stage: 'signed-in', rejected: false } },
@@ -425,6 +434,13 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     ),
     null
   );
+  // The host forwards the controller's A as exact input, never as a panel command.
+  assert.deepEqual(parseHostInput('{"version":1,"type":"input.continue"}'), {
+    version: 1,
+    type: 'input.continue',
+  });
+  assert.equal(parseHostInput('{"version":1,"type":"input.continue","button":"A"}'), null);
+  assert.equal(parsePanelMessage('{"version":1,"type":"input.continue"}'), null);
 });
 
 test('spatial host native configuration enforces origin isolation, lifecycle, recenter, and no private imm reflection', () => {
@@ -449,12 +465,40 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.doesNotMatch(activity, /InputSystem|SIMPLE_CONTROLLER|VrInputSystemType|dispatchKeyEvent/);
   assert.doesNotMatch(activity, /class PanelPointer|dispatchTouchEvent|verifyPanelInput/);
   assert.match(activity, /Visible\(true\)/);
-  // Entrance: sign-in first; Infie starts hidden and fades in; the panel follows.
-  assert.match(activity, /Transform\(infiePose\(anchor, null, 0f\)\),\s*Visible\(false\)/);
+  // Entrance: sign-in first; Infie starts hidden, fades in, flies, and lands; the panels follow.
   assert.match(
     activity,
-    /session\.signIn\(command\.email, command\.password, System\.nanoTime\(\)\)/
+    /Transform\(infiePose\(InfieStand\(anchor\.position,[^\n]*\)\)\),\s*Visible\(false\)/
   );
+  assert.match(activity, /session\.signIn\(command\.email, command\.password\)/);
+  assert.match(activity, /session\.tick\(dtSeconds, reducedMotion\)/);
+  assert.match(activity, /InfieEntrance\.stand\(session\.entranceSeconds, reduced, anchor, live\)/);
+  assert.match(logic, /val ORBIT_SWEEP_RAD = 2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
+  assert.match(logic, /const val MIN_HEAD_CLEARANCE_M = /);
+  // Always the lesson after sign-in; a prior finish only makes it a replay.
+  assert.match(logic, /var mode: ExperienceMode = ExperienceMode\.MEET_INFIE\n/);
+  assert.match(logic, /var replay: Boolean = initial\.status != MeetInfieStatus\.NONE/);
+  assert.doesNotMatch(logic, /StepGate\.RECENTER|"facing"|noteRecentered/);
+  assert.doesNotMatch(activity, /noteRecentered/);
+  // The floating messages: a second mesh panel, no glass, MASKED cutout, A left to the host.
+  assert.match(activity, /registrationId = R\.id\.spatial_host_messages/);
+  assert.match(activity, /MESSAGES\("surface=messages", Color\.TRANSPARENT\)/);
+  assert.match(activity, /includeGlass = false/);
+  assert.match(activity, /alphaMode = AlphaMode\.MASKED/);
+  assert.match(
+    activity,
+    /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/
+  );
+  // The real controller A: a rising edge on an active controller, debounced, lesson only.
+  assert.match(activity, /controller\.isPressed\(ButtonBits\.ButtonA\)/);
+  assert.match(activity, /controller\.type == ControllerType\.CONTROLLER/);
+  assert.match(
+    activity,
+    /continueGate\.accept\(pressed, nowSeconds, appliedLayout == Layout\.LESSON\)/
+  );
+  assert.match(activity, /proxy\.postMessage\(PanelProtocol\.CONTINUE_INPUT\)/);
+  // Not in the 0.15.0 jars.
+  assert.doesNotMatch(activity, /isButtonJustPressed|getController\(/);
   assert.match(activity, /if \(!session\.isReady\(\) && command\.needsSignedIn\(\)\)/);
   assert.match(activity, /panel\.setComponent\(Visible\(false\)\)/);
   assert.match(activity, /material\.setBlendMode\(BlendMode\.TRANSLUCENT\)/);
@@ -472,7 +516,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /override fun onVRReady\(\)/);
   assert.match(activity, /WebChromeClient/);
   assert.match(activity, /onConsoleMessage/);
-  assert.match(activity, /view\?\.setBackgroundColor\(PANEL_BACKGROUND\)/);
+  assert.match(activity, /view\?\.setBackgroundColor\(surface\.background\)/);
   assert.match(activity, /WebViewFeature\.WEB_MESSAGE_LISTENER/);
   assert.match(activity, /addWebMessageListener/);
   assert.match(logic, /const val ASSET_HOST = "appassets\.androidplatform\.net"/);
@@ -486,9 +530,8 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // SDK panels face along local -Z, so +Z must point away from the viewer.
   assert.match(activity, /PANEL_FRONT_AXIS = Vector3\(0f, 0f, -1f\)/);
   assert.match(activity, /Quaternion\.fromDirection\(-frontX, 0f, -frontZ\)/);
-  // Sign-in faces the viewer from the anchor; afterwards the panel faces them from beside Infie.
+  // Every panel slot faces the viewer from its spot on the arc.
   assert.match(activity, /panelRotationFacing\(front\.x, front\.z\)/);
-  assert.match(activity, /panelRotationFacing\(slotFront\.x, slotFront\.z\)/);
   assert.match(activity, /panelRotationFacing\(nextDir\.x, nextDir\.z\)/);
   assert.match(activity, /override fun onRecenter\(isUserInitiated: Boolean\)/);
   assert.match(activity, /override fun onReceivedHttpError\(/);
@@ -501,7 +544,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /val webView = PanelWebView\(context\)/);
   assert.match(activity, /focusLossHeld = !hasWindowFocus && editing && !paused/);
   assert.match(activity, /if \(!focusLossHeld\) super\.onWindowFocusChanged\(hasWindowFocus\)/);
-  assert.match(activity, /showUnavailable\(view\)/);
+  assert.match(activity, /showUnavailable\(view, surface\)/);
   assert.doesNotMatch(activity, /JavascriptInterface/);
   assert.doesNotMatch(activity, /addJavascriptInterface/);
   assert.doesNotMatch(activity, /PanelDisplayBase/);
@@ -524,7 +567,6 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   );
   assert.match(activity, /Settings\.Global\.ANIMATOR_DURATION_SCALE/);
   assert.match(activity, /meetInfie\.acceptsChat\(\)/);
-  assert.match(activity, /if \(trigger == "recenter"\)/);
 
   const manifest = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/AndroidManifest.xml'),
@@ -581,6 +623,11 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     /\{ id: "windows", gate: "none", activity: "none", interactive: false \}/
   );
   assert.match(meetInfieTs, /B07_ORCHESTRATOR_LINE/);
+  assert.doesNotMatch(meetInfieTs, /RECENTER_LINE|"facing"/);
+  // The panel acts on the host's A like its visible Continue, never while typing.
+  assert.match(panelTsx, /parseHostInput\(event\.data\)/);
+  assert.match(panelTsx, /if \(isEditingText\(\)\) return;/);
+  assert.match(panelTsx, /className="a-badge"/);
   assert.match(panelCss, /font-family:\s*"Space Grotesk"/);
   assert.match(panelCss, /font-family:\s*"Rounded Mplus 1c"/);
   assert.match(panelTsx, /data-focused=\{focused \? "true" : "false"\}/);

@@ -45,13 +45,40 @@ internal object SpatialHostConfig {
   const val INFIE_BOB_PERIOD_S = 6f
 
   /**
-   * After sign-in the panel sits beside Infie on the viewer's right, on the same
-   * 0.75 m arc around the viewer, so its text stays at the tuned reading distance.
+   * After the entrance everything sits on the same 0.75 m arc around the viewer, so
+   * text stays at the tuned reading distance. Angles are from straight ahead,
+   * positive toward the viewer's right.
    */
-  const val PANEL_BESIDE_YAW_RAD = 0.6632251f // 38 degrees
-  /** Infie fades in first; the panel follows about a second after sign-in. */
+  const val INFIE_LAND_YAW_RAD = -0.2617994f // 15 degrees left of center
+  /** The floating messages start just right of Infie. */
+  const val MESSAGES_YAW_RAD = 0.2617994f // 15 degrees right
+  /** The full panel at the end is wider, so it sits a little further right. */
+  const val HOME_PANEL_YAW_RAD = 0.3839724f // 22 degrees right
+  /** The messages surface: transparent, so only the messages themselves show. */
+  const val MESSAGES_WIDTH_M = 0.52f
+  const val MESSAGES_HEIGHT_M = 0.42f
+
+  // Entrance after sign-in, in seconds of active (unpaused) time.
+  /** Infie fades in front and center first. */
   const val INFIE_FADE_S = 0.8f
-  const val PANEL_REVEAL_DELAY_S = 1.0f
+  /** Then she swirls in front of the viewer and returns to the center. */
+  const val SWIRL_S = 1.8f
+  const val SWIRL_RADIUS_M = 0.12f
+  const val SWIRL_TURNS = 1.5f
+  /** Then one full turn around the viewer, ending at her landing spot. */
+  const val ORBIT_S = 7.5f
+  const val ORBIT_RADIUS_M = 0.95f
+  const val ORBIT_LIFT_M = 0.05f
+  /** Never closer than this to the viewer's head, horizontally. */
+  const val MIN_HEAD_CLEARANCE_M = 0.5f
+  /** How far the orbit's center may follow a viewer who steps away. */
+  const val ORBIT_CENTER_FOLLOW_MAX_M = 0.6f
+  /** A short settle after landing before the first message appears. */
+  const val LAND_SETTLE_S = 0.4f
+  /** Reduced motion: no fade or flight; this beat before the first message is kept. */
+  const val REDUCED_ENTRANCE_S = 1.0f
+  /** Ignores a second A press closer than this to the last one. */
+  const val CONTINUE_DEBOUNCE_S = 0.3f
 
   const val PREFS_NAME = "i2_spatial_host"
   const val PREFS_SCHEMA = 1
@@ -130,6 +157,9 @@ internal object SpatialOriginPolicy {
 }
 
 internal object PanelProtocol {
+  /** Host to panel: the controller's A button, for the messages surface to act on like Continue. */
+  val CONTINUE_INPUT: String = JSONObject().put("version", 1).put("type", "input.continue").toString()
+
   private val BARE_COMMANDS = mapOf(
     "panel.ready" to PanelCommand.Ready,
     "layout.recenter" to PanelCommand.Recenter,
@@ -207,13 +237,16 @@ internal object DemoAccount {
 internal enum class SessionStage(val wire: String) {
   /** The panel shows sign-in, front and center. Infie is hidden. */
   SIGN_IN("sign-in"),
-  /** Infie fades in where the panel was; the panel is hidden while it moves beside her. */
+  /** Infie fades in, swirls, circles the viewer and lands; every panel is hidden. */
   ENTRANCE("entrance"),
-  /** The panel is visible beside Infie and the lesson or Home continues. */
+  /** Infie has landed; the lesson's messages (or, at the end, the full panel) show. */
   READY("ready"),
 }
 
-/** Sign-in and the entrance that follows it. Times are System.nanoTime() values. */
+/**
+ * Sign-in and the entrance that follows it. The entrance runs on [tick] time, which
+ * only advances while the activity is running, so pausing the app pauses Infie.
+ */
 internal class HostSession {
   var stage: SessionStage = SessionStage.SIGN_IN
     @Synchronized get
@@ -221,10 +254,13 @@ internal class HostSession {
   var rejected: Boolean = false
     @Synchronized get
     private set
-  private var entranceStartNanos = 0L
+  /** Active seconds since sign-in. */
+  var entranceSeconds: Float = 0f
+    @Synchronized get
+    private set
 
   @Synchronized
-  fun signIn(email: String, password: String, nowNanos: Long): Boolean {
+  fun signIn(email: String, password: String): Boolean {
     if (stage != SessionStage.SIGN_IN) return false
     if (!DemoAccount.matches(email, password)) {
       rejected = true
@@ -232,15 +268,16 @@ internal class HostSession {
     }
     rejected = false
     stage = SessionStage.ENTRANCE
-    entranceStartNanos = nowNanos
+    entranceSeconds = 0f
     return true
   }
 
-  /** Moves from the entrance to ready once the panel's delay has passed. */
+  /** Advances the entrance; returns true on the tick that makes the session ready. */
   @Synchronized
-  fun advance(nowNanos: Long): Boolean {
+  fun tick(dtSeconds: Float, reducedMotion: Boolean): Boolean {
     if (stage != SessionStage.ENTRANCE) return false
-    if (secondsSinceEntrance(nowNanos) < SpatialHostConfig.PANEL_REVEAL_DELAY_S) return false
+    entranceSeconds += dtSeconds.coerceIn(0f, 0.1f)
+    if (entranceSeconds < InfieEntrance.duration(reducedMotion)) return false
     stage = SessionStage.READY
     return true
   }
@@ -250,18 +287,15 @@ internal class HostSession {
 
   /** Infie's opacity: hidden before sign-in, then a fade unless motion is reduced. */
   @Synchronized
-  fun infieOpacity(nowNanos: Long, reducedMotion: Boolean): Float = when (stage) {
+  fun infieOpacity(reducedMotion: Boolean): Float = when (stage) {
     SessionStage.SIGN_IN -> 0f
     SessionStage.READY -> 1f
     SessionStage.ENTRANCE ->
-      if (reducedMotion) 1f else (secondsSinceEntrance(nowNanos) / SpatialHostConfig.INFIE_FADE_S).coerceIn(0f, 1f)
+      if (reducedMotion) 1f else (entranceSeconds / SpatialHostConfig.INFIE_FADE_S).coerceIn(0f, 1f)
   }
 
   @Synchronized
   fun json(): JSONObject = sessionJson(stage, rejected)
-
-  private fun secondsSinceEntrance(nowNanos: Long): Float =
-    ((nowNanos - entranceStartNanos).coerceAtLeast(0L)) / 1_000_000_000f
 
   companion object {
     fun sessionJson(stage: SessionStage, rejected: Boolean): JSONObject = JSONObject()
@@ -277,16 +311,16 @@ internal class HostSession {
 }
 
 /** What must happen in a step before Next is accepted. */
-internal enum class StepGate { NONE, RECENTER, TARGET }
+internal enum class StepGate { NONE, TARGET }
 
 /**
  * Ordered Meet Infie lesson, mirrored by the panel's meetInfie.ts. Later window
  * lessons append here (or turn "windows" interactive) without renumbering.
+ * There is no forced recenter step; Recenter stays available as a control.
  */
 internal object MeetInfieSteps {
   val GATES = linkedMapOf(
     "intro" to StepGate.NONE,
-    "facing" to StepGate.RECENTER,
     "targeting" to StepGate.TARGET,
     "chat" to StepGate.NONE,
     "windows" to StepGate.NONE,
@@ -350,6 +384,9 @@ internal data class PersistedOnboarding(
 /**
  * Authoritative Meet Infie state. Mirrors desktop finishTutorial: only the first
  * completion awards level 1; skipping or leaving a replay never changes the level.
+ *
+ * For now every sign-in starts in the lesson, whatever was stored. After an
+ * earlier finish or skip it runs as a replay, so it awards nothing new.
  */
 internal class MeetInfieState(
   initial: PersistedOnboarding,
@@ -357,14 +394,11 @@ internal class MeetInfieState(
 ) {
   var persisted: PersistedOnboarding = initial
     private set
-  var mode: ExperienceMode =
-    if (initial.status == MeetInfieStatus.NONE) ExperienceMode.MEET_INFIE else ExperienceMode.HOME
+  var mode: ExperienceMode = ExperienceMode.MEET_INFIE
     private set
   var stepId: String = MeetInfieSteps.FIRST
     private set
-  var replay: Boolean = false
-    private set
-  var recentered: Boolean = false
+  var replay: Boolean = initial.status != MeetInfieStatus.NONE
     private set
   var targeted: Boolean = false
     private set
@@ -372,7 +406,6 @@ internal class MeetInfieState(
     private set
 
   private fun gatePassed(stepId: String): Boolean = when (MeetInfieSteps.GATES[stepId]) {
-    StepGate.RECENTER -> recentered
     StepGate.TARGET -> targeted
     else -> true
   }
@@ -397,13 +430,6 @@ internal class MeetInfieState(
   fun target(): Boolean {
     if (mode != ExperienceMode.MEET_INFIE || stepId != "targeting") return false
     targeted = true
-    return true
-  }
-
-  /** Called after an explicit recenter has actually moved the panel. */
-  fun noteRecentered(): Boolean {
-    if (mode != ExperienceMode.MEET_INFIE || stepId != "facing") return false
-    recentered = true
     return true
   }
 
@@ -462,7 +488,6 @@ internal class MeetInfieState(
     level = persisted.level,
     replay = replay,
     reducedMotion = reducedMotion,
-    recentered = recentered,
     targeted = targeted,
     chatted = chatted,
   )
@@ -475,7 +500,6 @@ internal class MeetInfieState(
   }
 
   private fun clearGates() {
-    recentered = false
     targeted = false
     chatted = false
   }
@@ -488,7 +512,6 @@ internal class MeetInfieState(
       level: Int,
       replay: Boolean,
       reducedMotion: Boolean,
-      recentered: Boolean,
       targeted: Boolean,
       chatted: Boolean,
     ): JSONObject = JSONObject()
@@ -501,7 +524,6 @@ internal class MeetInfieState(
       .put(
         "gates",
         JSONObject()
-          .put("recenter", recentered)
           .put("target", targeted)
           .put("chat", chatted),
       )
@@ -514,7 +536,6 @@ internal class MeetInfieState(
       level = 1,
       replay = false,
       reducedMotion = false,
-      recentered = false,
       targeted = false,
       chatted = false,
     )
@@ -633,32 +654,64 @@ internal object PanelPlacementCalculator {
 internal data class InfieStand(val position: Vec3, val faceX: Float, val faceZ: Float)
 
 /**
- * The layout after sign-in. Infie stands at the anchor, the spot in front of the
- * viewer where the sign-in panel was. The panel sits beside her on the viewer's
- * right, on the same arc around the viewer.
+ * The layout around the viewer. The anchor is the spot straight in front of the
+ * viewer where the sign-in panel sits. Every other slot lies on the same arc around
+ * the nominal viewer in front of the anchor: Infie lands left of center, the floating
+ * messages sit on her right, and the full panel at the end a little further right.
  *
  * Spatial SDK is right-handed with +Y up: for a viewer looking along f, their right
- * is f x up. [front] points from the anchor toward the viewer (f = -front).
+ * is f x up. [PanelPlacement.forwardToViewer] points from the anchor toward the viewer.
  */
 internal object StageLayout {
   fun viewerRight(front: HorizontalDir): HorizontalDir = HorizontalDir(front.z, -front.x)
 
-  /** Panel center beside Infie, [distanceMeters] from the nominal viewer in front of the anchor. */
-  fun panelBeside(
-    anchor: Vec3,
-    front: HorizontalDir,
+  /** Where the layout expects the viewer: [distanceMeters] in front of the anchor, at eye height. */
+  fun nominalViewer(
+    anchor: PanelPlacement,
     distanceMeters: Float = SpatialHostConfig.WORKSPACE_DISTANCE_M,
-    yawRad: Float = SpatialHostConfig.PANEL_BESIDE_YAW_RAD,
   ): Vec3 {
-    val right = viewerRight(front)
-    val lateral = distanceMeters * sin(yawRad)
-    val toward = distanceMeters * (1f - cos(yawRad))
+    val p = anchor.position
+    val front = anchor.forwardToViewer
     return Vec3(
-      x = anchor.x + right.x * lateral + front.x * toward,
-      y = anchor.y,
-      z = anchor.z + right.z * lateral + front.z * toward,
+      p.x + front.x * distanceMeters,
+      p.y + SpatialHostConfig.PANEL_BELOW_EYE_M,
+      p.z + front.z * distanceMeters,
     )
   }
+
+  /** Horizontal direction from the nominal viewer at [yawRad] off straight ahead (positive = right). */
+  fun direction(anchor: PanelPlacement, yawRad: Float): HorizontalDir {
+    val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+    val right = viewerRight(anchor.forwardToViewer)
+    return HorizontalDir(
+      ahead.x * cos(yawRad) + right.x * sin(yawRad),
+      ahead.z * cos(yawRad) + right.z * sin(yawRad),
+    )
+  }
+
+  /** A slot on the arc at the anchor's height, facing the nominal viewer. */
+  fun slot(
+    anchor: PanelPlacement,
+    yawRad: Float,
+    distanceMeters: Float = SpatialHostConfig.WORKSPACE_DISTANCE_M,
+  ): PanelPlacement {
+    val viewer = nominalViewer(anchor, distanceMeters)
+    val dir = direction(anchor, yawRad)
+    return PanelPlacement(
+      position = Vec3(
+        viewer.x + dir.x * distanceMeters,
+        anchor.position.y,
+        viewer.z + dir.z * distanceMeters,
+      ),
+      forwardToViewer = HorizontalDir(-dir.x, -dir.z),
+    )
+  }
+
+  fun infieLanding(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.INFIE_LAND_YAW_RAD)
+
+  fun messages(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.MESSAGES_YAW_RAD)
+
+  fun homePanel(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.HOME_PANEL_YAW_RAD)
 
   /** Keeps the anchor's position and turns its front toward [viewer], when far enough away. */
   fun reaim(anchor: PanelPlacement, viewer: Vec3): PanelPlacement {
@@ -668,17 +721,138 @@ internal object StageLayout {
     if (length < SpatialHostConfig.MIN_FACING_DISTANCE_M) return anchor
     return anchor.copy(forwardToViewer = HorizontalDir(toX / length, toZ / length))
   }
+}
 
-  /** Direction from the beside slot back toward the nominal viewer. */
-  fun panelBesideFront(
-    front: HorizontalDir,
-    yawRad: Float = SpatialHostConfig.PANEL_BESIDE_YAW_RAD,
-  ): HorizontalDir {
-    val right = viewerRight(front)
-    val x = front.x * cos(yawRad) - right.x * sin(yawRad)
-    val z = front.z * cos(yawRad) - right.z * sin(yawRad)
-    val length = YawFollower.horizontalLength(x, z).coerceAtLeast(0.001f)
-    return HorizontalDir(x / length, z / length)
+/**
+ * Infie's entrance after sign-in, as a pure function of active time.
+ *
+ * 1. Fade: she holds front and center while she fades in.
+ * 2. Swirl: a small loop in front of the viewer's view that starts and ends at the center.
+ * 3. Orbit: one full turn around the viewer, rightward first, so she arrives from the
+ *    left and stops at her landing spot left of center. The orbit is centered on the
+ *    viewer: its center eases toward a viewer who has stepped away (up to a limit),
+ *    and it never comes closer to their head than [SpatialHostConfig.MIN_HEAD_CLEARANCE_M].
+ * 4. Settle, then the session is ready and the first message appears.
+ *
+ * Turning the head changes nothing: the path is fixed in the layout's frame. Reduced
+ * motion skips the flight: she is at her landing spot from the first frame.
+ */
+internal object InfieEntrance {
+  private const val PI_F = 3.1415927f
+
+  val SWIRL_START = SpatialHostConfig.INFIE_FADE_S
+  val ORBIT_START = SWIRL_START + SpatialHostConfig.SWIRL_S
+  val LANDED_AT = ORBIT_START + SpatialHostConfig.ORBIT_S
+
+  /** Clockwise seen from above (toward the viewer's right first), ending left of center. */
+  val ORBIT_SWEEP_RAD = 2f * PI_F + SpatialHostConfig.INFIE_LAND_YAW_RAD
+
+  fun duration(reducedMotion: Boolean): Float =
+    if (reducedMotion) SpatialHostConfig.REDUCED_ENTRANCE_S else LANDED_AT + SpatialHostConfig.LAND_SETTLE_S
+
+  fun phase(seconds: Float, reducedMotion: Boolean): String = when {
+    reducedMotion || seconds >= LANDED_AT -> "landed"
+    seconds < SWIRL_START -> "fade"
+    seconds < ORBIT_START -> "swirl"
+    else -> "orbit"
+  }
+
+  /** Smooth start and stop: zero speed at both ends. */
+  fun ease(u: Float): Float {
+    val t = u.coerceIn(0f, 1f)
+    return 0.5f - 0.5f * cos(PI_F * t)
+  }
+
+  /**
+   * Where Infie is and which way she looks, [seconds] after sign-in.
+   * [liveViewer] is the tracked head position, or null when tracking is lost.
+   */
+  fun stand(seconds: Float, reducedMotion: Boolean, anchor: PanelPlacement, liveViewer: Vec3?): InfieStand {
+    val nominal = StageLayout.nominalViewer(anchor)
+    val position = if (reducedMotion) {
+      StageLayout.infieLanding(anchor).position
+    } else {
+      keepClearOfHead(path(seconds, anchor, nominal, liveViewer), liveViewer)
+    }
+    val lookAt = liveViewer ?: nominal
+    val toX = lookAt.x - position.x
+    val toZ = lookAt.z - position.z
+    val length = YawFollower.horizontalLength(toX, toZ)
+    return if (length >= SpatialHostConfig.MIN_FACING_DISTANCE_M) {
+      InfieStand(position, toX / length, toZ / length)
+    } else {
+      InfieStand(position, anchor.forwardToViewer.x, anchor.forwardToViewer.z)
+    }
+  }
+
+  private fun path(seconds: Float, anchor: PanelPlacement, nominal: Vec3, liveViewer: Vec3?): Vec3 {
+    val a = anchor.position
+    if (seconds < SWIRL_START) return a
+    if (seconds < ORBIT_START) {
+      val s = (seconds - SWIRL_START) / SpatialHostConfig.SWIRL_S
+      val angle = 2f * PI_F * SpatialHostConfig.SWIRL_TURNS * ease(s)
+      val radius = SpatialHostConfig.SWIRL_RADIUS_M * sin(PI_F * s)
+      val right = StageLayout.viewerRight(anchor.forwardToViewer)
+      val sideways = radius * sin(angle)
+      val up = radius * (1f - cos(angle)) * 0.5f
+      return Vec3(a.x + right.x * sideways, a.y + up, a.z + right.z * sideways)
+    }
+    if (seconds >= LANDED_AT) return StageLayout.infieLanding(anchor).position
+    val o = (seconds - ORBIT_START) / SpatialHostConfig.ORBIT_S
+    val e = ease(o)
+    val bulge = sin(PI_F * e)
+    val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M +
+      (SpatialHostConfig.ORBIT_RADIUS_M - SpatialHostConfig.WORKSPACE_DISTANCE_M) * bulge
+    val dir = StageLayout.direction(anchor, ORBIT_SWEEP_RAD * e)
+    val center = orbitCenter(nominal, liveViewer, sin(PI_F * o))
+    return Vec3(
+      center.x + dir.x * distance,
+      a.y + SpatialHostConfig.ORBIT_LIFT_M * bulge,
+      center.z + dir.z * distance,
+    )
+  }
+
+  /** The nominal viewer, eased toward the tracked one mid-orbit, within a limit. */
+  private fun orbitCenter(nominal: Vec3, liveViewer: Vec3?, weight: Float): Vec3 {
+    if (liveViewer == null) return nominal
+    var dx = liveViewer.x - nominal.x
+    var dz = liveViewer.z - nominal.z
+    val length = YawFollower.horizontalLength(dx, dz)
+    val max = SpatialHostConfig.ORBIT_CENTER_FOLLOW_MAX_M
+    if (length > max) {
+      dx *= max / length
+      dz *= max / length
+    }
+    return Vec3(nominal.x + dx * weight, nominal.y, nominal.z + dz * weight)
+  }
+
+  /** Pushes a point out horizontally so it never comes within the head clearance. */
+  fun keepClearOfHead(point: Vec3, liveViewer: Vec3?): Vec3 {
+    if (liveViewer == null) return point
+    val dx = point.x - liveViewer.x
+    val dz = point.z - liveViewer.z
+    val length = YawFollower.horizontalLength(dx, dz)
+    val min = SpatialHostConfig.MIN_HEAD_CLEARANCE_M
+    if (length >= min) return point
+    if (length < 0.001f) return point
+    return Vec3(liveViewer.x + dx / length * min, point.y, liveViewer.z + dz / length * min)
+  }
+}
+
+/**
+ * Decides when a controller A press continues the lesson: only while the lesson's
+ * messages are showing, once per press, and not twice within the debounce window.
+ */
+internal class ContinueButtonGate(
+  private val debounceSeconds: Float = SpatialHostConfig.CONTINUE_DEBOUNCE_S,
+) {
+  private var lastAccepted = Float.NEGATIVE_INFINITY
+
+  fun accept(pressed: Boolean, nowSeconds: Float, lessonShowing: Boolean): Boolean {
+    if (!pressed || !lessonShowing) return false
+    if (nowSeconds - lastAccepted < debounceSeconds) return false
+    lastAccepted = nowSeconds
+    return true
   }
 }
 

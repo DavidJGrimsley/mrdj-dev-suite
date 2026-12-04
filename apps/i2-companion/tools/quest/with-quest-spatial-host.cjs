@@ -2,7 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { withAppBuildGradle, withFinalizedMod } = require('expo/config-plugins');
 
-const SPATIAL_HOST_PANEL_ID_ITEM = '<item name="spatial_host_panel" type="id" />';
+// The main panel (sign-in, Home) and the lesson's floating messages panel.
+const SPATIAL_HOST_PANEL_IDS = ['spatial_host_panel', 'spatial_host_messages'];
+const idItem = (name) => `<item name="${name}" type="id" />`;
 const META_SPATIAL_SDK_DEP = 'implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")';
 const SPATIAL_HOST_JUNIT_DEP = 'testSpatialhostImplementation("junit:junit:4.13.2")';
 const SPATIAL_HOST_JSON_DEP = 'testSpatialhostImplementation("org.json:json:20180813")';
@@ -203,21 +205,23 @@ function patchMainApplicationSource(source) {
 function ensureSpatialHostIdsXml(idsXmlPath) {
   fs.mkdirSync(path.dirname(idsXmlPath), { recursive: true });
   if (!fs.existsSync(idsXmlPath)) {
+    const items = SPATIAL_HOST_PANEL_IDS.map((name) => `    ${idItem(name)}\n`).join('');
     fs.writeFileSync(
       idsXmlPath,
-      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    ${SPATIAL_HOST_PANEL_ID_ITEM}\n</resources>\n`,
+      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${items}</resources>\n`,
       'utf8',
     );
     return;
   }
-  const current = fs.readFileSync(idsXmlPath, 'utf8');
-  if (!current.includes('name="spatial_host_panel"')) {
-    fs.writeFileSync(
-      idsXmlPath,
-      current.replace(/<\/resources>/, `    ${SPATIAL_HOST_PANEL_ID_ITEM}\n</resources>`),
-      'utf8',
-    );
+  let current = fs.readFileSync(idsXmlPath, 'utf8');
+  let changed = false;
+  for (const name of SPATIAL_HOST_PANEL_IDS) {
+    if (!current.includes(`name="${name}"`)) {
+      current = current.replace(/<\/resources>/, `    ${idItem(name)}\n</resources>`);
+      changed = true;
+    }
   }
+  if (changed) fs.writeFileSync(idsXmlPath, current, 'utf8');
 }
 
 function installFiles(projectRoot, androidRoot, packageName) {

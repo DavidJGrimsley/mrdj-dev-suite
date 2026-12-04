@@ -13,6 +13,7 @@ const spatialBuild = path.join(appRoot, 'dist-spatial-panel')
 const {
   CHAT_MESSAGE_MAX_COUNT,
   CHAT_TEXT_MAX_CHARS,
+  parseHostInput,
   parseHostSnapshot,
   parsePanelMessage,
 } = await import('../../src/spatial/contracts.ts')
@@ -46,31 +47,34 @@ function createStaticServer(distDir) {
 /**
  * Installs a stateful mock of the native host. It mirrors HostSession and
  * MeetInfieState in SpatialHostLogic.kt: host-checked demo sign-in, an entrance
- * before the panel is shown, host-owned steps and gates, first completion awards level 1.
+ * before anything is shown, every sign-in starting the lesson (a replay once it was
+ * finished or skipped), host-owned steps and gates, first completion awards level 1,
+ * and the controller's A forwarded as input.continue only while the lesson shows.
  */
 function installMockHost({
   status = 'completed',
   level = status === 'completed' ? 1 : 0,
   reducedMotion = false,
   stage = 'ready',
+  mode = 'meet-infie',
   revealDelayMs = 60,
 } = {}) {
-  const steps = ['intro', 'facing', 'targeting', 'chat', 'windows', 'enter-home']
-  const gateFor = { facing: 'recenter', targeting: 'target' }
+  const steps = ['intro', 'targeting', 'chat', 'windows', 'enter-home']
+  const gateFor = { targeting: 'target' }
   const messages = []
   let nextId = 1
   let failNext = false
   const host = {
-    mode: status === 'none' ? 'meet-infie' : 'home',
+    mode,
     stepId: 'intro',
     status,
     level,
-    replay: false,
+    replay: mode === 'meet-infie' && status !== 'none',
     reducedMotion,
-    gates: { recenter: false, target: false, chat: false },
+    gates: { target: false, chat: false },
   }
   const session = { stage, rejected: false }
-  const clearGates = () => { host.gates = { recenter: false, target: false, chat: false } }
+  const clearGates = () => { host.gates = { target: false, chat: false } }
   const goHome = () => { host.mode = 'home'; host.replay = false; host.stepId = 'intro'; clearGates() }
   const snapshot = () => JSON.stringify({
     version: 1,
@@ -86,6 +90,12 @@ function installMockHost({
   window.__session = session
   window.__setFailNextPost = (v) => { failNext = v }
   window.__publish = publish
+  // The native host forwards a rising-edge A press only while the lesson's messages show.
+  window.__pressA = () => {
+    if (session.stage !== 'ready' || host.mode !== 'meet-infie') return false
+    window.i2Host.onmessage?.({ data: JSON.stringify({ version: 1, type: 'input.continue' }) })
+    return true
+  }
   window.i2Host = {
     onmessage: null,
     postMessage(raw) {
@@ -118,10 +128,6 @@ function installMockHost({
             messages.push({ id: nextId++, role: 'user', text: cmd.text })
             if (lesson) host.gates.chat = true
           }
-          break
-        case 'layout.recenter':
-          // The native host confirms the facing gate only after the panel has moved.
-          if (lesson && host.stepId === 'facing') setTimeout(() => { host.gates.recenter = true; publish() }, 30)
           break
         case 'onboarding.next': {
           const gate = gateFor[host.stepId]
@@ -158,6 +164,54 @@ function installMockHost({
   }
 }
 
+/**
+ * The messages panel uses MASKED alpha: transparent pixels are cut out and there is
+ * no partial alpha. Lists anything drawn that would not come out as intended: a
+ * translucent fill, or a translucent border on a cut-out backdrop, a glow, a faded
+ * element, or text with no opaque fill behind it.
+ */
+async function maskedAlphaOffenders(page) {
+  return page.evaluate(() => {
+    const alpha = (color) => {
+      const m = color.match(/rgba?\(([^)]+)\)/)
+      if (!m) return 1
+      const parts = m[1].split(',').map((x) => x.trim())
+      return parts.length === 4 ? Number(parts[3]) : 1
+    }
+    const root = document.querySelector('.floating-surface')
+    const offenders = []
+    const hasOpaqueBehind = (el) => {
+      for (let node = el; node && node !== root.parentElement; node = node.parentElement) {
+        if (alpha(getComputedStyle(node).backgroundColor) === 1) return true
+      }
+      return false
+    }
+    for (const el of root.querySelectorAll('*')) {
+      const style = getComputedStyle(el)
+      if (style.display === 'none' || el.closest('.sr-only')) continue
+      const rect = el.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) continue
+      const name = typeof el.className === 'string' && el.className ? el.className : el.tagName
+      if (style.opacity !== '1') offenders.push(`${name}: opacity ${style.opacity}`)
+      if (style.boxShadow !== 'none') offenders.push(`${name}: box-shadow`)
+      const bg = alpha(style.backgroundColor)
+      if (bg !== 0 && bg !== 1) offenders.push(`${name}: background alpha ${bg}`)
+      if (!hasOpaqueBehind(el) && style.borderTopStyle !== 'none' && parseFloat(style.borderTopWidth) > 0) {
+        const border = alpha(style.borderTopColor)
+        if (border !== 0 && border !== 1) offenders.push(`${name}: border alpha ${border} on a cut-out backdrop`)
+      }
+      const ownText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())
+      if (ownText && !hasOpaqueBehind(el)) offenders.push(`${name}: text without an opaque fill`)
+    }
+    const surfaceBg = getComputedStyle(document.body).backgroundColor
+    if (alpha(surfaceBg) !== 0) offenders.push(`body background ${surfaceBg}`)
+    if (alpha(getComputedStyle(root).backgroundColor) !== 0) offenders.push('surface background')
+    const lesson = root.querySelector('.floating-lesson')
+    if (lesson && alpha(getComputedStyle(lesson).backgroundColor) !== 0) offenders.push('an enclosing lesson card')
+    return offenders
+  })
+}
+
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
 const close = (server) => new Promise((resolve) => server.close(resolve))
 
@@ -174,7 +228,7 @@ test('spatial contracts enforce bounds and reject malformed inputs', () => {
     level: 1,
     replay: false,
     reducedMotion: false,
-    gates: { recenter: false, target: false, chat: false },
+    gates: { target: false, chat: false },
   }
   const session = { stage: 'ready', rejected: false }
   assert.equal(parseHostSnapshot(JSON.stringify({
@@ -211,6 +265,21 @@ test('spatial contracts enforce bounds and reject malformed inputs', () => {
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app' })), null)
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'a', password: 'p', remember: true })), null)
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'auth.signUp' })), null)
+  // The forced recenter gate is gone from the contract.
+  assert.equal(parseHostSnapshot(JSON.stringify({ ...base, experience: { ...experience, gates: { recenter: false, target: false, chat: false } } })), null)
+  assert.equal(parseHostSnapshot(JSON.stringify({ ...base, experience: { ...experience, stepId: 'facing' } })), null)
+  // Controller input from the host is exact and is never a panel command.
+  assert.deepEqual(parseHostInput(JSON.stringify({ version: 1, type: 'input.continue' })), { version: 1, type: 'input.continue' })
+  for (const bad of [
+    { version: 2, type: 'input.continue' },
+    { version: 1, type: 'input.continue', button: 'A' },
+    { version: 1, type: 'input.back' },
+  ]) {
+    assert.equal(parseHostInput(JSON.stringify(bad)), null)
+  }
+  assert.equal(parseHostInput('not json'), null)
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'input.continue' })), null)
+  assert.equal(parseHostSnapshot(JSON.stringify({ version: 1, type: 'input.continue' })), null)
 })
 
 test('browser: spatial panel fonts, typed bridge, draft preservation, and debug gate', async () => {
@@ -248,7 +317,7 @@ test('browser: spatial panel fonts, typed bridge, draft preservation, and debug 
     // 3. Connected bridge with ?debugMode=1: fonts, round-trip, draft preservation, debug toggle
     const page = await context.newPage()
     page.on('pageerror', (err) => pageErrors.push(err.message))
-    await page.addInitScript(installMockHost, { status: 'completed' })
+    await page.addInitScript(installMockHost, { status: 'completed', mode: 'home' })
     await page.goto(`http://127.0.0.1:${port}/index.html?debugMode=1`, { waitUntil: 'networkidle' })
 
     // Verify fonts loaded
@@ -300,7 +369,7 @@ test('browser: spatial panel fonts, typed bridge, draft preservation, and debug 
   }
 })
 
-test('browser: Meet Infie lesson completes, skips, replays, and keeps keyboard and motion safe', async () => {
+test('browser: Meet Infie floating messages complete by pointer and controller A, skip, replay, and keep typing and motion safe', async () => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
@@ -308,123 +377,206 @@ test('browser: Meet Infie lesson completes, skips, replays, and keeps keyboard a
   const port = await listen(server)
   const browser = await chromium.launch({ executablePath: chromePath, headless: true })
   const pageErrors = []
-  const url = `http://127.0.0.1:${port}/index.html`
+  const url = `http://127.0.0.1:${port}/index.html?surface=messages`
   const posted = async (page) => page.evaluate(() => window.__posted.map((raw) => JSON.parse(raw).type))
+  const shotDir = process.env.SPATIAL_SHOT_DIR
+  const shot = async (page, name) => {
+    if (shotDir) await page.screenshot({ path: path.join(shotDir, name), omitBackground: true })
+  }
+  const stepOf = (page) => page.evaluate(() => window.__host.stepId)
+  // The panel treats two continues within 400 ms as one press, so space presses like a person.
+  const pressA = async (page) => {
+    await page.waitForTimeout(450)
+    return page.evaluate(() => window.__pressA())
+  }
+  const assertOpaque = async (page, where) => {
+    assert.deepEqual(await maskedAlphaOffenders(page), [], `masked alpha offenders at ${where}`)
+  }
+  const assertFits = async (page, where) => {
+    const fit = await page.evaluate(() => {
+      const meta = document.querySelector('.floating-meta')
+      const nav = document.querySelector('.floating-nav')
+      const lesson = document.querySelector('.floating-lesson')
+      return {
+        meta: meta.getBoundingClientRect().right <= window.innerWidth,
+        nav: [...nav.children].every((el) => el.getBoundingClientRect().right <= window.innerWidth),
+        height: lesson.scrollHeight <= window.innerHeight,
+        // No message is cut off at the top of the stack.
+        messages: (() => {
+          const stack = document.querySelector('.floating-stack').getBoundingClientRect()
+          return [...document.querySelectorAll('.floating-message')].every((el) => {
+            const r = el.getBoundingClientRect()
+            return r.top >= stack.top - 0.5 && r.bottom <= stack.bottom + 0.5
+          })
+        })(),
+      }
+    })
+    assert.deepEqual(fit, { meta: true, nav: true, height: true, messages: true }, `layout overflow at ${where}`)
+  }
   try {
-    const context = await browser.newContext({ viewport: { width: 532, height: 395 } })
+    // The messages panel: 0.52 x 0.42 m at 760 dp per meter.
+    const context = await browser.newContext({ viewport: { width: 395, height: 319 } })
 
-    // First run: the full lesson, then Home.
+    // First run: the full lesson by pointer and by the controller's A.
     const page = await context.newPage()
     page.on('pageerror', (err) => pageErrors.push(err.message))
     await page.addInitScript(installMockHost, { status: 'none' })
     await page.goto(url, { waitUntil: 'networkidle' })
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.surface), 'messages')
     const lesson = page.getByRole('region', { name: 'Meet Infie' })
     await lesson.waitFor()
-    await page.getByText("I'm your orchestrator, coordinator, question-answerer, and maybe friend.", { exact: false }).waitFor()
-    assert.equal(await page.locator('.depth').textContent(), 'Meet Infie')
-    assert.equal(await page.locator('.level-pill').textContent(), 'Lvl. 0')
+    // Independent messages, no panel chrome: no header, brand, or Home.
+    assert.equal(await page.locator('header').count(), 0)
+    assert.equal(await page.locator('.spatial-panel').count(), 0)
+    assert.equal(await page.getByText('Hey! Infie here', { exact: false }).count(), 0)
+    assert.match(await page.locator('.floating-step').textContent(), /Meet Infie · 1 of 5/)
     assert.equal(await page.getByRole('button', { name: 'Back' }).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Skip tutorial' }).count(), 1)
-    assert.equal(await page.getByLabel('Step 1 of 6').count(), 1)
-    // The header fits the 0.70 m panel without overflow.
-    assert.equal(await page.evaluate(() => {
-      const header = document.querySelector('header')
-      return header.scrollWidth <= header.clientWidth
-    }), true)
-    const next = page.getByRole('button', { name: 'Continue' })
-    await next.click()
+    // Screen readers get the whole line at once while it reveals.
+    const intro = "I'm your orchestrator, coordinator, question-answerer, and maybe friend."
+    assert.ok((await page.locator('[role="status"]').first().textContent()).includes(intro))
+    assert.equal(await page.locator('[data-slot="infie-message"]').count(), 1)
+    // Like desktop, Continue appears once the text is shown. A press finishes the text first.
+    assert.equal(await page.getByRole('button', { name: /Continue/ }).count(), 0)
+    assert.equal(await pressA(page), true)
+    const next = page.getByRole('button', { name: /Continue/ })
+    await next.waitFor()
+    assert.ok((await page.locator('[data-revealed-text]').textContent()).includes(intro))
+    assert.equal(await stepOf(page), 'intro')
+    // Continue shows the Quest A button and says so to screen readers.
+    assert.equal(await next.locator('.a-badge').textContent(), 'A')
+    assert.equal(await next.getAttribute('aria-describedby'), 'floating-a-hint')
+    assert.match(await page.locator('#floating-a-hint').textContent(), /press A on the right controller/)
+    await assertOpaque(page, 'intro')
+    await assertFits(page, 'intro')
+    await shot(page, '10-messages-intro.png')
 
-    // Facing: Continue waits for the host to confirm a real recenter.
-    await page.getByText('use Recenter', { exact: false }).waitFor()
-    assert.equal(await page.locator('.recenter').getAttribute('data-highlight'), 'true')
-    assert.equal(await next.isDisabled(), true)
+    // A advances exactly like the visible button. A click and an A press together count once.
+    await page.evaluate(() => {
+      document.querySelector('.floating-button--continue').click()
+      window.__pressA()
+    })
+    await page.waitForFunction(() => window.__host.stepId === 'targeting')
+    assert.equal((await posted(page)).filter((type) => type === 'onboarding.next').length, 1)
+    // There is no recenter step or gate; Recenter stays available as a control.
+    assert.equal(await page.getByText('use Recenter', { exact: false }).count(), 0)
     await page.getByRole('button', { name: 'Recenter' }).click()
-    await page.waitForFunction(() => !document.querySelector('.nav-button--primary').disabled)
-    assert.equal(await page.locator('.recenter').getAttribute('data-highlight'), 'false')
-    await next.click()
+    assert.ok((await posted(page)).includes('layout.recenter'))
+    assert.equal(await stepOf(page), 'targeting')
 
-    // Targeting: select the glowing target with the pointer.
-    await page.getByText('Point at the glowing button', { exact: false }).waitFor()
+    // Targeting: Continue and A both wait for the target to be selected by pointer.
+    await page.locator('[data-slot="infie-message"]', { hasText: 'Point at the glowing button' }).waitFor()
+    await pressA(page)
+    await next.waitFor()
     assert.equal(await next.isDisabled(), true)
+    await pressA(page)
+    assert.equal(await stepOf(page), 'targeting')
     await page.getByRole('button', { name: 'Select me' }).click()
     await page.getByRole('button', { name: 'Selected' }).waitFor()
     assert.equal(await next.isDisabled(), false)
+    await assertOpaque(page, 'targeting selected')
+    await assertFits(page, 'targeting')
+    await shot(page, '11-messages-target.png')
 
-    // Back keeps earned gates; Next returns.
+    // Back keeps the earned gate; the pointer Continue returns.
     await page.getByRole('button', { name: 'Back' }).click()
-    await page.getByText('use Recenter', { exact: false }).waitFor()
-    assert.equal(await next.isDisabled(), false)
+    await page.waitForFunction(() => window.__host.stepId === 'intro')
+    await page.locator('.floating-step', { hasText: '1 of 5' }).waitFor()
+    await pressA(page)
+    await page.waitForTimeout(450)
     await next.click()
     await page.getByRole('button', { name: 'Selected' }).waitFor()
-    await next.click()
+    // The target only shows once the line is revealed, so this A press continues.
+    await pressA(page)
+    await page.waitForFunction(() => window.__host.stepId === 'chat')
 
-    // Chat: the real composer posts chat.submit and blurs afterwards.
-    await page.getByText('Here you can talk with me about whatever you want', { exact: false }).waitFor()
+    // Chat: the composer works with the headset keyboard; A never interrupts typing.
+    await page.locator('[data-slot="infie-message"]', { hasText: 'Here you can talk with me about whatever you want' }).waitFor()
+    // The composer appears once the line has revealed on its own.
     const input = page.getByLabel('Talk to Infie')
     await input.click()
+    assert.equal(await stepOf(page), 'chat')
     await input.fill('Hi from the lesson')
+    await pressA(page)
+    assert.equal(await stepOf(page), 'chat')
+    assert.equal(await input.inputValue(), 'Hi from the lesson')
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Talk to Infie')
     await input.press('Enter')
     await page.getByText('Hi from the lesson').waitFor()
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY')
+    assert.match(await lesson.textContent(), /Infie is not connected yet/)
+    await assertOpaque(page, 'chat')
+    await assertFits(page, 'chat')
+    await shot(page, '12-messages-chat.png')
     // A host-driven step change ends any edit in progress.
     await input.click()
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Talk to Infie')
     await page.evaluate(() => { window.__host.stepId = 'windows'; window.__publish() })
-    await page.getByText("Grabbing and moving windows isn't available yet.", { exact: false }).waitFor()
+    await page.locator('[data-slot="infie-message"]', { hasText: "Grabbing and moving windows isn't available yet." }).waitFor()
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY')
-    // Nothing claims a grab happened.
     const windowsText = await lesson.textContent()
+    // Earlier lines stay above as dimmed history, like desktop, as far as they fit.
+    await next.waitFor()
+    assert.ok((await page.locator('[data-slot="infie-message-history"]').count()) >= 1)
+    assert.ok((await page.locator('[data-slot="infie-message-history"]').last().textContent()).includes('Here you can talk with me'))
     assert.doesNotMatch(windowsText, /grabbed|moved it|you did it/i)
     assert.equal(await page.getByLabel('Talk to Infie').count(), 0)
-    await next.click()
+    await next.waitFor()
+    await pressA(page)
+    await page.waitForFunction(() => window.__host.stepId === 'enter-home')
 
-    // Enter Home: the first level appears with B21 and is stored on completion.
-    await page.getByText("There's your first level.", { exact: false }).waitFor()
+    // Enter Home: B21 with the first level; A finishes the lesson, then the host shows Home.
+    await page.locator('[data-slot="infie-message"]', { hasText: "There's your first level." }).waitFor()
+    await pressA(page)
+    const enterHome = page.getByRole('button', { name: /Enter Home/ })
+    await enterHome.waitFor()
+    assert.equal(await enterHome.locator('.a-badge').textContent(), 'A')
     assert.equal(await page.locator('.level-pill').textContent(), 'Lvl. 1')
     assert.equal(await page.locator('.level-pill').getAttribute('data-earned'), 'true')
-    await page.getByRole('button', { name: 'Enter Home' }).click()
-    await page.getByText('Hey! Infie here', { exact: false }).waitFor()
-    assert.equal(await page.locator('.depth').textContent(), 'Home')
-    assert.equal(await page.locator('.level-pill').textContent(), 'Lvl. 1')
+    await assertOpaque(page, 'enter-home')
+    await assertFits(page, 'enter-home')
+    await shot(page, '13-messages-enter-home.png')
+    await pressA(page)
+    await page.waitForFunction(() => window.__host.mode === 'home')
     assert.equal(await page.evaluate(() => window.__host.status), 'completed')
     assert.ok((await posted(page)).includes('onboarding.complete'))
+    // Once Home shows, this surface draws nothing and A is no longer forwarded.
+    await lesson.waitFor({ state: 'detached' })
+    assert.equal(await page.evaluate(() => document.querySelector('.floating-surface').children.length), 0)
+    assert.equal(await pressA(page), false)
 
-    // Replay: same lesson, Exit tutorial instead of Skip, level stays.
-    await page.getByRole('button', { name: 'Replay Meet Infie' }).click()
-    await page.getByRole('button', { name: 'Exit tutorial' }).waitFor()
-    assert.equal(await page.locator('.level-pill').textContent(), 'Lvl. 1')
-    await page.getByRole('button', { name: 'Exit tutorial' }).click()
-    await page.getByRole('button', { name: 'Replay Meet Infie' }).waitFor()
-    assert.equal(await page.evaluate(() => ({ status: window.__host.status, level: window.__host.level })).then(JSON.stringify), JSON.stringify({ status: 'completed', level: 1 }))
+    // A later sign-in starts the lesson again as a replay: Exit tutorial, level kept.
+    const replayPage = await context.newPage()
+    replayPage.on('pageerror', (err) => pageErrors.push(err.message))
+    await replayPage.addInitScript(installMockHost, { status: 'completed', reducedMotion: true })
+    await replayPage.goto(url, { waitUntil: 'networkidle' })
+    await replayPage.getByRole('button', { name: 'Exit tutorial' }).waitFor()
+    assert.equal(await replayPage.getByRole('button', { name: 'Skip tutorial' }).count(), 0)
+    // Reduced motion: the whole line and Continue appear at once, with no animation.
+    assert.ok((await replayPage.locator('[data-revealed-text]').textContent()).includes(intro))
+    await replayPage.getByRole('button', { name: /Continue/ }).waitFor()
+    assert.equal(await replayPage.locator('.floating-surface').getAttribute('data-reduced-motion'), 'true')
+    assert.equal(await replayPage.locator('.floating-message').first().evaluate((el) => getComputedStyle(el).animationName), 'none')
+    const toggle = replayPage.getByRole('button', { name: 'Reduce motion' })
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+    await toggle.click()
+    await replayPage.waitForFunction(() => document.querySelector('.floating-surface').dataset.reducedMotion === 'false')
+    const prefs = await replayPage.evaluate(() => window.__posted.map((raw) => JSON.parse(raw)).filter((m) => m.type === 'prefs.reducedMotion'))
+    assert.deepEqual(prefs, [{ version: 1, type: 'prefs.reducedMotion', value: 'motion' }])
+    await replayPage.getByRole('button', { name: 'Exit tutorial' }).click()
+    await replayPage.waitForFunction(() => window.__host.mode === 'home')
+    assert.equal(await replayPage.evaluate(() => JSON.stringify({ status: window.__host.status, level: window.__host.level })), JSON.stringify({ status: 'completed', level: 1 }))
 
-    // Skip on first run: Home at level 0, lesson still available.
+    // Skip on first run: Home at level 0.
     const skipPage = await context.newPage()
     skipPage.on('pageerror', (err) => pageErrors.push(err.message))
     await skipPage.addInitScript(installMockHost, { status: 'none' })
     await skipPage.goto(url, { waitUntil: 'networkidle' })
     await skipPage.getByRole('button', { name: 'Skip tutorial' }).click()
-    await skipPage.getByText('Hey! Infie here', { exact: false }).waitFor()
-    assert.equal(await skipPage.locator('.level-pill').textContent(), 'Lvl. 0')
-    assert.equal(await skipPage.getByRole('button', { name: 'Meet Infie' }).count(), 1)
+    await skipPage.waitForFunction(() => window.__host.mode === 'home')
     assert.equal(await skipPage.evaluate(() => window.__host.status), 'skipped')
 
-    // Reduced motion: host state drives the page; the toggle posts the preference.
-    const motionPage = await context.newPage()
-    motionPage.on('pageerror', (err) => pageErrors.push(err.message))
-    await motionPage.addInitScript(installMockHost, { status: 'none', reducedMotion: true })
-    await motionPage.goto(url, { waitUntil: 'networkidle' })
-    await motionPage.getByRole('region', { name: 'Meet Infie' }).waitFor()
-    assert.equal(await motionPage.locator('.spatial-panel').getAttribute('data-reduced-motion'), 'true')
-    assert.equal(await motionPage.locator('.bubble.speech').evaluate((el) => getComputedStyle(el).animationName), 'none')
-    const toggle = motionPage.getByRole('button', { name: 'Reduce motion' })
-    assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
-    await toggle.click()
-    await motionPage.waitForFunction(() => document.querySelector('.spatial-panel').dataset.reducedMotion === 'false')
-    const prefs = await motionPage.evaluate(() => window.__posted.map((raw) => JSON.parse(raw)).filter((m) => m.type === 'prefs.reducedMotion'))
-    assert.deepEqual(prefs, [{ version: 1, type: 'prefs.reducedMotion', value: 'motion' }])
-
     // No developer-facing copy in any lesson step.
-    const lessonCopy = (await motionPage.getByRole('region', { name: 'Meet Infie' }).textContent()) + windowsText
+    const lessonCopy = windowsText + (await page.locator('body').textContent())
     for (const forbidden of ['Spatial Home Proof', 'Meta Spatial SDK', 'OpenXR', 'Viro', 'layer slots', 'Submitted:']) {
       assert.equal(lessonCopy.includes(forbidden), false)
     }
@@ -435,7 +587,7 @@ test('browser: Meet Infie lesson completes, skips, replays, and keeps keyboard a
   }
 })
 
-test('browser: sign-in entrance is prefilled, explains account creation, and reveals the tutorial after the host entrance', async () => {
+test('browser: sign-in entrance is prefilled, explains account creation, always starts the lesson, and shows the full Home panel at the end', async () => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
@@ -452,7 +604,7 @@ test('browser: sign-in entrance is prefilled, explains account creation, and rev
     const context = await browser.newContext({ viewport: { width: 532, height: 395 } })
     const page = await context.newPage()
     page.on('pageerror', (err) => pageErrors.push(err.message))
-    await page.addInitScript(installMockHost, { status: 'none', stage: 'sign-in', revealDelayMs: 400 })
+    await page.addInitScript(installMockHost, { status: 'completed', stage: 'sign-in', revealDelayMs: 400 })
     await page.goto(url, { waitUntil: 'networkidle' })
 
     // Entrance: the prototype's sign-in copy, prefilled with the demo account.
@@ -506,35 +658,62 @@ test('browser: sign-in entrance is prefilled, explains account creation, and rev
     await shot(page, '03-sign-in-rejected.png')
     // Lesson commands are refused before sign-in.
     await page.evaluate(() => window.i2Host.postMessage(JSON.stringify({ version: 1, type: 'onboarding.skip' })))
-    assert.equal(await page.evaluate(() => window.__host.status), 'none')
+    assert.equal(await page.evaluate(() => window.__host.mode), 'meet-infie')
     // Editing clears the error, as in the prototype.
     await page.getByLabel('Password').fill('password')
     assert.equal(await alert.count(), 0)
 
-    // Sign in: the panel hides for the entrance, then fades in with the lesson.
+    // Sign in: the panel hides for the entrance. The lesson always follows, even after an
+    // earlier completion, on the separate messages surface; this panel stays hidden then.
     await page.getByRole('button', { name: /Sign In/ }).click()
     await page.waitForFunction(() => document.querySelector('.spatial-panel').dataset.stage === 'entrance')
     assert.equal(await page.locator('.spatial-panel').evaluate((el) => getComputedStyle(el).opacity), '0')
     const signInMessages = await page.evaluate(() => window.__posted.map((raw) => JSON.parse(raw)).filter((m) => m.type === 'auth.signIn'))
     assert.deepEqual(signInMessages.at(-1), { version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })
     await page.waitForFunction(() => document.querySelector('.spatial-panel').dataset.stage === 'ready')
+    assert.equal(await page.locator('.spatial-panel').getAttribute('data-experience'), 'meet-infie')
+    assert.equal(await page.locator('.spatial-panel').getAttribute('data-reveal'), 'false')
+    assert.equal(await page.getByLabel('Talk to Infie').count(), 0)
+    assert.equal(await page.getByRole('button', { name: /Continue/ }).count(), 0)
+
+    // The lesson ends: the full Home panel fades in once.
+    for (const type of ['onboarding.next', 'onboarding.target', 'onboarding.next', 'onboarding.next', 'onboarding.next', 'onboarding.complete']) {
+      await page.evaluate((t) => window.i2Host.postMessage(JSON.stringify({ version: 1, type: t })), type)
+    }
+    await page.getByText('Hey! Infie here', { exact: false }).waitFor()
     assert.equal(await page.locator('.spatial-panel').getAttribute('data-reveal'), 'true')
     assert.equal(await page.locator('.spatial-panel').evaluate((el) => getComputedStyle(el).animationName), 'panel-reveal')
-    await page.getByRole('region', { name: 'Meet Infie' }).waitFor()
-    await page.getByText("I'm your orchestrator, coordinator, question-answerer, and maybe friend.", { exact: false }).waitFor()
-    assert.equal(await page.getByLabel('Step 1 of 6').count(), 1)
+    assert.equal(await page.locator('.depth').textContent(), 'Home')
+    assert.equal(await page.locator('.level-pill').textContent(), 'Lvl. 1')
+    assert.equal(await page.getByRole('button', { name: 'Replay Meet Infie' }).count(), 1)
+    await page.getByLabel('Talk to Infie').waitFor()
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.spatial-panel')).opacity === '1')
-    await shot(page, '04-tutorial-after-entrance.png')
-    // The tutorial continues as before.
-    await page.getByRole('button', { name: 'Continue' }).click()
-    await page.getByText('use Recenter', { exact: false }).waitFor()
+    await shot(page, '04-home-after-lesson.png')
 
-    // Reduced motion: no reveal animation after the entrance.
+    // The messages surface during sign-in and the entrance draws nothing, then shows the lesson.
+    const messagesPage = await context.newPage()
+    messagesPage.on('pageerror', (err) => pageErrors.push(err.message))
+    await messagesPage.addInitScript(installMockHost, { status: 'completed', stage: 'sign-in', revealDelayMs: 300 })
+    await messagesPage.goto(`${url}?surface=messages`, { waitUntil: 'networkidle' })
+    assert.equal(await messagesPage.evaluate(() => document.querySelector('.floating-surface').children.length), 0)
+    assert.equal(await messagesPage.evaluate(() => window.__pressA()), false)
+    await messagesPage.evaluate(() => window.i2Host.postMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })))
+    await messagesPage.waitForFunction(() => document.querySelector('.floating-surface').dataset.stage === 'entrance')
+    assert.equal(await messagesPage.evaluate(() => document.querySelector('.floating-surface').children.length), 0)
+    await messagesPage.getByRole('region', { name: 'Meet Infie' }).waitFor()
+    await messagesPage.getByRole('button', { name: 'Exit tutorial' }).waitFor()
+
+    // Reduced motion: no reveal animation when Home appears.
     const calm = await context.newPage()
     calm.on('pageerror', (err) => pageErrors.push(err.message))
     await calm.addInitScript(installMockHost, { status: 'completed', stage: 'sign-in', reducedMotion: true })
     await calm.goto(url, { waitUntil: 'networkidle' })
     await calm.getByRole('button', { name: /Sign In/ }).click()
+    await calm.waitForFunction(() => {
+      const panel = document.querySelector('.spatial-panel')
+      return panel.dataset.stage === 'ready' && panel.dataset.experience === 'meet-infie'
+    })
+    await calm.evaluate(() => window.i2Host.postMessage(JSON.stringify({ version: 1, type: 'onboarding.skip' })))
     await calm.getByText('Hey! Infie here', { exact: false }).waitFor()
     assert.equal(await calm.locator('.spatial-panel').getAttribute('data-reveal'), 'false')
     assert.equal(await calm.locator('.spatial-panel').evaluate((el) => getComputedStyle(el).animationName), 'none')
