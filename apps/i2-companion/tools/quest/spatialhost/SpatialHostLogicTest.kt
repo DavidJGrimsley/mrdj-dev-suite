@@ -305,12 +305,56 @@ class SpatialHostLogicTest {
     assertFalse(state.next())
     assertFalse(state.skip())
 
-    // Every sign-in starts the lesson again. After a completion it is a replay.
-    val relaunched = MeetInfieState(saved.last()) {}
+    // After a completion, a later sign-in reaches Home without running the lesson.
+    val relaunchWrites = ArrayList<PersistedOnboarding>()
+    val relaunched = MeetInfieState(saved.last()) { relaunchWrites.add(it) }
+    assertEquals(ExperienceMode.HOME, relaunched.mode)
+    assertFalse(relaunched.replay)
+    assertEquals(1, relaunched.persisted.level)
+    assertEquals(MeetInfieStatus.COMPLETED, relaunched.persisted.status)
+    assertTrue(relaunched.acceptsChat())
+    assertFalse(relaunched.next())
+    assertFalse(relaunched.skip())
+    assertFalse(relaunched.complete())
+    // Replay is still there, runs as a replay, and stores nothing new.
+    assertTrue(relaunched.startReplay())
     assertEquals(ExperienceMode.MEET_INFIE, relaunched.mode)
     assertEquals(MeetInfieSteps.FIRST, relaunched.stepId)
     assertTrue(relaunched.replay)
+    walkToEnd(relaunched)
+    assertTrue(relaunched.complete())
+    assertEquals(ExperienceMode.HOME, relaunched.mode)
+    assertTrue(relaunchWrites.isEmpty())
     assertEquals(1, relaunched.persisted.level)
+  }
+
+  @Test
+  fun meetInfieStartsOnlyForFirstTimeUsersAfterSignIn() {
+    // Never seen: the lesson, as a first run.
+    val fresh = MeetInfieState(PersistedOnboarding()) {}
+    assertEquals(ExperienceMode.MEET_INFIE, fresh.mode)
+    assertEquals(MeetInfieSteps.FIRST, fresh.stepId)
+    assertFalse(fresh.replay)
+    assertEquals("meet-infie", fresh.experienceJson(reducedMotion = false).getString("mode"))
+
+    // Stored completion or skip, read back through the persistence path: Home.
+    for ((status, level) in listOf("completed" to 1, "skipped" to 0)) {
+      val stored = PersistedOnboarding.fromStored(SpatialHostConfig.PREFS_SCHEMA, status, level, "reduce")
+      val state = MeetInfieState(stored) {}
+      assertEquals(ExperienceMode.HOME, state.mode)
+      assertFalse(state.replay)
+      assertEquals(level, state.persisted.level)
+      assertEquals(MotionPreference.REDUCE, state.persisted.motion)
+      val experience = state.experienceJson(reducedMotion = true)
+      assertEquals("home", experience.getString("mode"))
+      assertEquals(status, experience.getString("status"))
+      assertEquals(level, experience.getInt("level"))
+      assertFalse(experience.getBoolean("replay"))
+    }
+
+    // An unknown schema or status counts as never seen, so the lesson runs.
+    assertEquals(ExperienceMode.MEET_INFIE, MeetInfieState(PersistedOnboarding.fromStored(0, "completed", 1, null)) {}.mode)
+    assertEquals(ExperienceMode.MEET_INFIE, MeetInfieState(PersistedOnboarding.fromStored(1, "bogus", 1, null)) {}.mode)
   }
 
   @Test
@@ -341,11 +385,15 @@ class SpatialHostLogicTest {
     assertEquals(1, state.persisted.level)
     assertEquals(MeetInfieStatus.COMPLETED, state.persisted.status)
 
-    // A relaunch after a first-run skip also starts the lesson, as a replay that
-    // can still award the first level on finishing.
+    // A relaunch after a first-run skip lands in Home at level 0. Replay there can
+    // still award the first level on finishing.
     val afterSkip = ArrayList<PersistedOnboarding>()
     val skipped = MeetInfieState(PersistedOnboarding(MeetInfieStatus.SKIPPED, 0)) { afterSkip.add(it) }
-    assertEquals(ExperienceMode.MEET_INFIE, skipped.mode)
+    assertEquals(ExperienceMode.HOME, skipped.mode)
+    assertFalse(skipped.replay)
+    assertEquals(0, skipped.persisted.level)
+    assertTrue(afterSkip.isEmpty())
+    assertTrue(skipped.startReplay())
     assertTrue(skipped.replay)
     walkToEnd(skipped)
     assertTrue(skipped.complete())

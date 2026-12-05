@@ -385,8 +385,9 @@ internal data class PersistedOnboarding(
  * Authoritative Meet Infie state. Mirrors desktop finishTutorial: only the first
  * completion awards level 1; skipping or leaving a replay never changes the level.
  *
- * For now every sign-in starts in the lesson, whatever was stored. After an
- * earlier finish or skip it runs as a replay, so it awards nothing new.
+ * A sign-in starts the lesson only the first time. Once it was finished or skipped,
+ * sign-in lands in Home; Replay there runs it again as a replay that awards
+ * nothing new (except a first level after a skip).
  */
 internal class MeetInfieState(
   initial: PersistedOnboarding,
@@ -394,11 +395,12 @@ internal class MeetInfieState(
 ) {
   var persisted: PersistedOnboarding = initial
     private set
-  var mode: ExperienceMode = ExperienceMode.MEET_INFIE
+  var mode: ExperienceMode =
+    if (initial.status == MeetInfieStatus.NONE) ExperienceMode.MEET_INFIE else ExperienceMode.HOME
     private set
   var stepId: String = MeetInfieSteps.FIRST
     private set
-  var replay: Boolean = initial.status != MeetInfieStatus.NONE
+  var replay: Boolean = false
     private set
   var targeted: Boolean = false
     private set

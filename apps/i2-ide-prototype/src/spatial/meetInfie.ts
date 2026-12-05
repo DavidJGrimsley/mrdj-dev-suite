@@ -1,4 +1,3 @@
-import { B07_ORCHESTRATOR_LINE } from "../app/onboarding/onboardingTiming";
 import { MEET_INFIE_STEP_IDS, type ExperienceState, type MeetInfieStepId } from "./contracts";
 
 /**
@@ -25,6 +24,9 @@ export type MeetInfieStep = {
    */
   interactive: boolean;
 };
+
+/** VR-only: the lesson's opening line. Desktop B07 is unchanged. */
+export const INTRO_LINE = "Hey it's nice to see you again, Null.";
 
 /** B12, first sentence: the Home conversation introduction. */
 export const CHAT_INTRO_LINE =
@@ -73,7 +75,7 @@ export function finishAwardsLevel(experience: ExperienceState): boolean {
 export function stepLines(experience: ExperienceState): string[] {
   switch (experience.stepId) {
     case "intro":
-      return [B07_ORCHESTRATOR_LINE];
+      return [INTRO_LINE];
     case "targeting":
       return [TARGET_LINE];
     case "chat":

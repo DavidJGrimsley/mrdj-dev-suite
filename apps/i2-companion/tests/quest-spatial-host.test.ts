@@ -475,9 +475,17 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /InfieEntrance\.stand\(session\.entranceSeconds, reduced, anchor, live\)/);
   assert.match(logic, /val ORBIT_SWEEP_RAD = 2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
   assert.match(logic, /const val MIN_HEAD_CLEARANCE_M = /);
-  // Always the lesson after sign-in; a prior finish only makes it a replay.
-  assert.match(logic, /var mode: ExperienceMode = ExperienceMode\.MEET_INFIE\n/);
-  assert.match(logic, /var replay: Boolean = initial\.status != MeetInfieStatus\.NONE/);
+  // The lesson follows sign-in only for a first-time user; a stored finish or skip opens
+  // Home, where Replay (startReplay) runs it again as a replay.
+  assert.match(
+    logic,
+    /var mode: ExperienceMode =\r?\n\s+if \(initial\.status == MeetInfieStatus\.NONE\) ExperienceMode\.MEET_INFIE else ExperienceMode\.HOME\r?\n/
+  );
+  assert.match(logic, /var replay: Boolean = false\r?\n/);
+  assert.match(
+    logic,
+    /fun startReplay\(\): Boolean \{\r?\n\s+if \(mode != ExperienceMode\.HOME\) return false/
+  );
   assert.doesNotMatch(logic, /StepGate\.RECENTER|"facing"|noteRecentered/);
   assert.doesNotMatch(activity, /noteRecentered/);
   // The floating messages: a second mesh panel, no glass, MASKED cutout, A left to the host.
@@ -622,7 +630,13 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     meetInfieTs,
     /\{ id: "windows", gate: "none", activity: "none", interactive: false \}/
   );
-  assert.match(meetInfieTs, /B07_ORCHESTRATOR_LINE/);
+  // The lesson opens with this exact line, not desktop B07.
+  assert.match(
+    meetInfieTs,
+    /export const INTRO_LINE = "Hey it's nice to see you again, Null\.";\r?\n/
+  );
+  assert.match(meetInfieTs, /case "intro":\r?\n\s+return \[INTRO_LINE\];/);
+  assert.doesNotMatch(meetInfieTs, /B07_ORCHESTRATOR_LINE/);
   assert.doesNotMatch(meetInfieTs, /RECENTER_LINE|"facing"/);
   // The panel acts on the host's A like its visible Continue, never while typing.
   assert.match(panelTsx, /parseHostInput\(event\.data\)/);

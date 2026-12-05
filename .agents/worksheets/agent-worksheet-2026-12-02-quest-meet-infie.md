@@ -358,3 +358,37 @@ Council ×1 is complete: Round 0 had three independent seats and Round 1 had two
 - `40b9bf1` "Run Meet Infie as floating messages with an orbit entrance and controller A", on top of `4bb546a`. `git diff --check` and `mds doctor --fast apps/i2-companion` (95, 0 errors) were run immediately before.
 - Pushed `feat/quest-meet-infie` to `origin` (`4bb546a..40b9bf1`).
 - Draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97): title and body updated for session 3. It is still OPEN and a draft, with head `40b9bf1` and base `i2-companion`. Not merged or published.
+
+## Session 4 (2026-12-05): returning users land in Home; new opening line
+
+- Owner: Anthropic Claude Opus 5.5 (`claude-opus-5-5`, Claude Code) via Jam Session, sole writer in this worktree. The user's request for this task explicitly permits Claude and OpenAI, superseding the earlier OpenAI restriction. No other agent was started. Not committed, pushed or merged; left for coordinated independent review.
+- Request: (1) after a stored completion **or** skip, sign-in reaches Home without running the lesson; first-time users still get it and Replay stays available. (2) The opening tutorial line becomes exactly `Hey it's nice to see you again, Null.`
+
+### What changed
+- `SpatialHostLogic.kt` `MeetInfieState`: starts in `MEET_INFIE` only when the stored status is `none` (including unknown schema or status), otherwise in `HOME`; `replay` starts `false`. Completion, skip, level, `startReplay` and persistence are unchanged. The activity already maps `READY` + Home to the Home layout, so it needed no change; the entrance still plays.
+- `meetInfie.ts`: new `INTRO_LINE` used for the `intro` step instead of desktop B07 (B07 itself is untouched).
+- `panel.tsx`: the main panel's one-time fade also runs on `entrance → ready` straight into Home (it previously ran only when a lesson ended), so returning users do not see Home snap in. Reduced motion still skips it.
+- Tests:
+  - Kotlin: 19 JVM tests (1 new: first run vs stored `completed`/`skipped` through `fromStored`, motion kept, unknown schema/status → lesson; updated: relaunch after completion/skip lands in Home, Replay runs as a replay with no new writes, skip-then-replay still awards level 1).
+  - `quest-spatial-host.test.ts`: source contract for the new start mode, `replay = false`, `startReplay` guard, exact `INTRO_LINE` and no B07.
+  - `spatial-panel.test.mjs`: the mock host mirrors the new start mode. Covered: exact intro copy on first run and replay; returning completed user (entrance → Home fade, Lvl. 1, no lesson commands, messages surface empty, A not forwarded, Replay keeps level); first-time user still gets the lesson and the end fade; returning skipped user (Home, Lvl. 0, "Meet Infie" replay); reduced motion (no fade). "A finishes the reveal" moved to the longer targeting line because the new intro reveals in ~0.7 s.
+
+### Commands and results (2026-12-05)
+- Prototype: `npm run build:spatial` pass; `node --test scripts/__tests__/spatial-panel.test.mjs` 4/4 on three consecutive runs (first run had 2 failures from test timing, fixed in the tests).
+- Companion: `npm run typecheck` pass; `npm run test:unit` 35/35; `npm run lint` 0 errors / 10 existing warnings (after Prettier on the test file).
+- `QUEST_BUILD=1 EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform android --no-install`: pass, sources synced. `gradlew :app:testSpatialhostUnitTest -I ../tools/quest/short-cmake.gradle`: BUILD SUCCESSFUL, 19/19. APKs were not rebuilt (F: 2.4 GB free).
+- `git diff --check`: clean. `mds doctor --fast`: companion 95, 0 errors, 1 warning; prototype 65, 0 errors, 7 warnings (all existing).
+
+### Device evidence
+- None. No APK was built or installed; nothing was run on the Quest. Unverified on headset: returning user after a cold start reaches Home after the entrance; Replay from Home; first-time lesson with the new line.
+
+### Review fix (2026-12-05, after the OpenAI review)
+- Finding: once the Home fade finished, `reveal` stayed `true`; turning reduced motion on then off reapplied `panel-reveal` and briefly hid Home. The same applied to the older lesson-end fade.
+- Fix (`panel.tsx` only): `onAnimationEnd` on the main panel clears `reveal` when its own `panel-reveal` ends, and a snapshot with reduced motion clears it too (a removed animation never fires `animationend`). When and how the fade starts is unchanged.
+- Tests (`spatial-panel.test.mjs`): a `MutationObserver` records each fade start and its animation, so the checks no longer race the 0.6 s fade. New checks:
+  - a returning user's Home settles with `data-reveal="false"`, `animation: none` and opacity 1;
+  - toggling Reduce motion on and off after that never drops opacity below 1 (sampled every frame) and starts no second fade;
+  - turning reduced motion on during the first-run fade cancels it for good;
+  - ending a replay still fades Home once more.
+- Negative control: with the fix removed, the sign-in test fails, first at the settle wait and, with that wait relaxed, at the post-toggle `data-reveal` check (`'true'`).
+- Results: `build:spatial` pass; panel tests 4/4 on three runs; companion typecheck pass, `test:unit` 35/35; prototype `tsc` has no `src/spatial` errors; `git diff --check` clean; `mds doctor --fast` companion 95 / 0 errors / 1 warning, prototype 65 / 0 errors / 7 warnings. No Kotlin change, so the 19/19 JVM run still stands. No device evidence.

@@ -574,16 +574,20 @@ function SpatialPanel() {
         const previousMode = lastMode.current;
         lastStage.current = snapshot.session.stage;
         lastMode.current = snapshot.experience.mode;
-        // The full panel fades in once when the lesson ends and Home appears.
+        // The full panel fades in once when Home appears: when the lesson ends, or
+        // straight after the entrance for someone who already finished or skipped it.
         if (
           SURFACE === "main" &&
           snapshot.session.stage === "ready" &&
-          previousMode === "meet-infie" &&
           snapshot.experience.mode === "home" &&
-          previous === "ready" &&
+          ((previous === "ready" && previousMode === "meet-infie") || previous === "entrance") &&
           !snapshot.experience.reducedMotion
         ) {
           setReveal(true);
+        } else if (snapshot.experience.reducedMotion) {
+          // Reduced motion removes the fade, so it never ends on its own; drop it here
+          // or turning motion back on would replay it and briefly hide Home.
+          setReveal(false);
         }
         setSignInPending(false);
         setState(snapshot);
@@ -731,6 +735,10 @@ function SpatialPanel() {
       data-reveal={reveal ? "true" : "false"}
       aria-busy={!state && !error}
       onFocusCapture={() => setFocused(true)}
+      onAnimationEnd={(event) => {
+        // The fade runs once; clear it so a later style change cannot restart it.
+        if (event.target === event.currentTarget && event.animationName === "panel-reveal") setReveal(false);
+      }}
     >
       {!signedIn ? (
         <SignInView
