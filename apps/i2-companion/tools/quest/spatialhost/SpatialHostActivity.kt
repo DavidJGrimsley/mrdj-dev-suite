@@ -40,6 +40,8 @@ import com.meta.spatial.core.SystemBase
 import com.meta.spatial.core.SystemDependencies
 import com.meta.spatial.core.SystemDependencyConfig
 import com.meta.spatial.core.Vector3
+import com.meta.spatial.core.Vector4
+import com.meta.spatial.isdk.IsdkCurvedPanel
 import com.meta.spatial.isdk.IsdkDefaultCursorSystem
 import com.meta.spatial.isdk.IsdkPanelDimensions
 import com.meta.spatial.isdk.IsdkSystem
@@ -47,16 +49,20 @@ import com.meta.spatial.runtime.AlphaMode
 import com.meta.spatial.runtime.BlendMode
 import com.meta.spatial.runtime.ButtonBits
 import com.meta.spatial.runtime.DepthWrite
+import com.meta.spatial.runtime.MaterialSidedness
 import com.meta.spatial.runtime.PanelConfigOptions
+import com.meta.spatial.runtime.PanelShapeType
+import com.meta.spatial.runtime.PointerEventType
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SceneMaterial
+import com.meta.spatial.runtime.SceneMesh
 import com.meta.spatial.runtime.SceneObject
-import com.meta.spatial.runtime.SortOrder
 import com.meta.spatial.toolkit.Animated
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.AvatarSystem
 import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.ControllerType
+import com.meta.spatial.toolkit.CylinderShapeOptions
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
 import com.meta.spatial.toolkit.Mesh
 import com.meta.spatial.toolkit.MeshCollision
@@ -99,16 +105,22 @@ import java.util.concurrent.atomic.AtomicBoolean
  * here and kept only for this activity's life. After sign-in, a 3D Infie fades in
  * from far away, comes closer while swirling, flows continuously into a full 360-degree
  * orbit around the viewer and lands left of center. This runs on every sign-in as normal
- * flow (replay = false; stored completion only prevents awarding level 1 twice). Then the
- * unified floating experience surface appears on her right — a transparent mesh panel
- * with no glass frame blended as premultiplied alpha ([SpatialHostConfig.MESSAGES_BLEND])
- * ordered below ISDK cursors via [SpatialHostConfig.PANEL_MESH_RENDER_ORDER] so the
- * controller ray dot stays cleanly in front of all bubbles and buttons. Tutorial and Home
- * share this exact surface, size, rolling 3-message history, and bottom control panel.
+ * flow (replay = false; stored completion only prevents awarding level 1 twice). Then two
+ * independent floating surfaces appear:
+ * - A flat transparent messages panel on Infie's right (`+18°`) holding her rolling
+ *   3-message stack and chat composer (`AlphaMode.PREMULTIPLIED`, no glass frame).
+ * - A centered (`0°`), low-FOV, subtly curved cylindrical control bar tilted upward at
+ *   direct hand-poke reach (`CylinderShapeOptions` + native ISDK `IsdkCurvedPanel` /
+ *   `PokeInteractable` + controller ray support), staying fixed to `stageAnchor` so
+ *   targets never drift underneath a reaching finger.
+ * Both surfaces share render order [SpatialHostConfig.PANEL_MESH_RENDER_ORDER] (`-1`,
+ * within SDK 0.15.0's documented `-3..+3` range) so ISDK cursors and lasers (order `0`)
+ * draw cleanly in front. Tutorial and Home share both surfaces seamlessly.
  *
- * The right controller's A button continues the lesson: the unified floating panel drops
- * A from its click buttons, and the host forwards each rising A press while the lesson
- * is active. System Meta-button recenter ([onRecenter]) repositions panels and Infie.
+ * The right controller's A button continues the lesson: both floating surfaces drop A
+ * from their click buttons, and the host debounces physical A and direct controls-bar
+ * Continue taps through one shared [ContinueButtonGate]. System Meta-button recenter
+ * ([onRecenter]) repositions all panels and Infie together.
  *
  * Meet Infie is an onboarding experience on this host, not a depth. Infie is her
  * own entity, never hittable, while the floating surface carries her speech and controls.
@@ -134,12 +146,14 @@ class SpatialHostActivity : AppSystemActivity() {
         "</body></html>"
   }
 
-  /** The two pages of the shared panel bundle. */
+  /** The three pages of the shared panel bundle. */
   private enum class Surface(val query: String, val background: Int) {
     /** Sign-in card, front and center. */
     MAIN("", PANEL_BACKGROUND),
-    /** Unified floating experience surface for both Meet Infie and Home. */
+    /** Floating conversation & composer surface beside Infie for both Meet Infie and Home. */
     MESSAGES("surface=messages&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
+    /** Independent centered, low-FOV, subtly curved tap-friendly control bar. */
+    CONTROLS("surface=controls&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
   }
 
   private class SurfaceViews {
@@ -153,6 +167,9 @@ class SpatialHostActivity : AppSystemActivity() {
   private data class ResolvedInfieMaterial(
     val material: SceneMaterial,
     val spec: InfieMaterials.Original,
+    val albedoAttrIdx: Int,
+    val emissiveAttrIdx: Int,
+    val alphaAttrIdx: Int,
   )
 
   /**
@@ -226,6 +243,55 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
+  /**
+   * Centered, low-FOV, subtly curved control bar using Meta Spatial SDK's native
+   * [CylinderShapeOptions] (which wires [IsdkCurvedPanel], [IsdkPanelDimensions],
+   * `CurvedPanelCompositeSurface`, and direct hand poke via [IsdkSystem]).
+   *
+   * Note: Spatial SDK 0.15.0's default `PanelShapeConfig.cylinderMeshCreator` ignores
+   * `includeGlass = false` and attaches a translucent `Color(1,1,1,0.8f)` backplate
+   * material. We preserve `PanelShapeType.CYLINDER` and build the same front-sided
+   * cylinder mesh via `SceneMesh.cylinderSurface(..., backMaterial = null)` so the
+   * curved pill stays clean with no white shell behind it.
+   */
+  @OptIn(SpatialSDKExperimentalAPI::class)
+  private inner class FloatingControlsPanelSettings : PanelSettings {
+    override fun toPanelConfigOptions(): PanelConfigOptions {
+      val options = UIPanelSettings(
+        shape = CylinderShapeOptions(
+          radius = SpatialHostConfig.CONTROLS_RADIUS_M,
+          width = SpatialHostConfig.CONTROLS_WIDTH_M,
+          height = SpatialHostConfig.CONTROLS_HEIGHT_M,
+        ),
+        display = DpPerMeterDisplayOptions(
+          dpPerMeter = SpatialHostConfig.CONTROLS_DP_PER_M,
+          resolutionScale = SpatialHostConfig.CONTROLS_RESOLUTION_SCALE,
+        ),
+        rendering = UIPanelRenderOptions(renderMode = PanelRenderMode.Mesh()),
+        style = PanelStyleOptions(com.meta.spatial.toolkit.R.style.SpatialSDKTransparentTheme),
+        input = PanelInputOptions(
+          clickButtons = PanelConfigOptions.DEFAULT_CLICK_BUTTONS and ButtonBits.ButtonA.inv(),
+        ),
+      ).toPanelConfigOptions().apply {
+        includeGlass = false
+        alphaMode = MESSAGES_ALPHA_MODE
+        panelShapeType = PanelShapeType.CYLINDER
+        sceneMeshCreator = { texture ->
+          val r = maxOf(radiusForCylinderOrSphere, width / (2f * 3.1415927f))
+          val arcFraction = width / (2f * 3.1415927f * r)
+          val contentMat = SceneMaterial(texture, alphaMode, panelShader).apply {
+            setUnlit(unlit)
+            setStereoMode(stereoMode)
+            setSidedness(MaterialSidedness.FRONT_SIDED)
+            setRenderOrder(SpatialHostConfig.PANEL_MESH_RENDER_ORDER)
+          }
+          SceneMesh.cylinderSurface(r, height, arcFraction, contentMat, null)
+        }
+      }
+      return options
+    }
+  }
+
   /** Sign-in panel: opaque card with glass rim ordered below ISDK cursors. */
   private inner class SignInPanelSettings : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
@@ -250,7 +316,9 @@ class SpatialHostActivity : AppSystemActivity() {
 
   @Volatile private var panelEntity: Entity? = null
   @Volatile private var messagesEntity: Entity? = null
+  @Volatile private var controlsEntity: Entity? = null
   @Volatile private var infieEntity: Entity? = null
+  private var controlsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
   @Volatile private var reducedMotion = false
   private var infieAnimationReduced: Boolean? = null
   @Volatile private var infieClockStart = 0L
@@ -258,6 +326,8 @@ class SpatialHostActivity : AppSystemActivity() {
   private val session = HostSession()
   /** Mirrors meetInfie.mode for the system thread; written on the UI thread. */
   @Volatile private var lessonMode = true
+  /** Latest assistant message ID whose typewriter reveal completed on [Surface.MESSAGES]. */
+  @Volatile private var revealedMessageId = 0
   /** The spot in front of the viewer where sign-in sits; every other slot is around it. */
   @Volatile private var stageAnchor = PanelPlacement(
     position = Vec3(
@@ -270,9 +340,9 @@ class SpatialHostActivity : AppSystemActivity() {
   /** The layout last applied to the entities, on the system thread. */
   @Volatile private var appliedLayout: HostLayout? = null
   private var infieMaterialsUsable: Boolean? = null
-  private var infieMaterialsConfigured = false
   private var infieMaterialsTouched = false
   private var infieAppliedOpacity = -1f
+  private var infieAppliedScale = SpatialHostConfig.INFIE_SCALE
   private var infieAwaitingFadeMaterials = false
   @Volatile private var sceneReady = false
   private val surfaces = EnumMap<Surface, SurfaceViews>(Surface::class.java).apply {
@@ -282,6 +352,7 @@ class SpatialHostActivity : AppSystemActivity() {
   private var loggedUntrackedPose = false
   private val recenterRequested = AtomicBoolean(false)
   private val recoverRequested = AtomicBoolean(false)
+  private val continueTapRequested = AtomicBoolean(false)
   private val mainYaw = YawFollower()
   private val messagesYaw = YawFollower()
   private val continueGate = ContinueButtonGate()
@@ -403,6 +474,30 @@ class SpatialHostActivity : AppSystemActivity() {
           )
         },
       ),
+      ViewPanelRegistration(
+        registrationId = R.id.spatial_host_controls,
+        dynamicViewCreator = { _, context -> createPanelView(context, Surface.CONTROLS) },
+        settingsCreator = { FloatingControlsPanelSettings() },
+        panelSetupWithRootView = { rootView, sceneObject, _ ->
+          rootView.setBackgroundColor(Color.TRANSPARENT)
+          sceneObject.display?.presentation?.window?.setBackgroundDrawable(
+            ColorDrawable(Color.TRANSPARENT),
+          )
+          applyPanelRenderOrder(sceneObject, "controls")
+          Log.i(
+            TAG,
+            "panel_setup_complete surface=controls mode=mesh shape=cylinder hasLayer=${sceneObject.layer != null} " +
+              "hasDisplay=${sceneObject.display != null}",
+          )
+          Log.i(
+            TAG,
+            "controls_panel_config alphaMode=${MESSAGES_ALPHA_MODE.name} includeGlass=false " +
+              "radius=${SpatialHostConfig.CONTROLS_RADIUS_M} width=${SpatialHostConfig.CONTROLS_WIDTH_M} " +
+              "height=${SpatialHostConfig.CONTROLS_HEIGHT_M} pitchRad=${SpatialHostConfig.CONTROLS_PITCH_RAD} " +
+              "dpPerMeter=${SpatialHostConfig.CONTROLS_DP_PER_M} renderOrder=${SpatialHostConfig.PANEL_MESH_RENDER_ORDER}",
+          )
+        },
+      ),
     )
   }
 
@@ -458,6 +553,34 @@ class SpatialHostActivity : AppSystemActivity() {
       Transform(panelPose(StageLayout.messages(anchor))),
       Visible(false),
     )
+    // Independent centered, low-FOV, subtly curved tap-friendly control bar; hidden until Infie lands.
+    val controls = Entity.create(
+      Panel(R.id.spatial_host_controls),
+      Transform(curvedPanelPose(StageLayout.controls(anchor))),
+      Visible(false),
+    )
+    controlsEntity = controls
+    systemManager.tryFindSystem<IsdkSystem>()?.let { interaction ->
+      interaction.setPanelCollisionPriority(controls, 1f)
+      // On Select (never Hover, protecting active dictation), dismiss an open soft keyboard
+      // from Surface.MESSAGES while preserving the typed/dictated draft.
+      controlsObserverHandle = interaction.registerInteractableObserver(controls) { event ->
+        if (event.type == PointerEventType.Select.id) {
+          val messagesEditing = surfaces.getValue(Surface.MESSAGES).webView?.isEditingText() == true
+          val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+          val immAccepting = imm?.isAcceptingText() == true
+          if (messagesEditing || immAccepting) {
+            if (BuildConfig.DEBUG) {
+              Log.i(
+                TAG,
+                "controls_select_dismissed_ime messagesEditing=$messagesEditing immAccepting=$immAccepting",
+              )
+            }
+            runOnUiThread { hideSoftKeyboard() }
+          }
+        }
+      }
+    }
     // Infie is a separate entity with no collider, so every ray reaches the panels.
     // She stays hidden until sign-in succeeds.
     val reduced = reducedMotion
@@ -478,6 +601,10 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   override fun onDestroy() {
+    controlsObserverHandle?.let { handle ->
+      systemManager.tryFindSystem<IsdkSystem>()?.unregisterInteractableObserver(handle)
+    }
+    controlsObserverHandle = null
     val dead = surfaces.map { (surface, views) ->
       views.replyProxy = null
       val webView = views.webView
@@ -522,7 +649,11 @@ class SpatialHostActivity : AppSystemActivity() {
     if (BuildConfig.DEBUG) {
       webView.setOnTouchListener { _, event ->
         if (event.actionMasked != MotionEvent.ACTION_MOVE) {
-          Log.i(TAG, "panel_web_touch surface=${surface.name} action=${event.actionMasked}")
+          if (surface == Surface.CONTROLS && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            Log.i(TAG, "panel_web_touch surface=${surface.name} action=${event.actionMasked} x=${event.x} y=${event.y}")
+          } else {
+            Log.i(TAG, "panel_web_touch surface=${surface.name} action=${event.actionMasked}")
+          }
         }
         false
       }
@@ -832,6 +963,9 @@ class SpatialHostActivity : AppSystemActivity() {
     when (command) {
       PanelCommand.Ready -> {
         publishSnapshot()
+        if (surface == Surface.CONTROLS && revealedMessageId > 0) {
+          proxy.postMessage(PanelProtocol.revealStateJson(revealedMessageId))
+        }
         Log.i(TAG, "panel_bridge_ready surface=${surface.name}")
       }
       is PanelCommand.SignIn -> {
@@ -839,6 +973,7 @@ class SpatialHostActivity : AppSystemActivity() {
         // Every sign-in runs the normal tutorial flow (replay = false): entrance, then lesson.
         // Stored completion only prevents awarding level 1 a second time.
         if (session.signIn(command.email, command.password)) {
+          revealedMessageId = 0
           chatState.startTutorialStream()
           hideSoftKeyboard()
           Log.i(
@@ -876,10 +1011,24 @@ class SpatialHostActivity : AppSystemActivity() {
         }
         publishSnapshot()
       }
+      PanelCommand.OnboardingContinue -> {
+        // Routed to the system thread so taps on the controls bar and physical controller A
+        // share a single thread-safe ContinueButtonGate debounce.
+        if (meetInfie.mode == ExperienceMode.MEET_INFIE) {
+          continueTapRequested.set(true)
+        }
+      }
+      is PanelCommand.OnboardingRevealed -> {
+        if (surface == Surface.MESSAGES && command.messageId != revealedMessageId) {
+          revealedMessageId = command.messageId
+          publishRevealState()
+        }
+      }
       PanelCommand.OnboardingBack -> {
         val leavingStep = meetInfie.stepId
         if (meetInfie.back()) {
           chatState.popTrailingTag("step:$leavingStep")
+          hideSoftKeyboard()
           Log.i(TAG, "meet_infie_step step=${meetInfie.stepId}")
         }
         publishSnapshot()
@@ -906,6 +1055,7 @@ class SpatialHostActivity : AppSystemActivity() {
       PanelCommand.OnboardingReplay -> {
         // Explicit replay runs the tutorial again (replay = true) with Exit tutorial enabled.
         if (meetInfie.startReplay()) {
+          revealedMessageId = 0
           chatState.startTutorialStream()
           session.startReplayEntrance()
           hideSoftKeyboard()
@@ -952,7 +1102,7 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
-  /** Sends the same state to both pages. Runs on the UI thread. */
+  /** Sends the same state to all pages. Runs on the UI thread. */
   private fun publishSnapshot() {
     lessonMode = meetInfie.mode == ExperienceMode.MEET_INFIE
     val payload = chatState.snapshotJson(meetInfie.experienceJson(reducedMotion), session.json())
@@ -961,14 +1111,22 @@ class SpatialHostActivity : AppSystemActivity() {
       return
     }
     surfaces.values.forEach { views -> views.replyProxy?.postMessage(payload) }
+    if (revealedMessageId > 0) publishRevealState()
   }
 
-  /** Forwards a controller A press to the messages page, which treats it as Continue. Runs on the UI thread. */
-  private fun postContinueInput() {
+  /** Relays the latest revealed assistant message ID to the controls surface. Runs on the UI thread. */
+  private fun publishRevealState() {
+    val id = revealedMessageId
+    if (id <= 0) return
+    surfaces.getValue(Surface.CONTROLS).replyProxy?.postMessage(PanelProtocol.revealStateJson(id))
+  }
+
+  /** Forwards a controller A press or controls-bar Continue tap to the messages page. Runs on the UI thread. */
+  private fun postContinueInput(fromTap: Boolean = false) {
     val proxy = surfaces.getValue(Surface.MESSAGES).replyProxy ?: return
     if (!session.isReady() || meetInfie.mode != ExperienceMode.MEET_INFIE) return
-    proxy.postMessage(PanelProtocol.CONTINUE_INPUT)
-    Log.i(TAG, "controller_continue step=${meetInfie.stepId}")
+    proxy.postMessage(if (fromTap) PanelProtocol.CONTINUE_TAP_INPUT else PanelProtocol.CONTINUE_INPUT)
+    Log.i(TAG, "controller_continue source=${if (fromTap) "tap" else "button"} step=${meetInfie.stepId}")
   }
 
   private fun viewerIsTracked(pose: Pose): Boolean {
@@ -1009,12 +1167,19 @@ class SpatialHostActivity : AppSystemActivity() {
     loggedUntrackedPose = false
     val panel = panelEntity ?: return false
     val messages = messagesEntity ?: return false
-    if (!panel.hasComponent<Transform>() || !messages.hasComponent<Transform>()) return false
+    val controls = controlsEntity ?: return false
+    if (!panel.hasComponent<Transform>() || !messages.hasComponent<Transform>() ||
+      !controls.hasComponent<Transform>()
+    ) {
+      return false
+    }
     stageAnchor = placement
     val layout = appliedLayout
     val mainPose = panelPose(mainPlacement(placement, layout))
+    val controlsPlacement = StageLayout.controls(placement)
     panel.setComponent(Transform(mainPose))
     messages.setComponent(Transform(panelPose(StageLayout.messages(placement))))
+    controls.setComponent(Transform(curvedPanelPose(controlsPlacement)))
     mainYaw.reset()
     messagesYaw.reset()
     hasPlaced = true
@@ -1039,6 +1204,7 @@ class SpatialHostActivity : AppSystemActivity() {
       "placed_panel trigger=$trigger layout=${layout ?: HostLayout.SIGN_IN} " +
         "viewer=${viewer.t.x},${viewer.t.y},${viewer.t.z} " +
         "anchor=${placement.position.x},${placement.position.y},${placement.position.z} " +
+        "controlsSurface=${controlsPlacement.surfaceCenter.x},${controlsPlacement.surfaceCenter.y},${controlsPlacement.surfaceCenter.z} " +
         "shown=${shown.t.x},${shown.t.y},${shown.t.z} dot=$dot",
     )
     return true
@@ -1071,6 +1237,18 @@ class SpatialHostActivity : AppSystemActivity() {
     val p = placement.position
     val front = placement.forwardToViewer
     return Pose(Vector3(p.x, p.y, p.z), panelRotationFacing(front.x, front.z))
+  }
+
+  /**
+   * A concave cylindrical panel whose visible & pokeable arc midpoint sits at
+   * `placement.surfaceCenter` facing `placement.frontDir` (preserving its upward pitch,
+   * with roll = 0). Entity origin sits at `placement.entityOrigin = surfaceCenter + frontDir * R`.
+   */
+  private fun curvedPanelPose(placement: CurvedPanelPlacement): Pose {
+    val o = placement.entityOrigin
+    val f = placement.frontDir
+    val q = Quaternion.fromDirection(-f.x, -f.y, -f.z).normalize()
+    return Pose(Vector3(o.x, o.y, o.z), q)
   }
 
   /** Infie's pose for a stand, eyes (her local +Z) along its facing direction. */
@@ -1126,9 +1304,10 @@ class SpatialHostActivity : AppSystemActivity() {
     if (layout == appliedLayout) return
     val panel = panelEntity ?: return
     val messages = messagesEntity ?: return
+    val controls = controlsEntity ?: return
     val infie = infieEntity ?: return
     if (!panel.hasComponent<Transform>() || !messages.hasComponent<Transform>() ||
-      !infie.hasComponent<Transform>()
+      !controls.hasComponent<Transform>() || !infie.hasComponent<Transform>()
     ) {
       return
     }
@@ -1142,32 +1321,47 @@ class SpatialHostActivity : AppSystemActivity() {
       }
     }
     appliedLayout = layout
+    continueTapRequested.set(false)
     continueGate.syncPressed(isContinueButtonPressed())
     val seamlessHome = previous == HostLayout.LESSON && layout == HostLayout.HOME
     if (!seamlessHome) {
       val anchor = stageAnchor
       panel.setComponent(Transform(panelPose(mainPlacement(anchor, layout))))
       messages.setComponent(Transform(panelPose(StageLayout.messages(anchor))))
+      controls.setComponent(Transform(curvedPanelPose(StageLayout.controls(anchor))))
       mainYaw.reset()
       messagesYaw.reset()
     }
     when (layout) {
       HostLayout.SIGN_IN -> {
         infieAwaitingFadeMaterials = false
+        applyInfieOpacity(1f)
+        setInfieScale(SpatialHostConfig.INFIE_SCALE)
         infie.setComponent(Visible(false))
         messages.setComponent(Visible(false))
+        controls.setComponent(Visible(false))
         panel.setComponent(Visible(true))
       }
       HostLayout.ENTRANCE -> {
         lastPhase = null
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(false))
+        controls.setComponent(Visible(false))
         val startOpacity = session.infieOpacity(reducedMotion)
         val needsFade = !reducedMotion && session.entranceKind == EntranceKind.TUTORIAL && startOpacity < 1f
         val applied = applyInfieOpacity(startOpacity)
-        if (!needsFade || applied || infieMaterialsUsable == false) {
+        if (!needsFade) {
           infieAwaitingFadeMaterials = false
+          setInfieScale(SpatialHostConfig.INFIE_SCALE)
           infie.setComponent(Visible(true))
+        } else if (applied || infieMaterialsUsable == false) {
+          infieAwaitingFadeMaterials = false
+          if (!applied) {
+            setInfieScale(InfieMaterials.fallbackScale(startOpacity, fallbackFadeActive = true))
+          } else {
+            setInfieScale(SpatialHostConfig.INFIE_SCALE)
+          }
+          infie.setComponent(Visible(startOpacity > 0.001f))
         } else {
           // Wait for GLB materials to finish resolving before showing Infie so frame 0 never pops opaque.
           infieAwaitingFadeMaterials = true
@@ -1176,24 +1370,32 @@ class SpatialHostActivity : AppSystemActivity() {
         Log.i(
           TAG,
           "entrance_infie_shown kind=${session.entranceKind.name} reduced=$reducedMotion " +
-            "awaitingFade=$infieAwaitingFadeMaterials",
+            "awaitingFade=$infieAwaitingFadeMaterials materialFade=$applied",
         )
       }
       HostLayout.LESSON -> {
         infieAwaitingFadeMaterials = false
         applyInfieOpacity(1f)
+        setInfieScale(SpatialHostConfig.INFIE_SCALE)
         infie.setComponent(Visible(true))
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(true))
+        controls.setComponent(Visible(true))
         invalidateSurface(Surface.MESSAGES)
+        invalidateSurface(Surface.CONTROLS)
       }
       HostLayout.HOME -> {
         infieAwaitingFadeMaterials = false
         applyInfieOpacity(1f)
+        setInfieScale(SpatialHostConfig.INFIE_SCALE)
         infie.setComponent(Visible(true))
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(true))
-        if (!seamlessHome) invalidateSurface(Surface.MESSAGES)
+        controls.setComponent(Visible(true))
+        if (!seamlessHome) {
+          invalidateSurface(Surface.MESSAGES)
+          invalidateSurface(Surface.CONTROLS)
+        }
       }
     }
     Log.i(TAG, "layout_applied from=$previous to=$layout seamless=$seamlessHome")
@@ -1208,72 +1410,123 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
+  private fun setInfieScale(scale: Float) {
+    if (scale == infieAppliedScale) return
+    val infie = infieEntity ?: return
+    infie.setComponent(Scale(Vector3(scale, scale, scale)))
+    infieAppliedScale = scale
+  }
+
   /**
-   * Fades Infie by her materials' albedo alpha, matching materials by glTF name via
-   * SceneMesh.getMaterialName(index). Restores each material's native SortOrder,
-   * BlendMode, DepthWrite, and renderOrder at full opacity, while keeping translucent
-   * materials (GLB_Tail and any fade pass) ordered below ISDK cursors (0).
+   * Fades Infie strictly through shader UBO constants (`albedoFactor`, `emissiveFactor`,
+   * and `alphaParams` / `minAlphaAlphaCutoff` for OPAQUE materials) so `albedoSampler`
+   * (`Infie_MistOpacity.png` on `GLB_Tail`) is NEVER replaced or destroyed.
+   *
+   * Zero-touch steady state: when materials were never mutated and opacity is 1 (reduced
+   * motion, replay, or after restoration), zero material setters are called.
+   * `GLB_Tail` is already glTF BLEND so its blend, depth-write, sort, and render order are
+   * never altered. Runs strictly on the Spatial SDK system thread.
    */
-  @OptIn(SpatialSDKExperimentalAPI::class)
   private fun applyInfieOpacity(opacity: Float): Boolean {
-    if (opacity == infieAppliedOpacity && infieMaterialsConfigured) return true
-    val materials = infieMaterials() ?: return false
-    if (opacity >= 1f && !infieMaterialsTouched && infieMaterialsConfigured) {
+    val clamped = opacity.coerceIn(0f, 1f)
+    if (clamped >= 1f && !infieMaterialsTouched) {
       infieAppliedOpacity = 1f
       return true
     }
-    for ((material, spec) in materials) {
-      val albedo = InfieMaterials.albedo(spec, opacity)
-      if (opacity < 1f) {
-        material.setSortOrder(SortOrder.TRANSLUCENT)
-        material.setBlendMode(BlendMode.TRANSLUCENT)
-        material.setDepthWrite(DepthWrite.DISABLE)
-        material.setRenderOrder(SpatialHostConfig.INFIE_TRANSLUCENT_RENDER_ORDER)
-      } else if (spec.translucent) {
-        material.setSortOrder(SortOrder.TRANSLUCENT)
-        material.setBlendMode(BlendMode.TRANSLUCENT)
-        material.setDepthWrite(DepthWrite.DISABLE)
-        material.setRenderOrder(SpatialHostConfig.INFIE_TRANSLUCENT_RENDER_ORDER)
-      } else {
-        material.setSortOrder(SortOrder.OPAQUE)
-        material.setBlendMode(BlendMode.OPAQUE)
-        material.setDepthWrite(DepthWrite.ENABLE)
-        material.setRenderOrder(0)
+    if (clamped == infieAppliedOpacity && infieMaterialsUsable == true) return true
+    val materials = infieMaterials() ?: return false
+    var anyMutated = false
+    for (entry in materials) {
+      val plan = InfieMaterials.planFade(entry.spec, clamped, infieMaterialsTouched)
+      if (plan !is InfieMaterials.FadePlan.Apply) continue
+      anyMutated = true
+      val m = entry.material
+      m.setAttribute(
+        entry.albedoAttrIdx,
+        Vector4(plan.albedoFactor[0], plan.albedoFactor[1], plan.albedoFactor[2], plan.albedoFactor[3]),
+      )
+      m.setAttribute(
+        entry.emissiveAttrIdx,
+        Vector4(plan.emissiveFactor[0], plan.emissiveFactor[1], plan.emissiveFactor[2], plan.emissiveFactor[3]),
+      )
+      val minAlpha = plan.minAlpha
+      if (minAlpha != null && entry.alphaAttrIdx >= 0) {
+        m.setAttribute(entry.alphaAttrIdx, Vector4(minAlpha, 0f, 0f, 0f))
       }
-      material.setAlbedoColor(Color.valueOf(albedo[0], albedo[1], albedo[2], albedo[3]))
+      val opaqueAsTranslucent = plan.opaqueAsTranslucent
+      if (opaqueAsTranslucent != null) {
+        m.setBlendMode(if (opaqueAsTranslucent) BlendMode.TRANSLUCENT else BlendMode.OPAQUE)
+        m.setDepthWrite(DepthWrite.ENABLE)
+      }
     }
-    infieMaterialsConfigured = true
-    infieMaterialsTouched = opacity < 1f
-    infieAppliedOpacity = opacity
+    if (anyMutated) {
+      infieMaterialsTouched = clamped < 1f
+    }
+    infieAppliedOpacity = clamped
     return true
   }
 
-  /** Infie's per-object materials resolved by glTF material name once loaded, or null if unavailable. */
+  /**
+   * Resolves Infie's four glTF materials strictly by `SceneMesh.getMaterialName(index)` and
+   * probes the required shader UBO attribute indices once. If any material name or required
+   * uniform is missing, returns null so Infie's native GLB materials remain 100% untouched.
+   */
   private fun infieMaterials(): List<ResolvedInfieMaterial>? {
     if (infieMaterialsUsable == false) return null
     val infie = infieEntity ?: return null
     val future = systemManager.findSystem<SceneObjectSystem>().getSceneObject(infie) ?: return null
     if (!future.isDone || future.isCompletedExceptionally) return null
     val sceneObject = future.getNow(null) ?: return null
-    val mesh = sceneObject.mesh
-    val meshMaterials = mesh?.materials?.asList()
-    val rawMaterials = if (!meshMaterials.isNullOrEmpty()) meshMaterials else sceneObject.materials ?: return null
+    val mesh = sceneObject.mesh ?: return null
+    val rawMaterials = mesh.materials?.asList() ?: return null
+    if (rawMaterials.isEmpty()) return null
     val resolved = ArrayList<ResolvedInfieMaterial>(rawMaterials.size)
     val names = ArrayList<String>(rawMaterials.size)
+    val probeSummary = ArrayList<String>(rawMaterials.size)
+    var allProbesOk = true
     for (index in rawMaterials.indices) {
       val name = try {
-        mesh?.getMaterialName(index)
+        mesh.getMaterialName(index)
       } catch (_: Throwable) {
         null
       }
       names.add(name ?: "#$index")
-      val spec = InfieMaterials.specFor(name, index, rawMaterials.size) ?: continue
-      resolved.add(ResolvedInfieMaterial(rawMaterials[index], spec))
+      val spec = InfieMaterials.specByName(name)
+      if (spec == null) {
+        allProbesOk = false
+        continue
+      }
+      val material = rawMaterials[index]
+      val albedoIdx = material.getAttributeIndex("albedoFactor")
+      val emissiveIdx = material.getAttributeIndex("emissiveFactor")
+      val alphaName: String
+      val alphaIdx = if (spec.translucent) {
+        alphaName = "n/a"
+        -1
+      } else {
+        val primary = material.getAttributeIndex("alphaParams")
+        if (primary >= 0) {
+          alphaName = "alphaParams"
+          primary
+        } else {
+          val fallback = material.getAttributeIndex("minAlphaAlphaCutoff")
+          alphaName = if (fallback >= 0) "minAlphaAlphaCutoff" else "missing"
+          fallback
+        }
+      }
+      val ok = albedoIdx >= 0 && emissiveIdx >= 0 && (spec.translucent || alphaIdx >= 0)
+      if (!ok) allProbesOk = false
+      probeSummary.add("${spec.name}[a=$albedoIdx,e=$emissiveIdx,$alphaName=$alphaIdx]")
+      resolved.add(ResolvedInfieMaterial(material, spec, albedoIdx, emissiveIdx, alphaIdx))
     }
-    val usable = resolved.size == rawMaterials.size && resolved.isNotEmpty()
+    val usable = allProbesOk && resolved.size == InfieMaterials.ORIGINALS.size
     if (infieMaterialsUsable == null) {
       infieMaterialsUsable = usable
-      Log.i(TAG, "infie_fade_materials count=${rawMaterials.size} names=${names.joinToString(",")} usable=$usable")
+      Log.i(
+        TAG,
+        "infie_fade_materials count=${rawMaterials.size} names=${names.joinToString(",")} " +
+          "probes=${probeSummary.joinToString(";")} usable=$usable",
+      )
     }
     return if (usable) resolved else null
   }
@@ -1291,7 +1544,21 @@ class SpatialHostActivity : AppSystemActivity() {
     if (layout == null || layout == HostLayout.SIGN_IN) return
     val targetOpacity = session.infieOpacity(reduced)
     val applied = applyInfieOpacity(targetOpacity)
-    if (infieAwaitingFadeMaterials && (applied || infieMaterialsUsable == false || targetOpacity >= 1f)) {
+    val inTutorialFade = layout == HostLayout.ENTRANCE && !reduced && session.entranceKind == EntranceKind.TUTORIAL
+    if (inTutorialFade && !applied && infieMaterialsUsable == false) {
+      // Uniform fade attributes unavailable on this runtime: fall back to scale ramp with untouched GLB materials.
+      setInfieScale(InfieMaterials.fallbackScale(targetOpacity, fallbackFadeActive = true))
+    } else {
+      setInfieScale(SpatialHostConfig.INFIE_SCALE)
+    }
+    if (inTutorialFade) {
+      if (infieAwaitingFadeMaterials && (applied || infieMaterialsUsable == false || targetOpacity >= 1f)) {
+        infieAwaitingFadeMaterials = false
+      }
+      if (!infieAwaitingFadeMaterials) {
+        infie.setComponent(Visible(targetOpacity > 0.001f))
+      }
+    } else if (infieAwaitingFadeMaterials) {
       infieAwaitingFadeMaterials = false
       infie.setComponent(Visible(true))
     }
@@ -1325,13 +1592,18 @@ class SpatialHostActivity : AppSystemActivity() {
     return false
   }
 
-  /** Forwards a fresh rising A press on an active controller while the lesson is showing. */
+  /** Forwards a fresh rising A press or controls-bar Continue tap while the lesson is showing. */
   private fun pollContinueButton() {
     val pressed = isContinueButtonPressed()
     val nowSeconds = (SystemClock.uptimeMillis() - inputClockOrigin) / 1000f
     val lessonShowing = appliedLayout == HostLayout.LESSON && lessonMode
     if (continueGate.accept(pressed, nowSeconds, lessonShowing)) {
-      runOnUiThread { postContinueInput() }
+      continueTapRequested.set(false)
+      runOnUiThread { postContinueInput(fromTap = false) }
+      return
+    }
+    if (continueTapRequested.getAndSet(false) && continueGate.acceptTap(nowSeconds, lessonShowing)) {
+      runOnUiThread { postContinueInput(fromTap = true) }
     }
   }
 
@@ -1342,12 +1614,12 @@ class SpatialHostActivity : AppSystemActivity() {
       .normalize()
   }
 
-  private fun recoverPanelIfOutOfView(panelPose: Pose, viewer: Pose): Boolean {
+  private fun recoverPanelIfOutOfView(referencePoint: Vec3, viewer: Pose): Boolean {
     val look = viewer.q * Vector3(0f, 0f, 1f)
     val outOfView = PanelPlacementCalculator.isOutOfView(
       viewerPos = Vec3(viewer.t.x, viewer.t.y, viewer.t.z),
       viewerLookForward = Vec3(look.x, look.y, look.z),
-      panelPos = Vec3(panelPose.t.x, panelPose.t.y, panelPose.t.z),
+      panelPos = referencePoint,
     )
     return outOfView && placeInFrontOfViewer("recover")
   }
@@ -1393,8 +1665,16 @@ class SpatialHostActivity : AppSystemActivity() {
         }
       }
     }
+    val controlsCurvedFov = controlsEntity?.let { panel ->
+      if (panel.hasComponent<IsdkCurvedPanel>()) {
+        panel.getComponent<IsdkCurvedPanel>().fieldOfView.toString()
+      } else {
+        "missing"
+      }
+    }
     val state =
       "panelSurface=${surfaceSize(panelEntity)} messagesSurface=${surfaceSize(messagesEntity)} " +
+        "controlsSurface=${surfaceSize(controlsEntity)} controlsCurvedFov=$controlsCurvedFov " +
         "interactionSdk=${interaction?.active} cursorPresent=${cursor != null} " +
         "devices=[$devices] models=[$models]"
     if (state != lastModelState) {
@@ -1414,7 +1694,7 @@ class SpatialHostActivity : AppSystemActivity() {
    * is therefore held back while a field is being edited.
    */
   private class PanelWebView(context: Context) : WebView(context) {
-    private var editing = false
+    @Volatile private var editing = false
     private var paused = false
     private var focusLossHeld = false
 
@@ -1446,6 +1726,9 @@ class SpatialHostActivity : AppSystemActivity() {
       paused = false
       super.onResume()
     }
+
+    /** True while an Android IME input connection is actively bound to this WebView. */
+    fun isEditingText(): Boolean = editing
 
     /** Explicitly ends active IME editing so system keyboard dismissal releases focus cleanly. */
     fun endEditing() {
@@ -1510,7 +1793,10 @@ class SpatialHostActivity : AppSystemActivity() {
       val pose = shown.getComponent<Transform>().transform
       val viewer = scene.getViewerPose()
       if (viewerIsTracked(viewer) && recoverRequested.getAndSet(false)) {
-        if (recoverPanelIfOutOfView(pose, viewer)) return
+        // Measure recovery from the centered stageAnchor (0 deg) so glancing left toward Infie
+        // (-15 deg) never falsely triggers out-of-view recovery, and never use controlsEntity's
+        // offset cylinder axis origin.
+        if (recoverPanelIfOutOfView(stageAnchor.position, viewer)) return
       }
       val next = if (viewerIsTracked(viewer)) yawTowardViewer(pose, viewer, follower, dt) else null
       if (next != null) shown.setComponent(Transform(Pose(pose.t, next)))

@@ -54,16 +54,30 @@ internal object SpatialHostConfig {
   const val EXPERIENCE_YAW_RAD = 0.3141593f // 18 degrees right
   const val MESSAGES_YAW_RAD = EXPERIENCE_YAW_RAD
   const val HOME_PANEL_YAW_RAD = EXPERIENCE_YAW_RAD
-  /** Unified floating surface: transparent, same size across tutorial and Home. */
+  /** Unified floating surface: transparent, same size across tutorial and Home (controls sit on their own curved bar). */
   const val MESSAGES_WIDTH_M = 0.58f
-  const val MESSAGES_HEIGHT_M = 0.54f
+  const val MESSAGES_HEIGHT_M = 0.46f
   /**
-   * Render order offset within SortOrder.TRANSLUCENT so translucent mesh panels and
-   * glass rims always draw before IsdkDefaultCursorSystem cursors and lasers (order 0).
+   * Independent centered, low-FOV, subtly curved, tap-friendly control bar.
+   * 0.56 m arc on a 0.80 m radius gives a 40.1 deg concave sweep (~4.85 cm curve depth),
+   * pitched 24 deg upward toward the viewer at comfortable direct hand-poke reach (0.50 m).
+   * At 1000 dp/m, 1 CSS px equals 1.0 mm (560 x 94 CSS px; 840 x 141 backing px at 1.5x).
    */
-  const val PANEL_MESH_RENDER_ORDER = -10
-  /** Translucent Infie materials (GLB_Tail and fade pass) draw before the cursor and panels. */
-  const val INFIE_TRANSLUCENT_RENDER_ORDER = -20
+  const val CONTROLS_WIDTH_M = 0.56f
+  const val CONTROLS_HEIGHT_M = 0.094f
+  const val CONTROLS_RADIUS_M = 0.80f
+  const val CONTROLS_DP_PER_M = 1000f
+  const val CONTROLS_RESOLUTION_SCALE = 1.5f
+  const val CONTROLS_DISTANCE_M = 0.50f
+  const val CONTROLS_BELOW_EYE_M = 0.30f
+  const val CONTROLS_PITCH_RAD = 0.41887903f // 24 degrees tilted upward toward viewer
+  /**
+   * Render order offset within Meta Spatial SDK 0.15.0's documented -3..+3 range so
+   * translucent mesh panels and glass rims always draw before ISDK cursors and lasers (0).
+   */
+  const val PANEL_MESH_RENDER_ORDER = -1
+  /** Minimum scale factor when falling back to scale-in entrance (when shader fade uniforms are unavailable). */
+  const val INFIE_FALLBACK_MIN_SCALE_FACTOR = 0.25f
   /**
    * How the messages panel blends, as told to its page (`blend=` in the URL). The
    * activity maps it to the SDK alpha mode: "premultiplied" to AlphaMode.PREMULTIPLIED,
@@ -126,6 +140,8 @@ internal sealed class PanelCommand {
   data class Submit(val text: String) : PanelCommand()
   data object Recenter : PanelCommand()
   data object OnboardingNext : PanelCommand()
+  data object OnboardingContinue : PanelCommand()
+  data class OnboardingRevealed(val messageId: Int) : PanelCommand()
   data object OnboardingBack : PanelCommand()
   data object OnboardingTarget : PanelCommand()
   data object OnboardingComplete : PanelCommand()
@@ -188,11 +204,25 @@ internal object SpatialOriginPolicy {
 internal object PanelProtocol {
   /** Host to panel: the controller's A button, for the messages surface to act on like Continue. */
   val CONTINUE_INPUT: String = JSONObject().put("version", 1).put("type", "input.continue").toString()
+  /** Host to panel: a direct tap/poke on the separate controls surface's Continue button. */
+  val CONTINUE_TAP_INPUT: String = JSONObject()
+    .put("version", 1)
+    .put("type", "input.continue")
+    .put("source", "tap")
+    .toString()
+
+  /** Host to controls surface: latest assistant message ID whose typewriter reveal has completed. */
+  fun revealStateJson(messageId: Int): String = JSONObject()
+    .put("version", 1)
+    .put("type", "state.reveal")
+    .put("messageId", messageId)
+    .toString()
 
   private val BARE_COMMANDS = mapOf(
     "panel.ready" to PanelCommand.Ready,
     "layout.recenter" to PanelCommand.Recenter,
     "onboarding.next" to PanelCommand.OnboardingNext,
+    "onboarding.continue" to PanelCommand.OnboardingContinue,
     "onboarding.back" to PanelCommand.OnboardingBack,
     "onboarding.target" to PanelCommand.OnboardingTarget,
     "onboarding.complete" to PanelCommand.OnboardingComplete,
@@ -236,6 +266,17 @@ internal object PanelProtocol {
         if (password !is String || password.length > DemoAccount.PASSWORD_MAX_CHARS) return null
         return PanelCommand.SignIn(email, password)
       }
+      "onboarding.revealed" -> {
+        if (keys != setOf("version", "type", "messageId")) return null
+        val id = json.opt("messageId")
+        val parsed = when (id) {
+          is Int -> id
+          is Long -> if (id in 1L..Int.MAX_VALUE.toLong()) id.toInt() else return null
+          else -> return null
+        }
+        if (parsed <= 0) return null
+        return PanelCommand.OnboardingRevealed(parsed)
+      }
       "chat.submit" -> {
         if (keys != setOf("version", "type", "text")) return null
         val text = json.opt("text")
@@ -278,10 +319,13 @@ internal enum class HostLayout {
   SIGN_IN,
   /** Every panel is hidden while Infie arrives. */
   ENTRANCE,
-  /** The lesson's floating messages beside Infie. */
+  /** The lesson's floating messages beside Infie, with centered curved controls below. */
   LESSON,
-  /** The full panel beside Infie. */
+  /** Seamless Home conversation beside Infie, with centered curved controls below. */
   HOME;
+
+  val showsMessages: Boolean get() = this == LESSON || this == HOME
+  val showsControls: Boolean get() = this == LESSON || this == HOME
 
   companion object {
     fun of(stage: SessionStage, lessonMode: Boolean): HostLayout = when (stage) {
@@ -788,6 +832,69 @@ internal data class PanelPlacement(
   val forwardToViewer: HorizontalDir,
 )
 
+/**
+ * Pose and geometry for a concave cylindrical panel (`CylinderShapeOptions`).
+ *
+ * Spatial SDK `makeCylinderSurface` and ISDK `CurvedPanelCompositeSurface` place the
+ * cylinder axis at local `(0, 0, 0)` and the concave arc midpoint (`u = 0.5`) at local
+ * `(0, 0, +R)` facing inward along local `-Z`. Therefore, to position the visible &
+ * pokeable arc midpoint at [surfaceCenter] facing [frontDir], the entity's transform
+ * origin must sit at `entityOrigin = surfaceCenter + frontDir * radiusMeters`.
+ */
+internal data class CurvedPanelPlacement(
+  val surfaceCenter: Vec3,
+  val entityOrigin: Vec3,
+  /** Unit 3D vector from the arc midpoint toward the viewer (tilted upward by [pitchRad]). */
+  val frontDir: Vec3,
+  /** Horizontal facing direction from the arc midpoint toward the viewer. */
+  val horizontalFront: HorizontalDir,
+  val radiusMeters: Float,
+  val widthMeters: Float,
+  val heightMeters: Float,
+  val pitchRad: Float,
+) {
+  val effectiveRadiusMeters: Float
+    get() = maxOf(radiusMeters, widthMeters / (2f * PI_F))
+
+  val arcAngleRad: Float
+    get() = widthMeters / effectiveRadiusMeters
+
+  val arcAngleDeg: Float
+    get() = arcAngleRad * 180f / PI_F
+
+  val chordWidthMeters: Float
+    get() = 2f * effectiveRadiusMeters * sin(arcAngleRad * 0.5f)
+
+  val sagittaMeters: Float
+    get() = effectiveRadiusMeters * (1f - cos(arcAngleRad * 0.5f))
+
+  /**
+   * World-space point on the tilted concave surface for normalized `(u, v)` in `[0, 1]`
+   * (`u = 0` viewer's left -> `u = 1` viewer's right; `v = 0` bottom -> `v = 1` top).
+   */
+  fun surfacePoint(u: Float, v: Float): Vec3 {
+    val r = effectiveRadiusMeters
+    val phi = (u.coerceIn(0f, 1f) - 0.5f) * arcAngleRad
+    val yOff = (v.coerceIn(0f, 1f) - 0.5f) * heightMeters
+    val right = StageLayout.viewerRight(horizontalFront)
+    // Local +Y on the tilted panel tilts back away from the viewer as frontDir pitches upward.
+    val localUpX = -horizontalFront.x * sin(pitchRad)
+    val localUpY = cos(pitchRad)
+    val localUpZ = -horizontalFront.z * sin(pitchRad)
+    val radialShift = r * (1f - cos(phi))
+    val lateralShift = r * sin(phi)
+    return Vec3(
+      x = surfaceCenter.x + frontDir.x * radialShift + right.x * lateralShift + localUpX * yOff,
+      y = surfaceCenter.y + frontDir.y * radialShift + localUpY * yOff,
+      z = surfaceCenter.z + frontDir.z * radialShift + right.z * lateralShift + localUpZ * yOff,
+    )
+  }
+
+  private companion object {
+    const val PI_F = 3.1415927f
+  }
+}
+
 internal object PanelPlacementCalculator {
   fun computeFrontPose(
     viewerPos: Vec3,
@@ -891,6 +998,44 @@ internal object StageLayout {
   fun messages(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.MESSAGES_YAW_RAD)
 
   fun homePanel(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.HOME_PANEL_YAW_RAD)
+
+  /**
+   * Centered (`yaw = 0`), lower-FOV, subtly curved control bar pitched upward toward the
+   * nominal viewer at comfortable direct hand-poke reach.
+   */
+  fun controls(anchor: PanelPlacement): CurvedPanelPlacement {
+    val viewer = nominalViewer(anchor)
+    val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+    val hFront = anchor.forwardToViewer
+    val pitch = SpatialHostConfig.CONTROLS_PITCH_RAD
+    val cosP = cos(pitch)
+    val sinP = sin(pitch)
+    val frontDir = Vec3(hFront.x * cosP, sinP, hFront.z * cosP)
+    val surfaceCenter = Vec3(
+      x = viewer.x + ahead.x * SpatialHostConfig.CONTROLS_DISTANCE_M,
+      y = viewer.y - SpatialHostConfig.CONTROLS_BELOW_EYE_M,
+      z = viewer.z + ahead.z * SpatialHostConfig.CONTROLS_DISTANCE_M,
+    )
+    val radius = maxOf(
+      SpatialHostConfig.CONTROLS_RADIUS_M,
+      SpatialHostConfig.CONTROLS_WIDTH_M / (2f * 3.1415927f),
+    )
+    val entityOrigin = Vec3(
+      x = surfaceCenter.x + frontDir.x * radius,
+      y = surfaceCenter.y + frontDir.y * radius,
+      z = surfaceCenter.z + frontDir.z * radius,
+    )
+    return CurvedPanelPlacement(
+      surfaceCenter = surfaceCenter,
+      entityOrigin = entityOrigin,
+      frontDir = frontDir,
+      horizontalFront = hFront,
+      radiusMeters = SpatialHostConfig.CONTROLS_RADIUS_M,
+      widthMeters = SpatialHostConfig.CONTROLS_WIDTH_M,
+      heightMeters = SpatialHostConfig.CONTROLS_HEIGHT_M,
+      pitchRad = pitch,
+    )
+  }
 
   /** Keeps the anchor's position and turns its front toward [viewer], when far enough away. */
   fun reaim(anchor: PanelPlacement, viewer: Vec3): PanelPlacement {
@@ -1114,6 +1259,17 @@ internal class ContinueButtonGate(
     lastAccepted = nowSeconds
     return true
   }
+
+  /**
+   * Debounces a direct tap/poke on the separate controls surface's Continue button against
+   * physical controller A without mutating controller A's rising-edge [wasPressed] state.
+   */
+  fun acceptTap(nowSeconds: Float, lessonShowing: Boolean): Boolean {
+    if (!lessonShowing) return false
+    if (nowSeconds - lastAccepted < debounceSeconds) return false
+    lastAccepted = nowSeconds
+    return true
+  }
 }
 
 /**
@@ -1155,11 +1311,20 @@ internal object InfiePlacementCalculator {
 }
 
 /**
- * infie-mist.glb's four named materials, used to fade her in smoothly and restore
- * each one's native color, blend mode, sort order, and depth-write state at opacity 1.
- * SceneObject.getMaterials() wraps native handles without populating `.texture`, so
- * materials are resolved by glTF material name via SceneMesh.getMaterialName(index),
- * falling back to glTF index order when names are unavailable on a 4-material mesh.
+ * infie-mist.glb's four named glTF materials and pure fade/restoration planner.
+ *
+ * NEVER call `SceneMaterial.setAlbedoColor` on Infie's GLB materials: in Meta Spatial
+ * SDK 0.15.0 `GraphicsHSR::SceneMaterialSetAlbedoColor` replaces `albedoSampler` with a 1x1
+ * solid sRGB texture, permanently wiping `Infie_MistOpacity.png` on `GLB_Tail` and
+ * squaring/gamma-darkening the diffuse albedo of all four materials.
+ *
+ * Instead, fade drives shader UBO constants (`albedoFactor`, `emissiveFactor`, and for
+ * OPAQUE materials `alphaParams` / `minAlphaAlphaCutoff`) via `SceneMaterial.setAttribute`,
+ * preserving `albedoSampler` untouched. `GLB_Tail` is already glTF `BLEND` so its blend,
+ * depth-write, sort order, and render order are never modified.
+ *
+ * Note: Meta Spatial SDK 0.15.0's glTF loader does NOT parse `KHR_materials_emissive_strength`,
+ * so exact native emissive constants match raw glTF `emissiveFactor` directly.
  */
 internal object InfieMaterials {
   data class Original(
@@ -1167,29 +1332,84 @@ internal object InfieMaterials {
     val r: Float,
     val g: Float,
     val b: Float,
+    val er: Float,
+    val eg: Float,
+    val eb: Float,
     val translucent: Boolean,
   )
 
+  /** Pure, JVM-testable material operation plan for one material at a given opacity. */
+  sealed class FadePlan {
+    /** Leave native loader state completely untouched (zero writes). */
+    data object NoOp : FadePlan()
+
+    data class Apply(
+      val albedoFactor: FloatArray,
+      val emissiveFactor: FloatArray,
+      /** Non-null only for OPAQUE materials (`0f` during fade, `1f` on restore); never set on `GLB_Tail`. */
+      val minAlpha: Float?,
+      /** Non-null only for OPAQUE materials (`true` = `BlendMode.TRANSLUCENT`, `false` = `BlendMode.OPAQUE`). */
+      val opaqueAsTranslucent: Boolean?,
+    ) : FadePlan()
+  }
+
   val ORIGINALS = listOf(
-    Original("GLB_Eyes", 0.7f, 0.95f, 1f, translucent = false),
-    Original("GLB_Core", 0.026f, 0.658f, 0.521f, translucent = false),
-    Original("GLB_Silver", 0.72f, 0.88f, 0.92f, translucent = false),
-    Original("GLB_Tail", 0.026f, 0.658f, 0.521f, translucent = true),
+    Original("GLB_Eyes", 0.7f, 0.95f, 1f, 0.7f, 0.95f, 1f, translucent = false),
+    Original("GLB_Core", 0.026f, 0.658f, 0.521f, 0.01352f, 0.34216f, 0.27092f, translucent = false),
+    Original("GLB_Silver", 0.72f, 0.88f, 0.92f, 0.7826f, 0.9565f, 1f, translucent = false),
+    Original("GLB_Tail", 0.026f, 0.658f, 0.521f, 0.0156f, 0.3948f, 0.3126f, translucent = true),
   )
   private val BY_NAME = ORIGINALS.associateBy { it.name }
 
-  fun specFor(materialName: String?, fallbackIndex: Int, totalCount: Int): Original? {
-    if (!materialName.isNullOrEmpty()) {
-      BY_NAME[materialName]?.let { return it }
-    }
-    return if (totalCount == ORIGINALS.size) ORIGINALS.getOrNull(fallbackIndex) else null
-  }
+  /**
+   * Resolves a live `SceneMesh` material strictly by glTF material name.
+   * Never guesses by index on live meshes because native primitive ordering can differ from glTF material order.
+   */
+  fun specByName(materialName: String?): Original? =
+    if (materialName.isNullOrEmpty()) null else BY_NAME[materialName]
 
-  /** Opacity is applied as the albedo alpha; 1 restores the original color. */
-  fun albedo(spec: Original, opacity: Float): FloatArray =
+  /** Uniform `albedoFactor` vec4 (`rgb` unchanged, alpha scaled by opacity; preserves `albedoSampler`). */
+  fun albedoFactor(spec: Original, opacity: Float): FloatArray =
     floatArrayOf(spec.r, spec.g, spec.b, opacity.coerceIn(0f, 1f))
 
-  fun albedo(index: Int, opacity: Float): FloatArray = albedo(ORIGINALS[index], opacity)
+  /** Uniform `emissiveFactor` vec4 scaled by opacity (raw glTF linear emissive at opacity 1). */
+  fun emissiveFactor(spec: Original, opacity: Float): FloatArray {
+    val o = opacity.coerceIn(0f, 1f)
+    return floatArrayOf(spec.er * o, spec.eg * o, spec.eb * o, 1f)
+  }
+
+  /**
+   * Plans uniform and blend writes for [spec] at [opacity].
+   * - If never touched and already at full opacity (`>= 1f`), returns [FadePlan.NoOp] (zero writes).
+   * - While fading (`< 1f`), drives `albedoFactor` and `emissiveFactor`; switches OPAQUE materials
+   *   to translucent + `minAlpha = 0f`, leaving `GLB_Tail`'s native blend/depth/order untouched.
+   * - Once at `>= 1f` after a fade, restores every material's exact raw glTF uniforms and restores
+   *   OPAQUE materials back to `BlendMode.OPAQUE` + `minAlpha = 1f`.
+   */
+  fun planFade(spec: Original, opacity: Float, previouslyTouched: Boolean): FadePlan {
+    val clamped = opacity.coerceIn(0f, 1f)
+    if (clamped >= 1f && !previouslyTouched) return FadePlan.NoOp
+    val fading = clamped < 1f
+    return FadePlan.Apply(
+      albedoFactor = albedoFactor(spec, clamped),
+      emissiveFactor = emissiveFactor(spec, clamped),
+      minAlpha = if (spec.translucent) null else if (fading) 0f else 1f,
+      opaqueAsTranslucent = if (spec.translucent) null else fading,
+    )
+  }
+
+  /**
+   * Safe fallback scale when uniform fade attributes are unavailable on the runtime mesh:
+   * ramps smoothly from `INFIE_SCALE * 0.25` to `INFIE_SCALE` during entrance and always
+   * restores exact `INFIE_SCALE` once `opacity >= 1f` or outside entrance.
+   */
+  fun fallbackScale(opacity: Float, fallbackFadeActive: Boolean): Float {
+    if (!fallbackFadeActive) return SpatialHostConfig.INFIE_SCALE
+    val clamped = opacity.coerceIn(0f, 1f)
+    if (clamped >= 1f) return SpatialHostConfig.INFIE_SCALE
+    val minF = SpatialHostConfig.INFIE_FALLBACK_MIN_SCALE_FACTOR
+    return SpatialHostConfig.INFIE_SCALE * (minF + (1f - minF) * clamped)
+  }
 }
 
 internal class YawFollower(

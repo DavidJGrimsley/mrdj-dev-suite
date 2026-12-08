@@ -60,6 +60,8 @@ export type PanelMessage =
   | { version: 1; type: "chat.submit"; text: string }
   | { version: 1; type: "layout.recenter" }
   | { version: 1; type: "onboarding.next" }
+  | { version: 1; type: "onboarding.continue" }
+  | { version: 1; type: "onboarding.revealed"; messageId: number }
   | { version: 1; type: "onboarding.back" }
   | { version: 1; type: "onboarding.target" }
   | { version: 1; type: "onboarding.complete" }
@@ -71,6 +73,7 @@ const BARE_MESSAGE_TYPES = [
   "panel.ready",
   "layout.recenter",
   "onboarding.next",
+  "onboarding.continue",
   "onboarding.back",
   "onboarding.target",
   "onboarding.complete",
@@ -83,12 +86,15 @@ export type ChatRole = "user" | "assistant";
 export type ChatMessage = { id: number; role: ChatRole; text: string };
 
 /**
- * Host to panel input that is not state: the controller's A button. The messages
- * surface treats it exactly like its visible Continue button during the lesson.
+ * Host to panel input that is not state: the controller's A button (default source)
+ * or a direct tap/poke on the separate curved controls bar (`source: "tap"`).
  */
-export type HostInput = { version: 1; type: "input.continue" };
+export type HostInput = { version: 1; type: "input.continue"; source?: "tap" };
 
-export const HOST_INPUT_MAX_CHARS = 64;
+/** Host to controls surface: latest assistant message ID whose typewriter reveal finished. */
+export type HostReveal = { version: 1; type: "state.reveal"; messageId: number };
+
+export const HOST_INPUT_MAX_CHARS = 96;
 
 export type HostSnapshot = {
   version: 1;
@@ -165,6 +171,13 @@ export function parsePanelMessage(raw: unknown): PanelMessage | null {
       if (data.value !== "reduce" && data.value !== "motion") return null;
       return { version: 1, type: "prefs.reducedMotion", value: data.value };
     }
+    if (data.type === "onboarding.revealed") {
+      if (!hasExactKeys(data, ["version", "type", "messageId"])) return null;
+      if (typeof data.messageId !== "number" || !Number.isSafeInteger(data.messageId) || data.messageId <= 0) {
+        return null;
+      }
+      return { version: 1, type: "onboarding.revealed", messageId: data.messageId };
+    }
     if (data.type !== "chat.submit" || !hasExactKeys(data, ["version", "type", "text"])) return null;
     if (typeof data.text !== "string" || data.text.length > CHAT_TEXT_MAX_CHARS || data.text.trim().length === 0) {
       return null;
@@ -209,9 +222,29 @@ export function parseHostInput(raw: unknown): HostInput | null {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > HOST_INPUT_MAX_CHARS) return null;
   try {
     const data: unknown = JSON.parse(raw);
-    if (!isRecord(data) || !hasExactKeys(data, ["version", "type"])) return null;
-    if (data.version !== 1 || data.type !== "input.continue") return null;
-    return { version: 1, type: "input.continue" };
+    if (!isRecord(data) || data.version !== 1 || data.type !== "input.continue") return null;
+    if (hasExactKeys(data, ["version", "type"])) {
+      return { version: 1, type: "input.continue" };
+    }
+    if (hasExactKeys(data, ["version", "type", "source"]) && data.source === "tap") {
+      return { version: 1, type: "input.continue", source: "tap" };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseHostReveal(raw: unknown): HostReveal | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > HOST_INPUT_MAX_CHARS) return null;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!isRecord(data) || !hasExactKeys(data, ["version", "type", "messageId"])) return null;
+    if (data.version !== 1 || data.type !== "state.reveal") return null;
+    if (typeof data.messageId !== "number" || !Number.isSafeInteger(data.messageId) || data.messageId <= 0) {
+      return null;
+    }
+    return { version: 1, type: "state.reveal", messageId: data.messageId };
   } catch {
     return null;
   }

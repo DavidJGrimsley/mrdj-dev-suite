@@ -8,6 +8,7 @@ import {
   CHAT_MESSAGE_MAX_COUNT,
   CHAT_TEXT_MAX_CHARS,
   parseHostInput,
+  parseHostReveal,
   parseHostSnapshot,
   parsePanelMessage,
 } from '../../i2-ide-prototype/src/spatial/contracts.ts';
@@ -275,8 +276,9 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
       'utf8'
     );
     assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
-    // The lesson's floating messages are a second panel.
+    // The lesson's floating messages are a second panel and the curved control bar is a third.
     assert.equal(idsXml.split('name="spatial_host_messages"').length, 2);
+    assert.equal(idsXml.split('name="spatial_host_controls"').length, 2);
     assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
 
     const mainApp = fs.readFileSync(path.join(mainJava, 'MainApplication.kt'), 'utf8');
@@ -438,13 +440,35 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     ),
     null
   );
-  // The host forwards the controller's A as exact input, never as a panel command.
+  // The host forwards controller A and controls-bar taps as exact input, never as a panel command.
   assert.deepEqual(parseHostInput('{"version":1,"type":"input.continue"}'), {
     version: 1,
     type: 'input.continue',
   });
+  assert.deepEqual(parseHostInput('{"version":1,"type":"input.continue","source":"tap"}'), {
+    version: 1,
+    type: 'input.continue',
+    source: 'tap',
+  });
+  assert.equal(parseHostInput('{"version":1,"type":"input.continue","source":"mouse"}'), null);
   assert.equal(parseHostInput('{"version":1,"type":"input.continue","button":"A"}'), null);
   assert.equal(parsePanelMessage('{"version":1,"type":"input.continue"}'), null);
+  assert.deepEqual(parsePanelMessage('{"version":1,"type":"onboarding.continue"}'), {
+    version: 1,
+    type: 'onboarding.continue',
+  });
+  assert.deepEqual(parsePanelMessage('{"version":1,"type":"onboarding.revealed","messageId":2}'), {
+    version: 1,
+    type: 'onboarding.revealed',
+    messageId: 2,
+  });
+  assert.equal(parsePanelMessage('{"version":1,"type":"onboarding.revealed","messageId":0}'), null);
+  assert.deepEqual(parseHostReveal('{"version":1,"type":"state.reveal","messageId":2}'), {
+    version: 1,
+    type: 'state.reveal',
+    messageId: 2,
+  });
+  assert.equal(parseHostReveal('{"version":1,"type":"state.reveal","messageId":0}'), null);
 });
 
 test('spatial host native configuration enforces origin isolation, lifecycle, recenter, and no private imm reflection', () => {
@@ -485,7 +509,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // frame can map READY + lesson to the lesson layout before the replay entrance.
   assert.match(
     activity,
-    /if \(meetInfie\.startReplay\(\)\) \{\r?\n\s+chatState\.startTutorialStream\(\)\r?\n\s+session\.startReplayEntrance\(\)/
+    /if \(meetInfie\.startReplay\(\)\) \{\r?\n\s+revealedMessageId = 0\r?\n\s+chatState\.startTutorialStream\(\)\r?\n\s+session\.startReplayEntrance\(\)/
   );
   assert.doesNotMatch(activity, /lessonMode = true\r?\n\s+session\.startReplayEntrance/);
   // Lesson commands (Skip included) stay refused until Infie has landed.
@@ -520,28 +544,42 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   );
   assert.doesNotMatch(logic, /StepGate\.RECENTER|"facing"|noteRecentered|"windows"/);
   assert.doesNotMatch(activity, /noteRecentered/);
-  // Unified floating experience panel (Meet Infie and Home): premultiplied blend, no glass,
-  // render order strictly below ISDK cursors (0) at creation and across reshapes.
+  // Floating messages panel + independent centered curved control bar: premultiplied blend,
+  // no glass/backplate, render order strictly inside Meta SDK -3..+3 and below ISDK cursors (0).
   assert.match(activity, /registrationId = R\.id\.spatial_host_messages/);
+  assert.match(activity, /registrationId = R\.id\.spatial_host_controls/);
   assert.match(
     activity,
     /MESSAGES\("surface=messages&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
   );
+  assert.match(
+    activity,
+    /CONTROLS\("surface=controls&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
+  );
   assert.match(logic, /const val MESSAGES_BLEND = "premultiplied"/);
-  assert.match(logic, /const val PANEL_MESH_RENDER_ORDER = -10/);
-  assert.match(logic, /const val INFIE_TRANSLUCENT_RENDER_ORDER = -20/);
+  assert.match(logic, /const val PANEL_MESH_RENDER_ORDER = -1\b/);
+  assert.doesNotMatch(logic, /PANEL_MESH_RENDER_ORDER = -10|INFIE_TRANSLUCENT_RENDER_ORDER = -20/);
   assert.match(activity, /"premultiplied" -> AlphaMode\.PREMULTIPLIED/);
   assert.match(activity, /includeGlass = false/);
   assert.match(activity, /alphaMode = MESSAGES_ALPHA_MODE/);
+  assert.match(activity, /CylinderShapeOptions\(/);
+  assert.match(activity, /panelShapeType = PanelShapeType\.CYLINDER/);
+  assert.match(activity, /SceneMesh\.cylinderSurface\(r, height, arcFraction, contentMat, null\)/);
+  assert.match(activity, /IsdkCurvedPanel/);
+  assert.match(activity, /registerInteractableObserver\(controls\)/);
+  assert.match(activity, /unregisterInteractableObserver\(handle\)/);
+  assert.match(activity, /PointerEventType\.Select\.id/);
   assert.match(activity, /withPanelRenderOrder\(options\)/);
-  assert.match(activity, /setRenderOrder\(order\)/);
+  assert.match(activity, /setRenderOrder\(/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "messages"\)/);
+  assert.match(activity, /applyPanelRenderOrder\(sceneObject, "controls"\)/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "main"\)/);
   assert.match(
     activity,
     /HostLayout\.LESSON, HostLayout\.HOME -> messagesEntity\?\.let \{ it to messagesYaw \}/
   );
   assert.match(activity, /messages_panel_config alphaMode=/);
+  assert.match(activity, /controls_panel_config alphaMode=/);
   // Views are touched on the UI thread when a page is shown.
   assert.match(
     activity,
@@ -551,25 +589,32 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     activity,
     /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/
   );
-  // The real controller A: a rising edge on an active controller, debounced, lesson only.
+  // The real controller A and controls-bar Continue tap share one thread-safe debounce gate.
   assert.match(activity, /controller\.isPressed\(ButtonBits\.ButtonA\)/);
   assert.match(activity, /controller\.type == ControllerType\.CONTROLLER/);
   assert.match(activity, /val lessonShowing = appliedLayout == HostLayout\.LESSON && lessonMode/);
   assert.match(activity, /continueGate\.accept\(pressed, nowSeconds, lessonShowing\)/);
+  assert.match(activity, /continueGate\.acceptTap\(nowSeconds, lessonShowing\)/);
   assert.match(activity, /continueGate\.syncPressed\(isContinueButtonPressed\(\)\)/);
-  assert.match(activity, /proxy\.postMessage\(PanelProtocol\.CONTINUE_INPUT\)/);
+  assert.match(activity, /PanelProtocol\.CONTINUE_TAP_INPUT/);
+  assert.match(activity, /PanelProtocol\.CONTINUE_INPUT/);
   // Not in the 0.15.0 jars.
   assert.doesNotMatch(activity, /isButtonJustPressed|getController\(/);
   assert.match(activity, /if \(!session\.isReady\(\) && command\.needsSignedIn\(\)\)/);
   assert.match(activity, /panel\.setComponent\(Visible\(false\)\)/);
-  // Infie GLB fade resolves materials by glTF name (never via .texture != null which is always null).
-  assert.match(activity, /mesh\?\.getMaterialName\(index\)/);
-  assert.match(activity, /InfieMaterials\.specFor\(name, index, rawMaterials\.size\)/);
+  // Infie GLB fade NEVER calls setAlbedoColor (which destroys Infie_MistOpacity.png!).
+  assert.doesNotMatch(activity, /setAlbedoColor\(/);
+  assert.doesNotMatch(logic, /setAlbedoColor\(/);
+  assert.match(activity, /mesh\.getMaterialName\(index\)/);
+  assert.match(activity, /InfieMaterials\.specByName\(name\)/);
+  assert.match(activity, /getAttributeIndex\("albedoFactor"\)/);
+  assert.match(activity, /getAttributeIndex\("emissiveFactor"\)/);
+  assert.match(activity, /getAttributeIndex\("alphaParams"\)/);
+  assert.match(activity, /getAttributeIndex\("minAlphaAlphaCutoff"\)/);
+  assert.match(activity, /InfieMaterials\.planFade\(/);
+  assert.match(activity, /InfieMaterials\.fallbackScale\(/);
   assert.doesNotMatch(activity, /\.texture != null/);
-  assert.match(activity, /material\.setSortOrder\(SortOrder\.TRANSLUCENT\)/);
-  assert.match(activity, /material\.setSortOrder\(SortOrder\.OPAQUE\)/);
-  assert.match(activity, /material\.setDepthWrite\(DepthWrite\.DISABLE\)/);
-  assert.match(activity, /material\.setDepthWrite\(DepthWrite\.ENABLE\)/);
+  assert.match(activity, /setDepthWrite\(DepthWrite\.ENABLE\)/);
   // Submit dismisses active IME/soft keyboard cleanly (OS still owns its keyboard dictation mic).
   assert.match(activity, /is PanelCommand\.Submit ->[\s\S]*?hideSoftKeyboard\(\)/);
   assert.match(activity, /webView\.endEditing\(\)/);
@@ -714,18 +759,24 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(panelTsx, /aria-describedby=\{tooltipId\}/);
   assert.match(panelTsx, /data-dissolving=/);
   assert.match(panelTsx, /data-morph-out=/);
-  // The panel acts on the host's A like its visible Continue, never while typing.
+  // Physical controller A never interrupts active typing; a deliberate controls tap blurs cleanly.
   assert.match(panelTsx, /parseHostInput\(event\.data\)/);
-  assert.match(panelTsx, /if \(isEditingText\(\)\) return;/);
+  assert.match(panelTsx, /if \(source === "button" && isEditingText\(\)\) return;/);
+  assert.match(panelTsx, /if \(source === "tap" && isEditingText\(\)\) blurActiveElement\(\);/);
   assert.match(panelTsx, /className="a-badge"/);
   assert.match(panelCss, /font-family:\s*"Space Grotesk"/);
   // Home never fades in straight after the entrance: sign-in always leads to the lesson.
   assert.doesNotMatch(panelTsx, /previous === "entrance"/);
-  // The messages fade in once per arrival, only when the host says the panel blends.
+  // The floating surfaces fade in once per arrival, only when the host says the panel blends.
   assert.match(
     panelTsx,
-    /const BLEND_FADES = SURFACE === "messages" && getQueryParam\("blend"\) === "premultiplied";/
+    /\(SURFACE === "messages" \|\| SURFACE === "controls"\) && getQueryParam\("blend"\) === "premultiplied"/
   );
+  assert.match(panelTsx, /FloatingControlsBar/);
+  assert.match(panelTsx, /onboarding\.continue/);
+  assert.match(panelTsx, /onboarding\.revealed/);
+  assert.match(panelTsx, /parseHostReveal\(event\.data\)/);
+  assert.doesNotMatch(panelTsx, /className="floating-controls"/);
   assert.match(panelTsx, /event\.animationName === "lesson-reveal"/);
   assert.match(
     panelCss,

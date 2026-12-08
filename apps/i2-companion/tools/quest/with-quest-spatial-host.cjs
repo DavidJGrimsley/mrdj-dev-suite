@@ -2,8 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { withAppBuildGradle, withFinalizedMod } = require('expo/config-plugins');
 
-// The main panel (sign-in, Home) and the lesson's floating messages panel.
-const SPATIAL_HOST_PANEL_IDS = ['spatial_host_panel', 'spatial_host_messages'];
+// The main sign-in panel, floating messages panel, and centered curved control bar.
+const SPATIAL_HOST_PANEL_IDS = ['spatial_host_panel', 'spatial_host_messages', 'spatial_host_controls'];
 const idItem = (name) => `<item name="${name}" type="id" />`;
 const META_SPATIAL_SDK_DEP = 'implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")';
 const SPATIAL_HOST_JUNIT_DEP = 'testSpatialhostImplementation("junit:junit:4.13.2")';

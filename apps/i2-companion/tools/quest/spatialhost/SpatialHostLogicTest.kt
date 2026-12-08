@@ -244,6 +244,11 @@ class SpatialHostLogicTest {
   @Test
   fun panelProtocolAcceptsOnlyExactOnboardingCommands() {
     assertEquals(PanelCommand.OnboardingNext, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.next"}"""))
+    assertEquals(PanelCommand.OnboardingContinue, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.continue"}"""))
+    assertEquals(
+      PanelCommand.OnboardingRevealed(3),
+      PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.revealed","messageId":3}"""),
+    )
     assertEquals(PanelCommand.OnboardingBack, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.back"}"""))
     assertEquals(PanelCommand.OnboardingTarget, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.target"}"""))
     assertEquals(PanelCommand.OnboardingComplete, PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.complete"}"""))
@@ -270,6 +275,11 @@ class SpatialHostLogicTest {
     )
     for (raw in listOf(
       """{"version":1,"type":"onboarding.next","stepId":"enter-home"}""",
+      """{"version":1,"type":"onboarding.continue","source":"tap"}""",
+      """{"version":1,"type":"onboarding.revealed","messageId":0}""",
+      """{"version":1,"type":"onboarding.revealed","messageId":-1}""",
+      """{"version":1,"type":"onboarding.revealed","messageId":"1"}""",
+      """{"version":1,"type":"onboarding.revealed"}""",
       """{"version":1,"type":"onboarding.step","stepId":"enter-home"}""",
       """{"version":2,"type":"onboarding.next"}""",
       """{"version":1,"type":"prefs.reducedMotion","value":"system"}""",
@@ -1130,46 +1140,205 @@ class SpatialHostLogicTest {
     assertEquals(setOf("version", "type"), input.keyNames())
     assertEquals(1, input.getInt("version"))
     assertEquals("input.continue", input.getString("type"))
+    val tapInput = JSONObject(PanelProtocol.CONTINUE_TAP_INPUT)
+    assertEquals(setOf("version", "type", "source"), tapInput.keyNames())
+    assertEquals("tap", tapInput.getString("source"))
+    val reveal = JSONObject(PanelProtocol.revealStateJson(7))
+    assertEquals(setOf("version", "type", "messageId"), reveal.keyNames())
+    assertEquals("state.reveal", reveal.getString("type"))
+    assertEquals(7, reveal.getInt("messageId"))
     assertNull(PanelProtocol.parseCommand(PanelProtocol.CONTINUE_INPUT))
     val gate = ContinueButtonGate()
     assertFalse(gate.accept(pressed = false, nowSeconds = 1f, lessonShowing = true))
     assertFalse(gate.accept(pressed = true, nowSeconds = 1f, lessonShowing = false))
+    assertFalse(gate.acceptTap(nowSeconds = 1f, lessonShowing = false))
     // Release before pressing during the lesson.
     assertFalse(gate.accept(pressed = false, nowSeconds = 1.05f, lessonShowing = true))
     assertTrue(gate.accept(pressed = true, nowSeconds = 1.1f, lessonShowing = true))
+    // A controls-bar tap inside the debounce window after physical A is rejected.
+    assertFalse(gate.acceptTap(nowSeconds = 1.2f, lessonShowing = true))
     // Holding A continuously past the debounce window must NOT auto-repeat.
     assertFalse(gate.accept(pressed = true, nowSeconds = 2.0f, lessonShowing = true))
-    // Releasing and pressing inside debounce window is ignored.
-    assertFalse(gate.accept(pressed = false, nowSeconds = 1.15f, lessonShowing = true))
-    assertFalse(gate.accept(pressed = true, nowSeconds = 1.2f, lessonShowing = true))
+    // Direct tap while A is held still succeeds once past debounce, without resetting A's held state!
+    assertTrue(gate.acceptTap(nowSeconds = 2.1f, lessonShowing = true))
+    // Physical A right after a tap inside debounce is rejected even on a fresh press.
+    assertFalse(gate.accept(pressed = false, nowSeconds = 2.15f, lessonShowing = true))
+    assertFalse(gate.accept(pressed = true, nowSeconds = 2.2f, lessonShowing = true))
     // Releasing and pressing after debounce window succeeds.
-    assertFalse(gate.accept(pressed = false, nowSeconds = 1.5f, lessonShowing = true))
-    assertTrue(gate.accept(pressed = true, nowSeconds = 1.6f, lessonShowing = true))
+    assertFalse(gate.accept(pressed = false, nowSeconds = 2.45f, lessonShowing = true))
+    assertTrue(gate.accept(pressed = true, nowSeconds = 2.5f, lessonShowing = true))
     // syncPressed(true) suppresses firing if A was already held across a layout transition.
     gate.syncPressed(true)
     assertFalse(gate.accept(pressed = true, nowSeconds = 3.0f, lessonShowing = true))
   }
 
   @Test
-  fun infieFadeResolvesGlbMaterialsByNameAndFallback() {
+  fun infieMaterialsPreserveGlbFidelityAndRestoreCleanlyAcrossFadeEnd() {
     assertEquals(4, InfieMaterials.ORIGINALS.size)
-    // Out-of-order glTF material names still resolve to their exact original spec.
-    val tail = InfieMaterials.specFor("GLB_Tail", fallbackIndex = 0, totalCount = 4)
+    // Strict name-only resolution on live meshes (no blind index guessing).
+    val tail = InfieMaterials.specByName("GLB_Tail")
+    val eyes = InfieMaterials.specByName("GLB_Eyes")
+    val core = InfieMaterials.specByName("GLB_Core")
+    val silver = InfieMaterials.specByName("GLB_Silver")
     assertNotNull(tail)
-    assertTrue(tail!!.translucent)
-    val eyes = InfieMaterials.specFor("GLB_Eyes", fallbackIndex = 3, totalCount = 4)
     assertNotNull(eyes)
+    assertNotNull(core)
+    assertNotNull(silver)
+    assertTrue(tail!!.translucent)
     assertFalse(eyes!!.translucent)
-    // Fallback by index works when mesh name is unavailable on a 4-material mesh.
-    assertEquals("GLB_Silver", InfieMaterials.specFor(null, fallbackIndex = 2, totalCount = 4)?.name)
-    assertNull(InfieMaterials.specFor("Unknown", fallbackIndex = 0, totalCount = 2))
-    for (index in InfieMaterials.ORIGINALS.indices) {
-      val original = InfieMaterials.ORIGINALS[index]
-      val faded = InfieMaterials.albedo(original, 0.25f)
-      assertEquals(0.25f, faded[3], 0f)
-      val restored = InfieMaterials.albedo(original, 1f)
-      assertEquals(listOf(original.r, original.g, original.b, 1f), restored.toList())
-      assertEquals(0f, InfieMaterials.albedo(original, -1f)[3], 0f)
+    assertFalse(core!!.translucent)
+    assertFalse(silver!!.translucent)
+    assertNull(InfieMaterials.specByName(null))
+    assertNull(InfieMaterials.specByName(""))
+    assertNull(InfieMaterials.specByName("Unknown"))
+
+    // Exact raw glTF emissive constants (no KHR_materials_emissive_strength multiplier, which SDK 0.15.0 ignores).
+    assertEquals(listOf(0.7f, 0.95f, 1f, 1f), InfieMaterials.emissiveFactor(eyes, 1f).toList())
+    assertEquals(listOf(0.7826f, 0.9565f, 1f, 1f), InfieMaterials.emissiveFactor(silver, 1f).toList())
+
+    // Zero-touch steady state: reduced motion, replay, and post-restore emit NoOp (zero material writes).
+    for (spec in InfieMaterials.ORIGINALS) {
+      assertEquals(InfieMaterials.FadePlan.NoOp, InfieMaterials.planFade(spec, opacity = 1f, previouslyTouched = false))
+    }
+
+    // Mid-fade (0 -> 0.5): albedoFactor keeps exact RGB & scales alpha only (preserving Infie_MistOpacity.png),
+    // emissive scales linearly, OPAQUE materials switch to translucent + minAlpha 0,
+    // and GLB_Tail NEVER alters blend or minAlpha!
+    for (spec in InfieMaterials.ORIGINALS) {
+      val mid = InfieMaterials.planFade(spec, opacity = 0.5f, previouslyTouched = false) as InfieMaterials.FadePlan.Apply
+      assertEquals(listOf(spec.r, spec.g, spec.b, 0.5f), mid.albedoFactor.toList())
+      assertEquals(listOf(spec.er * 0.5f, spec.eg * 0.5f, spec.eb * 0.5f, 1f), mid.emissiveFactor.toList())
+      if (spec.translucent) {
+        assertNull("GLB_Tail must never mutate minAlpha", mid.minAlpha)
+        assertNull("GLB_Tail must never mutate BlendMode", mid.opaqueAsTranslucent)
+      } else {
+        assertEquals(0f, mid.minAlpha!!, 0f)
+        assertEquals(true, mid.opaqueAsTranslucent)
+      }
+
+      // Animation end (opacity = 1f after being touched): exact raw glTF uniforms + OPAQUE blend restored.
+      val restored = InfieMaterials.planFade(spec, opacity = 1f, previouslyTouched = true) as InfieMaterials.FadePlan.Apply
+      assertEquals(listOf(spec.r, spec.g, spec.b, 1f), restored.albedoFactor.toList())
+      assertEquals(listOf(spec.er, spec.eg, spec.eb, 1f), restored.emissiveFactor.toList())
+      if (spec.translucent) {
+        assertNull(restored.minAlpha)
+        assertNull(restored.opaqueAsTranslucent)
+      } else {
+        assertEquals(1f, restored.minAlpha!!, 0f)
+        assertEquals(false, restored.opaqueAsTranslucent)
+      }
+    }
+
+    // Safe scale-ramp fallback when shader fade attributes are unavailable always restores exact INFIE_SCALE.
+    assertEquals(
+      SpatialHostConfig.INFIE_SCALE * SpatialHostConfig.INFIE_FALLBACK_MIN_SCALE_FACTOR,
+      InfieMaterials.fallbackScale(0f, fallbackFadeActive = true),
+      1e-6f,
+    )
+    assertEquals(SpatialHostConfig.INFIE_SCALE, InfieMaterials.fallbackScale(1f, fallbackFadeActive = true), 0f)
+    assertEquals(SpatialHostConfig.INFIE_SCALE, InfieMaterials.fallbackScale(0.3f, fallbackFadeActive = false), 0f)
+
+    // Render order stays strictly inside Meta Spatial SDK 0.15.0's documented -3..+3 range and below ISDK cursor (0).
+    assertTrue(SpatialHostConfig.PANEL_MESH_RENDER_ORDER in -3..-1)
+  }
+
+  @Test
+  fun centeredCurvedControlBarPoseCurvatureNonOverlapAndRecenterHoldAcrossHeadings() {
+    // Visibility truth table: Sign-In and Entrance hide controls; Lesson and Home show them.
+    assertFalse(HostLayout.SIGN_IN.showsControls)
+    assertFalse(HostLayout.ENTRANCE.showsControls)
+    assertTrue(HostLayout.LESSON.showsControls)
+    assertTrue(HostLayout.HOME.showsControls)
+
+    val headings = listOf(
+      Vec3(0f, 0f, 1f),
+      Vec3(1f, 0f, 0f),
+      Vec3(-0.6f, 0f, -0.8f),
+      Vec3(0.7071f, 0f, 0.7071f),
+    )
+    for (look in headings) {
+      val viewer = Vec3(0.4f, 1.35f, -0.2f)
+      val anchor = PanelPlacementCalculator.computeFrontPose(viewer, look)!!
+      val controls = StageLayout.controls(anchor)
+      val messages = StageLayout.messages(anchor)
+      val infie = StageLayout.infieLanding(anchor)
+      val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+
+      // 1. Centered horizontally (yaw = 0) at comfortable hand-poke reach and lower FOV.
+      val toCenterX = controls.surfaceCenter.x - viewer.x
+      val toCenterY = controls.surfaceCenter.y - viewer.y
+      val toCenterZ = controls.surfaceCenter.z - viewer.z
+      val horizDist = YawFollower.horizontalLength(toCenterX, toCenterZ)
+      assertEquals(SpatialHostConfig.CONTROLS_DISTANCE_M, horizDist, 1e-4f)
+      assertEquals(-SpatialHostConfig.CONTROLS_BELOW_EYE_M, toCenterY, 1e-4f)
+      val aheadDot = (toCenterX / horizDist) * ahead.x + (toCenterZ / horizDist) * ahead.z
+      assertEquals("controls bar must be centered straight ahead", 1f, aheadDot, 1e-4f)
+      val eyeToCenter = kotlin.math.sqrt(toCenterX * toCenterX + toCenterY * toCenterY + toCenterZ * toCenterZ)
+      assertTrue("eye-to-bar reach $eyeToCenter should be in comfortable 0.50..0.65 m", eyeToCenter in 0.50f..0.65f)
+
+      // 2. Subtle concave curvature (~40 deg arc, < 6 cm sagitta) and upward pitch toward viewer.
+      assertTrue("arc angle ${controls.arcAngleDeg} deg should be subtle (25..50 deg)", controls.arcAngleDeg in 25f..50f)
+      assertTrue("sagitta ${controls.sagittaMeters} m should be subtle (2..6 cm)", controls.sagittaMeters in 0.02f..0.06f)
+      assertEquals(sin(SpatialHostConfig.CONTROLS_PITCH_RAD), controls.frontDir.y, 1e-4f)
+
+      // 3. Cylinder entity origin identity: entityOrigin - frontDir * R == surfaceCenter,
+      // and surfacePoint(0.5, 0.5) == surfaceCenter while edges curve concavely closer to viewer.
+      val r = controls.effectiveRadiusMeters
+      assertVec(
+        controls.surfaceCenter,
+        Vec3(
+          controls.entityOrigin.x - controls.frontDir.x * r,
+          controls.entityOrigin.y - controls.frontDir.y * r,
+          controls.entityOrigin.z - controls.frontDir.z * r,
+        ),
+      )
+      assertVec(controls.surfaceCenter, controls.surfacePoint(0.5f, 0.5f))
+      val leftMid = controls.surfacePoint(0f, 0.5f)
+      val rightMid = controls.surfacePoint(1f, 0.5f)
+      val leftProjAhead = (leftMid.x - viewer.x) * ahead.x + (leftMid.z - viewer.z) * ahead.z
+      val rightProjAhead = (rightMid.x - viewer.x) * ahead.x + (rightMid.z - viewer.z) * ahead.z
+      assertTrue("left edge must curve concavely toward viewer", leftProjAhead < SpatialHostConfig.CONTROLS_DISTANCE_M - 0.03f)
+      assertTrue("right edge must curve concavely toward viewer", rightProjAhead < SpatialHostConfig.CONTROLS_DISTANCE_M - 0.03f)
+
+      // 4. Exhaustive 3D & eye-line angular clearance across EVERY point on the curved bar
+      // (including the raised curved wingtips!) vs Infie (-15 deg) and Messages (+18 deg, 0.46 m tall).
+      val infieMinY = infie.position.y - 1.717f * SpatialHostConfig.INFIE_SCALE
+      val infieMaxRadius = SpatialHostConfig.INFIE_HALF_WIDTH_UNITS * SpatialHostConfig.INFIE_SCALE
+      val messagesBottomY = messages.position.y - SpatialHostConfig.MESSAGES_HEIGHT_M * 0.5f
+      val messagesBottomElevRad = atan2(messagesBottomY - viewer.y, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+
+      for (iu in 0..10) {
+        val u = iu / 10f
+        for (iv in listOf(0f, 0.5f, 1f)) {
+          val p = controls.surfacePoint(u, iv)
+          // Clear of Infie vertically and in 3D distance.
+          assertTrue(
+            "controls point ($u,$iv) y=${p.y} must stay >= 8 cm below Infie bottom $infieMinY",
+            p.y <= infieMinY - 0.08f,
+          )
+          val distToInfie = kotlin.math.sqrt(
+            (p.x - infie.position.x) * (p.x - infie.position.x) +
+              (p.y - infie.position.y) * (p.y - infie.position.y) +
+              (p.z - infie.position.z) * (p.z - infie.position.z),
+          )
+          assertTrue(
+            "controls point ($u,$iv) too close to Infie ($distToInfie m)",
+            distToInfie > infieMaxRadius + 0.14f,
+          )
+          // Clear of Messages in radial depth AND eye-line elevation angle (even at raised wingtips!).
+          val radial = YawFollower.horizontalLength(p.x - viewer.x, p.z - viewer.z)
+          assertTrue(
+            "controls point ($u,$iv) radial=$radial must stay >= 12 cm in front of Messages arc",
+            radial <= SpatialHostConfig.WORKSPACE_DISTANCE_M - 0.12f,
+          )
+          val elevRad = atan2(p.y - viewer.y, radial)
+          val gapDeg = (messagesBottomElevRad - elevRad) * 180f / PI.toFloat()
+          assertTrue(
+            "controls point ($u,$iv) angular gap below Messages ($gapDeg deg) must be >= 3 deg",
+            gapDeg >= 3.0f,
+          )
+        }
+      }
     }
   }
 

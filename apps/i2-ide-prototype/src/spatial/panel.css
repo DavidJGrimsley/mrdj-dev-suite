@@ -438,12 +438,14 @@ body {
 }
 
 /*
- * Unified floating surface for both Meet Infie and Home.
+ * Floating surfaces for Meet Infie and Home (`messages` + independent curved `controls`).
  * Every drawn element uses opaque fills so AlphaMode.PREMULTIPLIED stays razor-crisp
- * with zero box-shadow halos, and the entire top region belongs to the 3-message stack.
+ * with zero box-shadow halos.
  */
 html[data-surface="messages"],
-html[data-surface="messages"] body {
+html[data-surface="messages"] body,
+html[data-surface="controls"],
+html[data-surface="controls"] body {
   background: transparent;
 }
 
@@ -637,34 +639,67 @@ html[data-surface="messages"] body {
   }
 }
 
-/* Single floating bottom control panel shared across Tutorial and Home. */
-.floating-controls {
+/* Independent centered, low-FOV, subtly curved tap-friendly control bar (560 x 94 px @ 1 px = 1 mm). */
+.controls-surface {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 4px;
+}
+
+.controls-dock {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  padding: 5px 6px;
-  border-radius: 14px;
+  height: 82px;
+  padding: 0 12px;
+  border-radius: 999px;
   background: #0a0814;
-  border: 1px solid #183636;
+  border: 1px solid #1d4e4a;
 }
 
-.floating-controls-left,
-.floating-controls-right {
+.controls-dock[data-has-left="false"] {
+  justify-content: center;
+}
+
+.controls-dock[data-has-left="false"] .controls-dock-right {
+  margin-left: 0;
+}
+
+.controls-dock-left,
+.controls-dock-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   min-width: 0;
 }
 
-.floating-controls-left {
+.controls-dock-left {
   flex-wrap: nowrap;
 }
 
-.floating-controls-right {
+.controls-dock-right {
   margin-left: auto;
   flex-shrink: 0;
+}
+
+.controls-brand {
+  height: 48px;
+  padding: 0 16px;
+  border-radius: 999px;
+  gap: 7px;
+}
+
+.controls-brand .brand-wordmark {
+  font-size: 18px;
+}
+
+.controls-level {
+  height: 44px;
+  padding: 0 14px;
+  font-size: 14px;
 }
 
 .floating-brand {
@@ -712,36 +747,69 @@ html[data-surface="messages"] body {
   cursor: default;
 }
 
-.floating-button {
+.controls-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid #2a2834;
-  background: #13111c;
-  color: #e4e4e7;
-  font: 600 12.5px "Space Grotesk", sans-serif;
+  gap: 8px;
+  min-height: 58px;
+  min-width: 58px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid #2e2c3b;
+  background: #141221;
+  color: #f0f0f3;
+  font: 600 14.5px/1 "Space Grotesk", sans-serif;
   white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
+  transition: transform 110ms ease, background-color 140ms ease, border-color 140ms ease;
 }
 
-.floating-button--quiet {
-  color: #c2c1c8;
+.controls-button:hover:not(:disabled) {
+  background: #1d1a2e;
+  border-color: #3c3a4f;
+}
+
+.controls-button:active:not(:disabled) {
+  transform: scale(0.95);
+  background: #182b2d;
+  border-color: #2dd4bf;
+}
+
+.controls-button--quiet {
+  color: #d4d3dc;
+}
+
+.controls-motion[aria-pressed="true"] {
+  border-color: #1f8f84;
+  background: #0d2a29;
+  color: #2dd4bf;
+}
+
+.controls-motion:disabled {
+  color: #6b6a72;
+  cursor: default;
 }
 
 .floating-button--continue {
-  border-color: #1b6e68;
-  background: #0f2826;
+  min-width: 132px;
+  border-color: #1f8f84;
+  background: #0f2c2a;
   color: #2dd4bf;
-  max-width: 170px;
+  max-width: 190px;
   overflow: hidden;
 }
 
 .floating-button--continue:hover:not(:disabled) {
-  background: #133432;
+  background: #143a37;
+  border-color: #2dd4bf;
+}
+
+.floating-button--continue:active:not(:disabled) {
+  transform: scale(0.95);
+  background: #194844;
+  border-color: #5eead4;
 }
 
 .floating-button--continue:disabled {
@@ -751,7 +819,7 @@ html[data-surface="messages"] body {
   cursor: default;
 }
 
-/* Smoothly shrinks & glides Continue upward toward the stationary Send button directly above. */
+/* Smoothly collapses Continue horizontally on the curved bar when Home arrives. */
 .floating-button--continue[data-morph-out="true"] {
   pointer-events: none;
   animation: continue-morph-out 260ms ease-in forwards;
@@ -759,23 +827,25 @@ html[data-surface="messages"] body {
 
 @keyframes continue-morph-out {
   0% {
-    max-width: 170px;
-    padding-left: 12px;
-    padding-right: 12px;
+    max-width: 190px;
+    min-width: 132px;
+    padding-left: 16px;
+    padding-right: 16px;
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: scale(1);
   }
   100% {
     max-width: 0;
+    min-width: 0;
     padding-left: 0;
     padding-right: 0;
     border-width: 0;
     opacity: 0;
-    transform: translateY(-12px) scale(0.72);
+    transform: scale(0.84);
   }
 }
 
-.floating-button:focus-visible,
+.controls-button:focus-visible,
 .floating-quiet:focus-visible {
   outline: 2px solid #2dd4bf;
   outline-offset: 2px;
@@ -786,12 +856,12 @@ html[data-surface="messages"] body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: #e8e8ea;
   color: #0a0814;
-  font: 700 12px/1 "Space Grotesk", sans-serif;
+  font: 700 13px/1 "Space Grotesk", sans-serif;
   flex-shrink: 0;
 }
 

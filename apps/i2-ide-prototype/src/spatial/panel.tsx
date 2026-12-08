@@ -18,6 +18,7 @@ import {
   SIGN_IN_EMAIL_MAX_CHARS,
   SIGN_IN_PASSWORD_MAX_CHARS,
   parseHostInput,
+  parseHostReveal,
   parseHostSnapshot,
   parsePanelMessage,
   type ChatMessage,
@@ -74,13 +75,20 @@ function getQueryParam(name: string): string | null {
 }
 
 /**
- * One bundle, two surfaces:
+ * One bundle, three surfaces:
  * - "main": Sign-In panel, front and center.
- * - "messages": Unified floating surface for both Meet Infie and Home beside Infie.
+ * - "messages": Floating conversation & composer surface beside Infie for Meet Infie and Home.
+ * - "controls": Independent centered, low-FOV, subtly curved tap-friendly control bar.
  */
-type Surface = "main" | "messages";
-const SURFACE: Surface = getQueryParam("surface") === "messages" ? "messages" : "main";
-const BLEND_FADES = SURFACE === "messages" && getQueryParam("blend") === "premultiplied";
+type Surface = "main" | "messages" | "controls";
+const SURFACE: Surface = (() => {
+  const value = getQueryParam("surface");
+  if (value === "messages") return "messages";
+  if (value === "controls") return "controls";
+  return "main";
+})();
+const BLEND_FADES =
+  (SURFACE === "messages" || SURFACE === "controls") && getQueryParam("blend") === "premultiplied";
 
 /** Desktop RevealingInfieText's Normal speed. */
 const REVEAL_MS_PER_CHAR = 18;
@@ -414,48 +422,13 @@ function AButtonBadge() {
 type HomeTransitionPhase = "lesson" | "arrived" | "logo" | "ready";
 type ContinueMorphState = "visible" | "morphing" | "gone";
 
-/**
- * Unified floating experience for BOTH Meet Infie and Home on Surface.MESSAGES:
- * - Same physical panel size, same persistent DOM container, same rolling 3-message stack.
- * - Dissolves the oldest message smoothly when a 4th arrives (instant under reduced motion).
- * - Persistent chat composer from the chat step onward into Home.
- * - Single floating bottom control panel with no step counter, no on-screen recenter, no "Home" word.
- * - Seamless arrival: "And now we're Home" -> i2 logo + Continue->Send morph -> prompt line.
- */
-function FloatingExperience({
-  experience,
-  messages,
-  composer,
-  notices,
-  reducedMotion,
-  connected,
-  continueInput,
-  onCommand,
-  onToggleMotion,
-}: {
-  experience: ExperienceState;
-  messages: ChatMessage[];
-  composer: ReactNode;
-  notices: ReactNode;
-  reducedMotion: boolean;
-  connected: boolean;
-  continueInput: MutableRefObject<(() => void) | null>;
-  onCommand: (message: PanelMessage, blurBefore?: boolean) => void;
-  onToggleMotion: () => void;
-}) {
+/** Shared seamless tutorial -> Home transition choreography across Messages and Controls. */
+function useHomeChoreography(
+  experience: ExperienceState,
+  messages: ChatMessage[],
+  reducedMotion: boolean,
+) {
   const inLesson = experience.mode === "meet-infie";
-  const step = stepFor(experience.stepId);
-  const isLastStep = stepIndex(experience.stepId) === MEET_INFIE_STEPS.length - 1;
-  const canContinue = inLesson && gatePassed(experience);
-  const showBack = canGoBack(experience);
-  const showExit = inLesson && experience.replay;
-  const composerVisible = showsComposer(experience);
-  const level = displayLevel(experience);
-  const levelEarned = inLesson && isLastStep && level > experience.level;
-
-  // Seamless tutorial -> Home choreography state.
-  // Detect a newly arrived Home prompt SYNCHRONOUSLY during render (never 1 frame late
-  // in useEffect) so the prompt never flashes into the DOM before staging.
   const [releasedPromptIds, setReleasedPromptIds] = useState<Record<number, true>>({});
   const [logoUnlockedForArrivedId, setLogoUnlockedForArrivedId] = useState<Record<number, true>>({});
   const [continueMorph, setContinueMorph] = useState<ContinueMorphState>(() => (inLesson ? "visible" : "gone"));
@@ -500,21 +473,6 @@ function FloatingExperience({
         ? "logo"
         : "ready";
 
-  // Track which assistant message IDs have finished revealing so only newly appended Infie
-  // messages type out, never re-typing earlier bubbles.
-  const [revealedIds, setRevealedIds] = useState<Record<number, true>>({});
-  const markRevealed = useCallback((id: number) => {
-    setRevealedIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
-  }, []);
-
-  // Dissolving 4th message state (at most one exiting item at a time).
-  const [dissolving, setDissolving] = useState<ChatMessage | null>(null);
-  const dissolveTimerRef = useRef<number | null>(null);
-  const prevActiveIdsRef = useRef<number[]>([]);
-  const prevActiveMapRef = useRef<Map<number, ChatMessage>>(new Map());
-  const stackRef = useRef<HTMLDivElement>(null);
-
-  // Schedule the timed Home choreography: logo + Continue->Send morph at 320ms, prompt at 700ms.
   useEffect(() => {
     const prevMode = prevModeRef.current;
     prevModeRef.current = experience.mode;
@@ -552,6 +510,69 @@ function FloatingExperience({
       };
     }
   }, [experience.mode, reducedMotion, stagedArrivedId, stagedHomePair?.hasUserAfter, stagedHomePair?.promptId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const showContinueSlot =
+    inLesson ||
+    (!reducedMotion &&
+      stagedArrivedId !== null &&
+      !stagedHomePair?.hasUserAfter &&
+      continueMorph !== "gone");
+
+  return {
+    stagedArrivedId,
+    stagedPromptId,
+    logoVisible,
+    continueMorph,
+    homePhase,
+    showContinueSlot,
+  };
+}
+
+/**
+ * Floating conversation & composer surface for BOTH Meet Infie and Home on Surface.MESSAGES:
+ * - Same physical panel size, same persistent DOM container, same rolling 3-message stack.
+ * - Dissolves the oldest message smoothly when a 4th arrives (instant under reduced motion).
+ * - Persistent chat composer from the chat step onward into Home.
+ * - Controls live separately on the centered curved `controls` surface.
+ */
+function FloatingExperience({
+  experience,
+  messages,
+  composer,
+  notices,
+  reducedMotion,
+  continueInput,
+  onCommand,
+}: {
+  experience: ExperienceState;
+  messages: ChatMessage[];
+  composer: ReactNode;
+  notices: ReactNode;
+  reducedMotion: boolean;
+  continueInput: MutableRefObject<((source: "button" | "tap") => void) | null>;
+  onCommand: (message: PanelMessage, blurBefore?: boolean) => void;
+}) {
+  const inLesson = experience.mode === "meet-infie";
+  const step = stepFor(experience.stepId);
+  const isLastStep = stepIndex(experience.stepId) === MEET_INFIE_STEPS.length - 1;
+  const canContinue = inLesson && gatePassed(experience);
+  const composerVisible = showsComposer(experience);
+  const { stagedPromptId, homePhase } = useHomeChoreography(experience, messages, reducedMotion);
+
+  // Track which assistant message IDs have finished revealing so only newly appended Infie
+  // messages type out, never re-typing earlier bubbles.
+  const [revealedIds, setRevealedIds] = useState<Record<number, true>>({});
+  const lastReportedRevealRef = useRef<number>(0);
+  const markRevealed = useCallback((id: number) => {
+    setRevealedIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+
+  // Dissolving 4th message state (at most one exiting item at a time).
+  const [dissolving, setDissolving] = useState<ChatMessage | null>(null);
+  const dissolveTimerRef = useRef<number | null>(null);
+  const prevActiveIdsRef = useRef<number[]>([]);
+  const prevActiveMapRef = useRef<Map<number, ChatMessage>>(new Map());
+  const stackRef = useRef<HTMLDivElement>(null);
 
   // Authoritative unified chronological messages (fallback to stepLines only if a mock
   // omits assistant messages entirely).
@@ -625,6 +646,21 @@ function FloatingExperience({
   const latestRevealed =
     latestAssistantId === null || reducedMotion || Boolean(revealedIds[latestAssistantId]);
 
+  // Report completed typewriter reveal to the host so the separate curved controls bar
+  // keeps its Continue button in lockstep without duplicating reveal timers.
+  useEffect(() => {
+    if (!inLesson) {
+      lastReportedRevealRef.current = 0;
+      return;
+    }
+    if (latestAssistantId !== null && latestAssistantId > 0 && latestRevealed) {
+      if (lastReportedRevealRef.current !== latestAssistantId) {
+        lastReportedRevealRef.current = latestAssistantId;
+        onCommand({ version: 1, type: "onboarding.revealed", messageId: latestAssistantId }, false);
+      }
+    }
+  }, [inLesson, latestAssistantId, latestRevealed, onCommand]);
+
   const continueLesson = useCallback(() => {
     if (!inLesson) return;
     const now = performance.now();
@@ -645,14 +681,17 @@ function FloatingExperience({
     el.scrollTop = el.scrollHeight;
   }, [visibleMessages, dissolving, latestRevealed, step.activity]);
 
-  // Controller A: only active during the lesson; finishes reveal first, then acts like Continue.
+  // Controller A ("button") and direct curved controls-bar Continue tap ("tap").
+  // Physical A never interrupts active typing; a deliberate controls-bar tap commits/blurs
+  // focus (preserving the draft) and runs the same reveal-first -> advance logic.
   useEffect(() => {
     if (!inLesson) {
       continueInput.current = null;
       return;
     }
-    continueInput.current = () => {
-      if (isEditingText()) return;
+    continueInput.current = (source) => {
+      if (source === "button" && isEditingText()) return;
+      if (source === "tap" && isEditingText()) blurActiveElement();
       if (latestAssistantId !== null && !latestRevealed) {
         markRevealed(latestAssistantId);
         return;
@@ -664,10 +703,7 @@ function FloatingExperience({
     };
   }, [canContinue, continueInput, continueLesson, inLesson, latestAssistantId, latestRevealed, markRevealed]);
 
-  const showContinueSlot = inLesson || (!reducedMotion && stagedArrivedId !== null && !stagedHomePair?.hasUserAfter && continueMorph !== "gone");
   const showTargetButton = inLesson && step.activity === "target" && latestRevealed;
-  const showLevelPill = (inLesson && isLastStep && level > 0) || (logoVisible && level > 0);
-  const completed = experience.status === "completed";
 
   // Unified keyed list: dissolving oldest message keeps its exact React key & DOM node
   // (never re-inserting surviving siblings into the aria-live="polite" log!).
@@ -760,82 +796,145 @@ function FloatingExperience({
       <div className="floating-dock">
         {notices}
         {composerVisible && <div className="floating-composer-wrap">{composer}</div>}
-        <footer className="floating-controls" aria-label="Controls">
-          <div className="floating-controls-left">
-            {logoVisible && (
-              <div className="brand-pill floating-brand" aria-label="i2" data-logo-visible="true">
-                <span className="brand-glyph" aria-hidden="true">
-                  <InfinityIcon size={15} strokeWidth={2.5} />
-                </span>
-                <span className="brand-wordmark">i2</span>
-              </div>
-            )}
-            {showBack && (
-              <button
-                type="button"
-                className="floating-button"
-                onClick={() => onCommand({ version: 1, type: "onboarding.back" }, true)}
-              >
-                <ArrowLeft size={13} aria-hidden="true" />
-                Back
-              </button>
-            )}
-            {showExit && (
-              <button
-                type="button"
-                className="floating-button floating-button--quiet"
-                onClick={() => onCommand({ version: 1, type: "onboarding.skip" }, true)}
-              >
-                <X size={13} aria-hidden="true" />
-                Exit tutorial
-              </button>
-            )}
-            {showLevelPill && (
-              <span className="level-pill" data-earned={levelEarned ? "true" : "false"}>
-                Lvl. {level}
-              </span>
-            )}
-            {logoVisible && (
-              <button
-                type="button"
-                className="floating-button floating-button--quiet"
-                onClick={() => onCommand({ version: 1, type: "onboarding.replay" }, true)}
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-                {completed ? "Replay Meet Infie" : "Meet Infie"}
-              </button>
-            )}
-          </div>
-          <div className="floating-controls-right">
-            <MotionControl
-              reducedMotion={experience.reducedMotion}
-              disabled={!connected}
-              placement="above"
-              onToggle={onToggleMotion}
-            />
-            {showContinueSlot && (
-              <button
-                type="button"
-                className="floating-button floating-button--continue"
-                data-morph-out={continueMorph === "morphing" ? "true" : "false"}
-                disabled={!canContinue || !latestRevealed || continueMorph === "morphing"}
-                tabIndex={continueMorph === "morphing" ? -1 : 0}
-                aria-hidden={continueMorph === "morphing" ? true : undefined}
-                aria-describedby="floating-a-hint"
-                onClick={continueLesson}
-              >
-                <AButtonBadge />
-                Continue
-                <ArrowRight size={13} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <span id="floating-a-hint" className="sr-only">
-            Or press A on the right controller.
-          </span>
-        </footer>
       </div>
     </section>
+  );
+}
+
+/**
+ * Independent centered, low-FOV, subtly curved tap-friendly control bar (`?surface=controls`).
+ * Sized at 1 CSS px = 1.0 mm (560 x 94 px on a 0.56 x 0.094 m cylinder) so every button
+ * provides a generous direct hand-poke target (>= 58 mm tall) with clear tactile feedback.
+ */
+function FloatingControlsBar({
+  experience,
+  messages,
+  reducedMotion,
+  connected,
+  revealedIds,
+  onCommand,
+  onToggleMotion,
+}: {
+  experience: ExperienceState;
+  messages: ChatMessage[];
+  reducedMotion: boolean;
+  connected: boolean;
+  revealedIds: Record<number, true>;
+  onCommand: (message: PanelMessage, blurBefore?: boolean) => void;
+  onToggleMotion: () => void;
+}) {
+  const inLesson = experience.mode === "meet-infie";
+  const step = stepFor(experience.stepId);
+  const isLastStep = stepIndex(experience.stepId) === MEET_INFIE_STEPS.length - 1;
+  const canContinue = inLesson && gatePassed(experience);
+  const showBack = canGoBack(experience);
+  const showExit = inLesson && experience.replay;
+  const level = displayLevel(experience);
+  const levelEarned = inLesson && isLastStep && level > experience.level;
+  const completed = experience.status === "completed";
+  const { logoVisible, continueMorph, homePhase, showContinueSlot } = useHomeChoreography(
+    experience,
+    messages,
+    reducedMotion,
+  );
+  const showLevelPill = (inLesson && isLastStep && level > 0) || (logoVisible && level > 0);
+  const hasLeft = logoVisible || showBack || showExit || showLevelPill;
+  const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const latestAssistantId = latestMessage?.role === "assistant" ? latestMessage.id : null;
+  const latestRevealed =
+    latestAssistantId === null || reducedMotion || Boolean(revealedIds[latestAssistantId]);
+  const motionLabel = reducedMotion ? "Enable motion" : "Reduce motion";
+
+  return (
+    <nav
+      className="controls-dock"
+      aria-label="Controls"
+      data-mode={experience.mode}
+      data-step={inLesson ? step.id : "active"}
+      data-home-phase={homePhase}
+      data-has-left={hasLeft ? "true" : "false"}
+    >
+      {hasLeft && (
+        <div className="controls-dock-left">
+          {logoVisible && (
+            <div className="brand-pill floating-brand controls-brand" aria-label="i2" data-logo-visible="true">
+              <span className="brand-glyph" aria-hidden="true">
+                <InfinityIcon size={18} strokeWidth={2.5} />
+              </span>
+              <span className="brand-wordmark">i2</span>
+            </div>
+          )}
+          {showBack && (
+            <button
+              type="button"
+              className="controls-button"
+              onClick={() => onCommand({ version: 1, type: "onboarding.back" })}
+            >
+              <ArrowLeft size={17} aria-hidden="true" />
+              <span>Back</span>
+            </button>
+          )}
+          {showExit && (
+            <button
+              type="button"
+              className="controls-button controls-button--quiet"
+              onClick={() => onCommand({ version: 1, type: "onboarding.skip" })}
+            >
+              <X size={17} aria-hidden="true" />
+              <span>Exit tutorial</span>
+            </button>
+          )}
+          {showLevelPill && (
+            <span className="level-pill controls-level" data-earned={levelEarned ? "true" : "false"}>
+              Lvl. {level}
+            </span>
+          )}
+          {logoVisible && (
+            <button
+              type="button"
+              className="controls-button controls-button--quiet"
+              onClick={() => onCommand({ version: 1, type: "onboarding.replay" })}
+            >
+              <RotateCcw size={17} aria-hidden="true" />
+              <span>{completed ? "Replay Meet Infie" : "Meet Infie"}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="controls-dock-right">
+        <button
+          type="button"
+          className="controls-button controls-motion"
+          aria-label={motionLabel}
+          aria-pressed={reducedMotion}
+          disabled={!connected}
+          onClick={onToggleMotion}
+        >
+          {reducedMotion ? <Pause size={17} aria-hidden="true" /> : <Sparkles size={17} aria-hidden="true" />}
+          <span>{reducedMotion ? "Calm" : "Motion"}</span>
+        </button>
+        {showContinueSlot && (
+          <button
+            type="button"
+            className="controls-button floating-button--continue"
+            data-morph-out={continueMorph === "morphing" ? "true" : "false"}
+            disabled={!canContinue || !latestRevealed || continueMorph === "morphing"}
+            tabIndex={continueMorph === "morphing" ? -1 : 0}
+            aria-hidden={continueMorph === "morphing" ? true : undefined}
+            aria-describedby="controls-a-hint"
+            onClick={() => onCommand({ version: 1, type: "onboarding.continue" })}
+          >
+            <AButtonBadge />
+            <span>Continue</span>
+            <ArrowRight size={17} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <span id="controls-a-hint" className="sr-only">
+        Or press A on the right controller.
+      </span>
+    </nav>
   );
 }
 
@@ -850,10 +949,11 @@ function SpatialPanel() {
   const [lastSnapshotAt, setLastSnapshotAt] = useState<number | null>(null);
   const [rejectedSnapshots, setRejectedSnapshots] = useState(0);
   const [signInPending, setSignInPending] = useState(false);
-  // The unified floating surface fades in once when Infie lands after sign-in or Replay.
+  // Both floating surfaces fade in once when Infie lands after sign-in or Replay.
   const [lessonReveal, setLessonReveal] = useState(false);
+  const [remoteRevealedIds, setRemoteRevealedIds] = useState<Record<number, true>>({});
   const inputRef = useRef<HTMLInputElement>(null);
-  const continueInput = useRef<(() => void) | null>(null);
+  const continueInput = useRef<((source: "button" | "tap") => void) | null>(null);
   const lastSubmittedRef = useRef<{ text: string; at: number }>({ text: "", at: Number.NEGATIVE_INFINITY });
   const received = useRef(false);
   const lastStage = useRef<SessionStage | null>(null);
@@ -896,8 +996,16 @@ function SpatialPanel() {
       return;
     }
     bridge.onmessage = (event) => {
-      if (parseHostInput(event.data)) {
-        continueInput.current?.();
+      const hostInput = parseHostInput(event.data);
+      if (hostInput) {
+        continueInput.current?.(hostInput.source === "tap" ? "tap" : "button");
+        return;
+      }
+      const hostReveal = parseHostReveal(event.data);
+      if (hostReveal) {
+        setRemoteRevealedIds((prev) =>
+          prev[hostReveal.messageId] ? prev : { ...prev, [hostReveal.messageId]: true },
+        );
         return;
       }
       const snapshot = parseHostSnapshot(event.data);
@@ -909,13 +1017,16 @@ function SpatialPanel() {
         lastMode.current = snapshot.experience.mode;
         lastStepId.current = snapshot.experience.stepId;
 
-        if (SURFACE === "messages") {
+        if (SURFACE === "messages" || SURFACE === "controls") {
           const showing = snapshot.session.stage === "ready";
           const wasShowing = previousStage === "ready";
           if (showing && !wasShowing && BLEND_FADES && !snapshot.experience.reducedMotion) {
             setLessonReveal(true);
           } else if (!showing || snapshot.experience.reducedMotion) {
             setLessonReveal(false);
+          }
+          if (SURFACE === "controls" && snapshot.session.stage !== "ready") {
+            setRemoteRevealedIds({});
           }
         }
 
@@ -1076,8 +1187,43 @@ function SpatialPanel() {
             composer={composer}
             notices={notices}
             reducedMotion={reducedMotion}
-            connected={state !== null}
             continueInput={continueInput}
+            onCommand={sendExperienceCommand}
+          />
+        )}
+      </main>
+    );
+  }
+
+  if (SURFACE === "controls") {
+    const experienceShowing = stage === "ready" && activeExperience !== null;
+    return (
+      <main
+        className="floating-surface controls-surface"
+        data-reduced-motion={reducedMotion ? "true" : "false"}
+        data-experience={activeExperience?.mode ?? "pending"}
+        data-stage={stage}
+        data-blend={BLEND_FADES ? "premultiplied" : "masked"}
+        data-reveal={lessonReveal ? "true" : "false"}
+        onFocusCapture={() => setFocused(true)}
+        onAnimationEnd={(event) => {
+          if (event.target === event.currentTarget && event.animationName === "lesson-reveal") {
+            setLessonReveal(false);
+          }
+        }}
+      >
+        {!state && error && (
+          <p role="alert" className="notice notice--error">
+            Unable to connect. Please reopen the app.
+          </p>
+        )}
+        {experienceShowing && activeExperience && (
+          <FloatingControlsBar
+            experience={activeExperience}
+            messages={state?.messages ?? []}
+            reducedMotion={reducedMotion}
+            connected={state !== null}
+            revealedIds={remoteRevealedIds}
             onCommand={sendExperienceCommand}
             onToggleMotion={toggleReducedMotion}
           />

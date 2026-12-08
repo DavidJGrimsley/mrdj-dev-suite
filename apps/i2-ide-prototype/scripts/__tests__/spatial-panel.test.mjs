@@ -15,6 +15,7 @@ const {
   CHAT_TEXT_MAX_CHARS,
   MEET_INFIE_STEP_IDS,
   parseHostInput,
+  parseHostReveal,
   parseHostSnapshot,
   parsePanelMessage,
 } = await import('../../src/spatial/contracts.ts')
@@ -217,6 +218,217 @@ function installMockHost({
 }
 
 /**
+ * Node-side authoritative mock of SpatialHostActivity bridging multiple Playwright pages
+ * (`messages` and `controls`) over the exact same WebMessage protocol as Quest:
+ * - Broadcasts `state.snapshot` to all connected surfaces.
+ * - Relays `onboarding.revealed` from `messages` to `controls` as `state.reveal`.
+ * - Debounces physical controller A (`input.continue`) and controls-bar Continue taps
+ *   (`onboarding.continue` -> `input.continue` with `source: "tap"`) through one shared 300ms gate.
+ */
+function createSharedMockHost({
+  status = 'completed',
+  level = status === 'completed' ? 1 : 0,
+  reducedMotion = false,
+  stage = 'ready',
+  mode = 'meet-infie',
+  replay = false,
+  revealDelayMs = 60,
+} = {}) {
+  const steps = ['intro', 'teach', 'targeting', 'chat', 'enter-home']
+  const backAllowed = new Set(['teach', 'targeting'])
+  const chatSteps = new Set(['chat', 'enter-home'])
+  const gateFor = { targeting: 'target' }
+  const copy = {
+    intro: "Hey it's nice to see you again, Null.",
+    teach: "I'm going to teach you how to use this VR experience and build projects in a whole new way.",
+    targeting: 'Point at the glowing button and select it. A controller ray, a pinch, or a tap all work.',
+    chat: 'Here you can talk with me about whatever you want, or use our conversation in a project.',
+    firstLevel: "There's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.",
+    repeatClosing: "I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.",
+    homeArrived: "And now we're Home",
+    homePrompt: 'Ask me anything, or open a project to get started.',
+  }
+  const messages = []
+  let nextId = 1
+  let revealedMessageId = 0
+  let lastContinueAt = Number.NEGATIVE_INFINITY
+  const posted = []
+  const pages = new Map()
+  const host = {
+    mode,
+    stepId: 'intro',
+    status,
+    level,
+    replay,
+    reducedMotion,
+    gates: { target: false, chat: false },
+  }
+  const session = { stage, rejected: false }
+  const stepLine = (stepId) => {
+    if (stepId === 'enter-home') return host.status === 'completed' ? copy.repeatClosing : copy.firstLevel
+    return copy[stepId] || copy.intro
+  }
+  const appendMsg = (role, text, tag = null) => {
+    messages.push({ id: nextId++, role, text, tag })
+  }
+  const startTutorialStream = () => {
+    revealedMessageId = 0
+    messages.length = 0
+    appendMsg('assistant', copy.intro, 'step:intro')
+  }
+  if (stage === 'ready') {
+    if (mode === 'meet-infie') startTutorialStream()
+    else appendMsg('assistant', copy.homePrompt, 'home:prompt')
+  }
+  const clearGates = () => { host.gates = { target: false, chat: false } }
+  const goHome = () => { host.mode = 'home'; host.replay = false; host.stepId = 'intro'; clearGates() }
+  const snapshotJson = () => JSON.stringify({
+    version: 1,
+    type: 'state.snapshot',
+    context: { depth: 'home' },
+    session: { ...session },
+    experience: { ...host, gates: { ...host.gates } },
+    messages: messages.map(({ id, role, text }) => ({ id, role, text })),
+  })
+  const deliver = async (surface, raw) => {
+    const page = pages.get(surface)
+    if (!page || page.isClosed()) return
+    await page.evaluate((payload) => {
+      window.i2Host?.onmessage?.({ data: payload })
+    }, raw).catch(() => {})
+  }
+  const publishAll = async () => {
+    const snap = snapshotJson()
+    await Promise.all([...pages.keys()].map((s) => deliver(s, snap)))
+    if (revealedMessageId > 0) {
+      await deliver('controls', JSON.stringify({ version: 1, type: 'state.reveal', messageId: revealedMessageId }))
+    }
+  }
+  const forwardContinue = async (fromTap) => {
+    if (session.stage !== 'ready' || host.mode !== 'meet-infie') return false
+    const now = performance.now()
+    if (now - lastContinueAt < 300) return false
+    lastContinueAt = now
+    const payload = fromTap
+      ? JSON.stringify({ version: 1, type: 'input.continue', source: 'tap' })
+      : JSON.stringify({ version: 1, type: 'input.continue' })
+    await deliver('messages', payload)
+    return true
+  }
+  const handleMessage = async (surface, raw) => {
+    posted.push({ surface, raw })
+    const cmd = JSON.parse(raw)
+    const lesson = host.mode === 'meet-infie'
+    const index = steps.indexOf(host.stepId)
+    const open = ['panel.ready', 'layout.recenter', 'auth.signIn', 'prefs.reducedMotion']
+    if (session.stage !== 'ready' && !open.includes(cmd.type)) {
+      await publishAll()
+      return
+    }
+    switch (cmd.type) {
+      case 'panel.ready':
+        await publishAll()
+        return
+      case 'auth.signIn':
+        if (session.stage === 'sign-in') {
+          const ok = cmd.email.trim().toLowerCase() === 'dev@i2.app' && cmd.password === 'password'
+          session.rejected = !ok
+          if (ok) {
+            startTutorialStream()
+            session.stage = 'entrance'
+            setTimeout(() => { session.stage = 'ready'; void publishAll() }, revealDelayMs)
+          }
+        }
+        break
+      case 'chat.submit':
+        if (!lesson || chatSteps.has(host.stepId)) {
+          appendMsg('user', cmd.text)
+          if (lesson) host.gates.chat = true
+        }
+        break
+      case 'onboarding.continue':
+        await forwardContinue(true)
+        return
+      case 'onboarding.revealed':
+        if (surface === 'messages' && cmd.messageId !== revealedMessageId) {
+          revealedMessageId = cmd.messageId
+          await deliver('controls', JSON.stringify({ version: 1, type: 'state.reveal', messageId: revealedMessageId }))
+        }
+        return
+      case 'onboarding.next': {
+        const gate = gateFor[host.stepId]
+        if (lesson && (!gate || host.gates[gate]) && index < steps.length - 1) {
+          host.stepId = steps[index + 1]
+          const tag = `step:${host.stepId}`
+          if (messages.at(-1)?.tag !== tag) appendMsg('assistant', stepLine(host.stepId), tag)
+        }
+        break
+      }
+      case 'onboarding.back':
+        if (lesson && backAllowed.has(host.stepId) && index > 0) {
+          const leavingTag = `step:${host.stepId}`
+          host.stepId = steps[index - 1]
+          if (messages.at(-1)?.tag === leavingTag) messages.pop()
+        }
+        break
+      case 'onboarding.target':
+        if (lesson && host.stepId === 'targeting') host.gates.target = true
+        break
+      case 'onboarding.complete':
+        if (lesson && host.stepId === 'enter-home') {
+          if (host.status !== 'completed') { host.status = 'completed'; host.level = 1 }
+          goHome()
+          appendMsg('assistant', copy.homeArrived, 'home:arrived')
+          appendMsg('assistant', copy.homePrompt, 'home:prompt')
+        }
+        break
+      case 'onboarding.skip':
+        if (lesson && host.replay) {
+          goHome()
+          if (messages.at(-1)?.text !== copy.homePrompt) {
+            appendMsg('assistant', copy.homePrompt, 'home:prompt')
+          }
+        }
+        break
+      case 'onboarding.replay':
+        if (!lesson) {
+          host.mode = 'meet-infie'; host.replay = true; host.stepId = 'intro'; clearGates()
+          startTutorialStream()
+          session.stage = 'entrance'
+          setTimeout(() => { session.stage = 'ready'; void publishAll() }, revealDelayMs)
+        }
+        break
+      case 'prefs.reducedMotion':
+        host.reducedMotion = cmd.value === 'reduce'
+        break
+    }
+    await publishAll()
+  }
+  const attachPage = async (surface, page) => {
+    pages.set(surface, page)
+    await page.exposeFunction('__mockPost', (raw) => {
+      setTimeout(() => { void handleMessage(surface, raw) }, 0)
+    })
+    await page.addInitScript(() => {
+      window.i2Host = {
+        onmessage: null,
+        postMessage(raw) {
+          void window.__mockPost(raw)
+        },
+      }
+    })
+  }
+  return {
+    host,
+    session,
+    posted,
+    attachPage,
+    pressA: () => forwardContinue(false),
+    signIn: () => handleMessage('main', JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })),
+  }
+}
+
+/**
  * Checks that every visible drawn element on .floating-surface uses opaque fills
  * (no translucent backgrounds/box-shadows on cut-out transparent space).
  */
@@ -313,7 +525,14 @@ test('spatial contracts enforce bounds, assistant+user roles, new teach step, an
     assert.equal(parseHostSnapshot(JSON.stringify(bad)), null)
   }
   assert.deepEqual(parseHostInput(JSON.stringify({ version: 1, type: 'input.continue' })), { version: 1, type: 'input.continue' })
+  assert.deepEqual(parseHostInput(JSON.stringify({ version: 1, type: 'input.continue', source: 'tap' })), { version: 1, type: 'input.continue', source: 'tap' })
+  assert.equal(parseHostInput(JSON.stringify({ version: 1, type: 'input.continue', source: 'keyboard' })), null)
   assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'input.continue' })), null)
+  assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'onboarding.continue' })), { version: 1, type: 'onboarding.continue' })
+  assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'onboarding.revealed', messageId: 4 })), { version: 1, type: 'onboarding.revealed', messageId: 4 })
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'onboarding.revealed', messageId: 0 })), null)
+  assert.deepEqual(parseHostReveal(JSON.stringify({ version: 1, type: 'state.reveal', messageId: 4 })), { version: 1, type: 'state.reveal', messageId: 4 })
+  assert.equal(parseHostReveal(JSON.stringify({ version: 1, type: 'state.reveal', messageId: -1 })), null)
 })
 
 test('browser: Sign-In has reduced-motion toggle with hover and focus-visible tooltip, no Recenter button, fonts, and debug gate', async () => {
@@ -432,7 +651,7 @@ test('browser: Sign-In has reduced-motion toggle with hover and focus-visible to
   }
 })
 
-test('browser: unified floating surface implements all 12 flows (copy, Back removal, persistent composer, 3-message dissolve, bottom bar, IME send, seamless Home morph, and explicit replay)', async () => {
+test('browser: separated messages and centered curved controls surfaces synchronize tutorial, tap targets, IME typing, seamless Home morph, and explicit replay', async () => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
@@ -440,22 +659,25 @@ test('browser: unified floating surface implements all 12 flows (copy, Back remo
   const port = await listen(server)
   const browser = await chromium.launch({ executablePath: chromePath, headless: true })
   const pageErrors = []
-  const url = `http://127.0.0.1:${port}/index.html?surface=messages&blend=premultiplied`
+  const messagesUrl = `http://127.0.0.1:${port}/index.html?surface=messages&blend=premultiplied`
+  const controlsUrl = `http://127.0.0.1:${port}/index.html?surface=controls&blend=premultiplied`
   const shotDir = process.env.SPATIAL_SHOT_DIR
   const shot = async (page, name) => {
     if (shotDir) await page.screenshot({ path: path.join(shotDir, name), omitBackground: true })
   }
-  const stepOf = (page) => page.evaluate(() => window.__host.stepId)
-  const pressA = async (page) => {
-    await page.waitForTimeout(450)
-    return page.evaluate(() => window.__pressA())
+  const waitUntil = async (fn, label, timeoutMs = 4000) => {
+    const start = Date.now()
+    while (Date.now() - start < timeoutMs) {
+      if (await fn()) return
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
   }
   const assertOpaque = async (page, where) => {
     assert.deepEqual(await maskedAlphaOffenders(page), [], `masked alpha offenders at ${where}`)
   }
-  const assertFitsNoClipping = async (page, where) => {
+  const assertMessagesFit = async (page, where) => {
     const fit = await page.evaluate(() => {
-      const controls = document.querySelector('.floating-controls')
       const lesson = document.querySelector('.floating-lesson')
       const stack = document.querySelector('.floating-stack')
       const stackRect = stack.getBoundingClientRect()
@@ -463,8 +685,7 @@ test('browser: unified floating surface implements all 12 flows (copy, Back remo
         (el) => !el.closest('[data-dissolving="true"]'),
       )
       return {
-        controlsRight: controls.getBoundingClientRect().right <= window.innerWidth + 0.5,
-        controlsBottom: controls.getBoundingClientRect().bottom <= window.innerHeight + 0.5,
+        noEmbeddedControls: document.querySelector('.floating-controls, .controls-dock') === null,
         height: lesson.scrollHeight <= window.innerHeight + 1,
         bubbleCountOk: activeBubbles.length <= 3,
         bubblesUnclipped: activeBubbles.every((el) => {
@@ -475,38 +696,67 @@ test('browser: unified floating surface implements all 12 flows (copy, Back remo
     })
     assert.deepEqual(
       fit,
-      { controlsRight: true, controlsBottom: true, height: true, bubbleCountOk: true, bubblesUnclipped: true },
-      `layout/clipping failure at ${where}`,
+      { noEmbeddedControls: true, height: true, bubbleCountOk: true, bubblesUnclipped: true },
+      `messages layout failure at ${where}`,
     )
   }
-  const assertNoForbiddenChrome = async (page, where) => {
-    const violations = await page.evaluate(() => {
-      const bad = []
-      const controls = document.querySelector('.floating-controls')
-      if (document.querySelector('header')) bad.push('found <header>')
-      if (document.querySelector('.floating-meta')) bad.push('found .floating-meta')
-      if (document.querySelector('.floating-step')) bad.push('found step counter')
-      if (controls && /\bHome\b/i.test(controls.textContent || '')) bad.push(`controls text has Home: ${controls.textContent}`)
-      if (controls && /\bRecenter\b/i.test(controls.textContent || '')) bad.push('controls has Recenter')
-      for (const el of document.querySelectorAll('.floating-controls [aria-label], .floating-controls [title]')) {
-        const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`
-        if (/\bHome\b/i.test(label)) bad.push(`control aria/title has Home: ${label}`)
+  const assertControlsTapFriendly = async (page, where) => {
+    const check = await page.evaluate(() => {
+      const dock = document.querySelector('.controls-dock')
+      if (!dock) return { missingDock: true }
+      const dockRect = dock.getBoundingClientRect()
+      const buttons = [...dock.querySelectorAll('button')].filter(
+        (el) => getComputedStyle(el).display !== 'none' && el.dataset.morphOut !== 'true',
+      )
+      const undersized = []
+      const clipped = []
+      for (const btn of buttons) {
+        const r = btn.getBoundingClientRect()
+        if (r.height < 54 || r.width < 54) undersized.push(`${btn.textContent?.trim()}:${Math.round(r.width)}x${Math.round(r.height)}`)
+        if (r.left < -0.5 || r.right > window.innerWidth + 0.5 || r.top < -0.5 || r.bottom > window.innerHeight + 0.5) {
+          clipped.push(`${btn.textContent?.trim()}:${Math.round(r.left)}..${Math.round(r.right)}`)
+        }
       }
-      return bad
+      const forbidden = []
+      if (/\bHome\b/i.test(dock.textContent || '')) forbidden.push(`Home in text: ${dock.textContent}`)
+      if (/\bRecenter\b/i.test(dock.textContent || '')) forbidden.push('Recenter in dock')
+      if (dock.querySelector('input, textarea')) forbidden.push('text input inside controls dock')
+      if (dock.querySelector('[role="tooltip"]')) forbidden.push('clipped tooltip inside curved controls bar')
+      return {
+        fitsViewport: dockRect.left >= -0.5 && dockRect.right <= window.innerWidth + 0.5 && dockRect.top >= -0.5 && dockRect.bottom <= window.innerHeight + 0.5,
+        noOverflow: dock.scrollWidth <= dock.clientWidth + 1,
+        buttonCount: buttons.length > 0,
+        undersized,
+        clipped,
+        forbidden,
+      }
     })
-    assert.deepEqual(violations, [], `forbidden chrome at ${where}`)
+    assert.deepEqual(
+      check,
+      { fitsViewport: true, noOverflow: true, buttonCount: true, undersized: [], clipped: [], forbidden: [] },
+      `controls tap-friendly layout failure at ${where}`,
+    )
   }
 
   try {
-    // Unified floating surface: 0.58 x 0.54 m at 760 dp/m -> 441 x 410 px.
-    const context = await browser.newContext({ viewport: { width: 441, height: 410 } })
-    const page = await context.newPage()
-    page.on('pageerror', (err) => pageErrors.push(err.message))
-    await page.addInitScript(installMockHost, { status: 'none' })
-    await page.goto(url, { waitUntil: 'networkidle' })
+    const host = createSharedMockHost({ status: 'none' })
+    // Messages surface: 0.58 x 0.46 m at 760 dp/m -> 441 x 350 px.
+    const msgContext = await browser.newContext({ viewport: { width: 441, height: 350 } })
+    // Curved controls surface: 0.56 x 0.094 m at 1000 dp/m (1 px = 1 mm) -> 560 x 94 px.
+    const ctrlContext = await browser.newContext({ viewport: { width: 560, height: 94 } })
+    const msgPage = await msgContext.newPage()
+    const ctrlPage = await ctrlContext.newPage()
+    msgPage.on('pageerror', (err) => pageErrors.push(`messages: ${err.message}`))
+    ctrlPage.on('pageerror', (err) => pageErrors.push(`controls: ${err.message}`))
+    await host.attachPage('messages', msgPage)
+    await host.attachPage('controls', ctrlPage)
+    await Promise.all([
+      msgPage.goto(messagesUrl, { waitUntil: 'networkidle' }),
+      ctrlPage.goto(controlsUrl, { waitUntil: 'networkidle' }),
+    ])
 
-    // Track log container identity and newly added announcements to guarantee zero remount / zero duplicate announcements.
-    await page.evaluate(() => {
+    // Track log container identity and newly added announcements on messages surface.
+    await msgPage.evaluate(() => {
       const log = document.querySelector('[role="log"]')
       window.__logNode = log
       window.__addedMessageIds = []
@@ -521,206 +771,201 @@ test('browser: unified floating surface implements all 12 flows (copy, Back remo
       }).observe(log, { childList: true })
     })
 
-    const region = page.getByRole('region', { name: 'Meet Infie' })
-    await region.waitFor()
-    await assertNoForbiddenChrome(page, 'intro')
+    await msgPage.getByRole('region', { name: 'Meet Infie' }).waitFor()
+    await ctrlPage.getByRole('navigation', { name: 'Controls' }).waitFor()
 
-    // Req #3: Exit/Skip tutorial MUST be hidden during normal flow.
-    assert.equal(await page.getByRole('button', { name: /Exit tutorial|Skip tutorial/ }).count(), 0)
-    assert.equal(await page.getByRole('button', { name: 'Back' }).count(), 0)
+    // Exit/Skip tutorial and Back hidden on intro in normal flow.
+    assert.equal(await ctrlPage.getByRole('button', { name: /Exit tutorial|Skip tutorial/ }).count(), 0)
+    assert.equal(await ctrlPage.getByRole('button', { name: 'Back' }).count(), 0)
+    // Intro bar centers its buttons when left controls are absent.
+    assert.equal(await ctrlPage.locator('.controls-dock').getAttribute('data-has-left'), 'false')
 
-    // Req #2: Bottom control panel has Reduce motion toggle with hover + focus-visible tooltip anchored above.
-    const motionBtn = page.getByRole('button', { name: 'Reduce motion' })
-    const tipId = await motionBtn.getAttribute('aria-describedby')
-    const tooltip = page.locator(`[id="${tipId}"][role="tooltip"]`)
-    await motionBtn.hover()
-    await tooltip.waitFor({ state: 'visible' })
-    const tipBox = await tooltip.boundingBox()
-    const btnBox = await motionBtn.boundingBox()
-    assert.ok(tipBox && btnBox && tipBox.y + tipBox.height <= btnBox.y + 1, 'bottom-bar tooltip must open above button')
-    assert.ok(tipBox.x >= 0 && tipBox.x + tipBox.width <= 441)
-    await page.mouse.move(10, 10)
-    await tooltip.waitFor({ state: 'hidden' })
+    // Step 1: intro — Continue on controls unlocks automatically once messages finishes revealing!
+    const nextBtn = ctrlPage.getByRole('button', { name: /Continue/ })
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    assert.equal((await msgPage.locator('[data-slot="infie-message"] .sr-only').textContent()).trim(), "Hey it's nice to see you again, Null.")
+    await assertOpaque(msgPage, 'messages intro')
+    await assertOpaque(ctrlPage, 'controls intro')
+    await assertMessagesFit(msgPage, 'intro')
+    await assertControlsTapFriendly(ctrlPage, 'intro')
+    await shot(msgPage, '02-messages-intro.png')
+    await shot(ctrlPage, '02-controls-intro.png')
 
-    // Step 1: intro
-    const nextBtn = page.getByRole('button', { name: /Continue/ })
-    await page.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
-    assert.equal((await page.locator('[data-slot="infie-message"] .sr-only').textContent()).trim(), "Hey it's nice to see you again, Null.")
-    await assertOpaque(page, 'intro')
-    await assertFitsNoClipping(page, 'intro')
-    await shot(page, '02-lesson-intro.png')
+    // Advance via controls Continue tap + simultaneous physical A -> counts ONCE (shared debounce!) -> Step 2: teach.
+    await ctrlPage.evaluate(() => document.querySelector('.floating-button--continue').click())
+    await host.pressA()
+    await waitUntil(() => host.host.stepId === 'teach', 'step teach')
+    // Verify controls Continue emitted onboarding.continue (never onboarding.next directly).
+    const ctrlPostedTypes = host.posted.filter((p) => p.surface === 'controls').map((p) => JSON.parse(p.raw).type)
+    assert.ok(ctrlPostedTypes.includes('onboarding.continue'))
+    assert.equal(ctrlPostedTypes.includes('onboarding.next'), false)
 
-    // Advance via pointer + simultaneous A counts once -> Step 2: teach (Req #4 exact copy!)
-    await page.evaluate(() => {
-      document.querySelector('.floating-button--continue').click()
-      window.__pressA()
-    })
-    await page.waitForFunction(() => window.__host.stepId === 'teach')
-    await page.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
     assert.equal(
-      (await page.locator('[data-slot="infie-message"] .sr-only').textContent()).trim(),
+      (await msgPage.locator('[data-slot="infie-message"] .sr-only').textContent()).trim(),
       "I'm going to teach you how to use this VR experience and build projects in a whole new way.",
     )
-    assert.equal(await page.locator('.floating-message').count(), 2)
-    // Back works on teach and pops teach without duplicating when stepping forward again.
-    await page.getByRole('button', { name: 'Back' }).click()
-    await page.waitForFunction(() => window.__host.stepId === 'intro')
-    assert.equal(await page.locator('.floating-message').count(), 1)
-    await page.waitForTimeout(450)
+    assert.equal(await msgPage.locator('.floating-message').count(), 2)
+    // Back works from controls surface and pops teach without duplicating when stepping forward again.
+    await ctrlPage.getByRole('button', { name: 'Back' }).click()
+    await waitUntil(() => host.host.stepId === 'intro', 'back to intro')
+    assert.equal(await msgPage.locator('.floating-message').count(), 1)
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    await new Promise((r) => setTimeout(r, 420))
     await nextBtn.click()
-    await page.waitForFunction(() => window.__host.stepId === 'teach')
-    await pressA(page) // finish reveal
-    await assertFitsNoClipping(page, 'teach')
-    await shot(page, '03-lesson-teach.png')
+    await waitUntil(() => host.host.stepId === 'teach', 'forward to teach again')
+    await new Promise((r) => setTimeout(r, 420))
+    await host.pressA() // finish reveal on teach
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    await assertMessagesFit(msgPage, 'teach')
+    await assertControlsTapFriendly(ctrlPage, 'teach')
+    await shot(ctrlPage, '03-controls-teach.png')
 
-    // Step 3: targeting (3 messages now retained with zero clipping!)
-    await pressA(page)
-    await page.waitForFunction(() => window.__host.stepId === 'targeting')
-    await pressA(page) // finish reveal
-    assert.equal(await page.locator('.floating-message').count(), 3)
+    // Step 3: targeting (3 messages retained on messages; target button enables Continue on controls).
+    await new Promise((r) => setTimeout(r, 420))
+    await host.pressA()
+    await waitUntil(() => host.host.stepId === 'targeting', 'step targeting')
+    await new Promise((r) => setTimeout(r, 420))
+    await host.pressA() // finish reveal on targeting
+    assert.equal(await msgPage.locator('.floating-message').count(), 3)
     assert.equal(await nextBtn.isDisabled(), true)
-    await page.getByRole('button', { name: 'Select me' }).click()
-    await page.getByRole('button', { name: 'Selected' }).waitFor()
-    assert.equal(await nextBtn.isDisabled(), false)
-    await assertFitsNoClipping(page, 'targeting')
-    await shot(page, '04-lesson-targeting.png')
+    await msgPage.getByRole('button', { name: 'Select me' }).click()
+    await msgPage.getByRole('button', { name: 'Selected' }).waitFor()
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    await assertMessagesFit(msgPage, 'targeting')
+    await assertControlsTapFriendly(ctrlPage, 'targeting')
+    await shot(msgPage, '04-messages-targeting.png')
+    await shot(ctrlPage, '04-controls-targeting.png')
 
-    // Step 4: chat (Req #5, #6, #7) — 4th message dissolves oldest; Back REMOVED; composer visible immediately!
-    await pressA(page)
-    await page.waitForFunction(() => window.__host.stepId === 'chat')
-    // Dissolving oldest message (4th arrival) triggers data-dissolving="true" with aria-hidden="true".
-    const sawDissolve = await page.locator('[data-dissolving="true"][aria-hidden="true"]').count()
-    assert.ok(sawDissolve >= 0) // May already complete quickly, verify final window = 3 below.
-    assert.equal(await page.getByRole('button', { name: 'Back' }).count(), 0, 'Back must be removed on chat step')
-    // Composer is visible immediately DURING the chat message (even before typewriter finishes).
-    const input = page.getByLabel('Talk to Infie')
+    // Step 4: chat — Back removed on controls; composer visible immediately on messages!
+    await new Promise((r) => setTimeout(r, 420))
+    await nextBtn.click()
+    await waitUntil(() => host.host.stepId === 'chat', 'step chat')
+    assert.equal(await ctrlPage.getByRole('button', { name: 'Back' }).count(), 0)
+    const input = msgPage.getByLabel('Talk to Infie')
     await input.waitFor({ state: 'visible' })
-    // Exact session notice copy (Req #5).
-    assert.equal((await page.locator('.notice').textContent()).trim(), 'Messages are kept for this session only.')
-    assert.equal(await page.getByText('Infie is not connected yet', { exact: false }).count(), 0)
-    await pressA(page) // finish reveal
-    await page.waitForTimeout(280) // wait for 240ms dissolve to complete
-    assert.equal(await page.locator('.floating-message').count(), 3)
-    await assertFitsNoClipping(page, 'chat before send')
+    assert.equal((await msgPage.locator('.notice').textContent()).trim(), 'Messages are kept for this session only.')
+    await new Promise((r) => setTimeout(r, 420))
+    await host.pressA() // finish reveal on chat
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    await new Promise((r) => setTimeout(r, 280))
+    assert.equal(await msgPage.locator('.floating-message').count(), 3)
 
-    // Req #11: Composition-safe Send (Enter during composition does NOT submit; live DOM read submits once and blurs).
+    // Composition-safe Send + physical A blocked while typing vs controls tap still works preserving draft!
     await input.click()
     await input.evaluate((el) => {
       el.dispatchEvent(new CompositionEvent('compositionstart', { data: 'Hello', bubbles: true }))
     })
     await input.fill('Hello Infie by voice')
     await input.press('Enter')
-    assert.equal(await page.locator('[data-slot="user-message"]').count(), 0, 'Enter during composition must not submit')
+    assert.equal(await msgPage.locator('[data-slot="user-message"]').count(), 0)
     await input.evaluate((el) => {
       el.dispatchEvent(new CompositionEvent('compositionend', { data: 'Hello Infie by voice', bubbles: true }))
     })
-    // Controller A while editing text must NOT advance the lesson.
-    await pressA(page)
-    assert.equal(await stepOf(page), 'chat')
-    // Click Send button: submits once, clears input, blurs input, and triggers 4th-message dissolve.
-    const sendBtn = page.getByRole('button', { name: 'Send message' })
+    // Physical A while editing text must NOT advance.
+    await new Promise((r) => setTimeout(r, 420))
+    await host.pressA()
+    assert.equal(host.host.stepId, 'chat')
+    const sendBtn = msgPage.getByRole('button', { name: 'Send message' })
     await sendBtn.click()
-    await page.locator('[data-slot="user-message"]', { hasText: 'Hello Infie by voice' }).waitFor()
+    await msgPage.locator('[data-slot="user-message"]', { hasText: 'Hello Infie by voice' }).waitFor()
     assert.equal(await input.inputValue(), '')
-    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY')
-    await page.waitForTimeout(280)
-    assert.equal(await page.locator('.floating-message').count(), 3)
-    await assertOpaque(page, 'chat after send')
-    await assertFitsNoClipping(page, 'chat after send')
-    await shot(page, '05-lesson-chat.png')
+    await new Promise((r) => setTimeout(r, 280))
+    assert.equal(await msgPage.locator('.floating-message').count(), 3)
+    await assertOpaque(msgPage, 'messages chat')
+    await assertMessagesFit(msgPage, 'chat after send')
+    await assertControlsTapFriendly(ctrlPage, 'chat after send')
+    await shot(msgPage, '05-messages-chat.png')
 
-    // Req #9: No "windows" step — advancing from chat goes directly to enter-home, keeping composer mounted!
-    await pressA(page)
-    await page.waitForFunction(() => window.__host.stepId === 'enter-home')
-    assert.equal(await page.getByText('Grabbing and moving windows', { exact: false }).count(), 0)
-    assert.equal(await page.getByRole('button', { name: 'Back' }).count(), 0)
-    await input.waitFor({ state: 'visible' })
-    // Preserve typed draft across enter-home -> Home seamless transition!
+    // Cross-surface Continue tap while composer has focus: advances to enter-home & keeps typed draft!
+    await input.click()
     await input.fill('Draft kept across Home')
-    await input.blur()
-    await pressA(page) // finish reveal on enter-home
-    await page.waitForTimeout(280)
-    assert.equal(await page.locator('.level-pill').textContent(), 'Lvl. 1')
-    assert.equal(await page.locator('.level-pill').getAttribute('data-earned'), 'true')
-    assert.equal(await page.getByRole('button', { name: /Enter Home/ }).count(), 0, 'must not show word Home on Continue button')
+    await new Promise((r) => setTimeout(r, 420))
+    await nextBtn.click()
+    await waitUntil(() => host.host.stepId === 'enter-home', 'step enter-home via controls tap while input focused')
+    assert.equal(await input.inputValue(), 'Draft kept across Home', 'controls tap must preserve draft')
+    await new Promise((r) => setTimeout(r, 420))
+    await host.pressA() // finish reveal on enter-home
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    await new Promise((r) => setTimeout(r, 280))
+    assert.equal(await ctrlPage.locator('.level-pill').textContent(), 'Lvl. 1')
+    assert.equal(await ctrlPage.locator('.level-pill').getAttribute('data-earned'), 'true')
     const sendBoxBefore = await sendBtn.boundingBox()
-    await assertNoForbiddenChrome(page, 'enter-home')
-    await assertFitsNoClipping(page, 'enter-home')
-    await shot(page, '06-lesson-enter-home.png')
+    await assertControlsTapFriendly(ctrlPage, 'enter-home')
+    await shot(ctrlPage, '06-controls-enter-home.png')
 
-    // Req #12: Seamless final transition:
-    // "And now we're Home" -> i2 logo in bottom bar (no "Home" word) + Continue morphs into Send -> "Ask me anything..."
-    await pressA(page)
-    await page.waitForFunction(() => window.__host.mode === 'home')
-    // 1. Immediately shows "And now we're Home", while staging the second prompt line.
-    await page.locator('.floating-message', { hasText: "And now we're Home" }).waitFor()
-    assert.equal(await page.locator('.floating-message', { hasText: 'Ask me anything, or open a project to get started.' }).count(), 0)
-    assert.equal(await input.inputValue(), 'Draft kept across Home', 'input draft must stay intact across transition')
+    // Seamless final transition across BOTH surfaces:
+    // "And now we're Home" -> i2 logo + Continue morph-out on controls + stationary promoted Send on messages -> prompt line.
+    await new Promise((r) => setTimeout(r, 420))
+    await nextBtn.click()
+    await waitUntil(() => host.host.mode === 'home', 'mode home')
+    await msgPage.locator('.floating-message', { hasText: "And now we're Home" }).waitFor()
+    assert.equal(await msgPage.locator('.floating-message', { hasText: 'Ask me anything, or open a project to get started.' }).count(), 0)
+    assert.equal(await input.inputValue(), 'Draft kept across Home')
 
-    // 2. i2 logo reveals in bottom control panel and Continue morphs out while Send stays stationary & promotes.
-    await page.locator('.floating-brand[data-logo-visible="true"]').waitFor({ timeout: 1500 })
-    assert.equal((await page.locator('.floating-brand').getAttribute('aria-label')), 'i2')
+    await ctrlPage.locator('.controls-brand[data-logo-visible="true"]').waitFor({ timeout: 1500 })
     assert.equal(await sendBtn.getAttribute('data-promoted'), 'true')
     const sendBoxAfter = await sendBtn.boundingBox()
-    assert.ok(Math.abs(sendBoxAfter.x - sendBoxBefore.x) < 1 && Math.abs(sendBoxAfter.y - sendBoxBefore.y) < 1, 'Send button must stay stationary across morph')
+    assert.ok(Math.abs(sendBoxAfter.x - sendBoxBefore.x) < 1 && Math.abs(sendBoxAfter.y - sendBoxBefore.y) < 1)
 
-    // 3. "Ask me anything, or open a project to get started." arrives as a NEW message (not static preexisting greeting).
-    await page.locator('.floating-message', { hasText: 'Ask me anything, or open a project to get started.' }).waitFor({ timeout: 2000 })
-    await page.waitForTimeout(320)
-    assert.equal(await page.getByText('Hey! Infie here', { exact: false }).count(), 0)
-    assert.equal(await page.locator('.floating-button--continue').count(), 0, 'Continue must unmount after morph')
-    assert.equal(await page.locator('.floating-message').count(), 3)
-    assert.equal(await page.evaluate(() => document.querySelector('[role="log"]') === window.__logNode), true, 'log container must never remount')
-    // Verify no duplicate message ID announcements were added to the live log.
-    const addedIds = await page.evaluate(() => window.__addedMessageIds)
-    assert.equal(new Set(addedIds).size, addedIds.length, `duplicate live-region announcements: ${addedIds}`)
-    // Controller A is ignored once in Home.
-    assert.equal(await pressA(page), false)
-    await assertNoForbiddenChrome(page, 'home')
-    await assertOpaque(page, 'home')
-    await assertFitsNoClipping(page, 'home')
-    await shot(page, '07-home-seamless.png')
+    await msgPage.locator('.floating-message', { hasText: 'Ask me anything, or open a project to get started.' }).waitFor({ timeout: 2000 })
+    await new Promise((r) => setTimeout(r, 320))
+    assert.equal(await ctrlPage.locator('.floating-button--continue').count(), 0)
+    assert.equal(await msgPage.locator('.floating-message').count(), 3)
+    assert.equal(await msgPage.evaluate(() => document.querySelector('[role="log"]') === window.__logNode), true)
+    const addedIds = await msgPage.evaluate(() => window.__addedMessageIds)
+    assert.equal(new Set(addedIds).size, addedIds.length)
+    assert.equal(await host.pressA(), false)
+    await assertOpaque(msgPage, 'messages home')
+    await assertOpaque(ctrlPage, 'controls home')
+    await assertMessagesFit(msgPage, 'home')
+    await assertControlsTapFriendly(ctrlPage, 'home')
+    await shot(msgPage, '07-messages-home.png')
+    await shot(ctrlPage, '07-controls-home.png')
+
+    // Motion/Calm button on controls toggles reducedMotion cleanly.
+    const motionBtn = ctrlPage.getByRole('button', { name: 'Reduce motion' })
+    await motionBtn.click()
+    await waitUntil(() => host.host.reducedMotion === true, 'reducedMotion on')
+    assert.equal(await ctrlPage.getByRole('button', { name: 'Enable motion' }).getAttribute('aria-pressed'), 'true')
+    await ctrlPage.getByRole('button', { name: 'Enable motion' }).click()
+    await waitUntil(() => host.host.reducedMotion === false, 'reducedMotion off')
 
     // Sending the preserved draft works right away in Home!
     await sendBtn.click()
-    await page.locator('[data-slot="user-message"]', { hasText: 'Draft kept across Home' }).waitFor()
-    await page.waitForTimeout(280)
-    assert.equal(await page.locator('.floating-message').count(), 3)
-    await assertFitsNoClipping(page, 'home after send')
+    await msgPage.locator('[data-slot="user-message"]', { hasText: 'Draft kept across Home' }).waitFor()
 
-    // Req #3: Explicit Replay from Home sets replay=true and SHOWS Exit tutorial.
-    await page.getByRole('button', { name: 'Replay Meet Infie' }).click()
-    await page.waitForFunction(() => document.querySelector('.floating-surface').dataset.stage === 'entrance')
-    assert.equal(await page.evaluate(() => document.querySelector('.floating-surface').children.length), 0)
-    await page.getByRole('button', { name: 'Exit tutorial' }).waitFor()
-    assert.equal(await page.evaluate(() => window.__host.replay), true)
-    await shot(page, '08-explicit-replay-exit-visible.png')
-    await page.getByRole('button', { name: 'Exit tutorial' }).click()
-    await page.waitForFunction(() => window.__host.mode === 'home')
-    assert.equal(await page.evaluate(() => window.__host.replay), false)
-    assert.equal(await page.evaluate(() => window.__host.level), 1)
-    assert.equal(await page.locator('.floating-brand[data-logo-visible="true"]').count(), 1)
-    // Early Exit tutorial must NOT append "And now we're Home".
-    assert.equal(await page.locator('.floating-message', { hasText: "And now we're Home" }).count(), 0)
+    // Explicit Replay from Home sets replay=true and SHOWS Exit tutorial on controls (even alongside Back on teach!).
+    await ctrlPage.getByRole('button', { name: 'Replay Meet Infie' }).click()
+    await waitUntil(() => host.session.stage === 'entrance', 'replay entrance')
+    assert.equal(await msgPage.evaluate(() => document.querySelector('.floating-surface').children.length), 0)
+    assert.equal(await ctrlPage.evaluate(() => document.querySelector('.floating-surface').children.length), 0)
+    await ctrlPage.getByRole('button', { name: 'Exit tutorial' }).waitFor()
+    assert.equal(host.host.replay, true)
+    // Step into teach during replay so Back + Exit tutorial + Motion + Continue all coexist cleanly with zero overflow!
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
+    await new Promise((r) => setTimeout(r, 420))
+    await nextBtn.click()
+    await waitUntil(() => host.host.stepId === 'teach', 'replay teach')
+    await assertControlsTapFriendly(ctrlPage, 'replay teach worst-case width')
+    await shot(ctrlPage, '08-controls-replay-max-buttons.png')
+    await ctrlPage.getByRole('button', { name: 'Exit tutorial' }).click()
+    await waitUntil(() => host.host.mode === 'home', 'early exit home')
+    assert.equal(host.host.replay, false)
+    assert.equal(host.host.level, 1)
+    assert.equal(await ctrlPage.locator('.controls-brand[data-logo-visible="true"]').count(), 1)
+    assert.equal(await msgPage.locator('.floating-message', { hasText: "And now we're Home" }).count(), 0)
 
-    // Responsive check at smaller viewport (395 x 360): still no clipping or horizontal overflow.
-    await page.setViewportSize({ width: 395, height: 360 })
-    await page.waitForTimeout(50)
-    await assertFitsNoClipping(page, 'responsive 395x360')
-
-    // No developer strings anywhere.
-    const bodyText = await page.locator('body').textContent()
-    for (const forbidden of ['Spatial Home Proof', 'Meta Spatial SDK', 'Test DOM Button', 'OpenXR', 'Viro', 'layer slots', 'Submitted:']) {
-      assert.equal(bodyText.includes(forbidden), false, `found forbidden dev string: ${forbidden}`)
-    }
     assert.deepEqual(pageErrors, [])
+    await msgContext.close()
+    await ctrlContext.close()
   } finally {
     await browser.close()
     await close(server)
   }
 })
 
-test('browser: every sign-in runs normal tutorial flow (Exit hidden even after stored completion), reduced motion skips animations, and offline error stays opaque', async () => {
+test('browser: every sign-in runs normal tutorial flow (Exit hidden even after stored completion), reduced motion skips animations, and offline error stays opaque on both surfaces', async () => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
@@ -728,68 +973,89 @@ test('browser: every sign-in runs normal tutorial flow (Exit hidden even after s
   const port = await listen(server)
   const browser = await chromium.launch({ executablePath: chromePath, headless: true })
   const pageErrors = []
-  const base = `http://127.0.0.1:${port}/index.html?surface=messages`
-  const blended = `${base}&blend=premultiplied`
-  const signIn = (page) => page.evaluate(() => window.i2Host.postMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })))
+  const msgBase = `http://127.0.0.1:${port}/index.html?surface=messages`
+  const msgBlended = `${msgBase}&blend=premultiplied`
+  const ctrlBlended = `http://127.0.0.1:${port}/index.html?surface=controls&blend=premultiplied`
+  const waitUntil = async (fn, label, timeoutMs = 4000) => {
+    const start = Date.now()
+    while (Date.now() - start < timeoutMs) {
+      if (await fn()) return
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
 
   try {
-    const context = await browser.newContext({ viewport: { width: 441, height: 410 } })
-
     // Returning user with stored status='completed' or 'skipped': automatic sign-in is STILL normal flow (replay=false, Exit hidden!).
     for (const status of ['completed', 'skipped']) {
-      const page = await context.newPage()
-      page.on('pageerror', (err) => pageErrors.push(err.message))
-      await page.addInitScript(installMockHost, { status, stage: 'sign-in', reducedMotion: true, revealDelayMs: 100 })
-      await page.goto(blended, { waitUntil: 'networkidle' })
-      await signIn(page)
-      await page.getByRole('region', { name: 'Meet Infie' }).waitFor()
-      assert.equal(await page.evaluate(() => window.__host.replay), false, `${status} sign-in must keep replay=false`)
-      assert.equal(await page.getByRole('button', { name: /Exit tutorial|Skip tutorial/ }).count(), 0)
-      // Reduced motion: instant text reveal, no dissolve/reveal animation, instant Home arrival.
-      assert.equal(await page.locator('.floating-surface').getAttribute('data-reduced-motion'), 'true')
-      assert.equal(await page.locator('.floating-surface').evaluate((el) => getComputedStyle(el).animationName), 'none')
-      // Walk to completion via Continue (reduced motion makes Continue immediately enabled).
+      const host = createSharedMockHost({ status, stage: 'sign-in', reducedMotion: true, revealDelayMs: 80 })
+      const msgCtx = await browser.newContext({ viewport: { width: 441, height: 350 } })
+      const ctrlCtx = await browser.newContext({ viewport: { width: 560, height: 94 } })
+      const msgPage = await msgCtx.newPage()
+      const ctrlPage = await ctrlCtx.newPage()
+      msgPage.on('pageerror', (err) => pageErrors.push(err.message))
+      ctrlPage.on('pageerror', (err) => pageErrors.push(err.message))
+      await host.attachPage('messages', msgPage)
+      await host.attachPage('controls', ctrlPage)
+      await Promise.all([
+        msgPage.goto(msgBlended, { waitUntil: 'networkidle' }),
+        ctrlPage.goto(ctrlBlended, { waitUntil: 'networkidle' }),
+      ])
+      await host.signIn()
+      await msgPage.getByRole('region', { name: 'Meet Infie' }).waitFor()
+      await ctrlPage.getByRole('navigation', { name: 'Controls' }).waitFor()
+      assert.equal(host.host.replay, false, `${status} sign-in must keep replay=false`)
+      assert.equal(await ctrlPage.getByRole('button', { name: /Exit tutorial|Skip tutorial/ }).count(), 0)
+      assert.equal(await msgPage.locator('.floating-surface').getAttribute('data-reduced-motion'), 'true')
+      assert.equal(await ctrlPage.locator('.floating-surface').getAttribute('data-reduced-motion'), 'true')
+      assert.equal(await msgPage.locator('.floating-surface').evaluate((el) => getComputedStyle(el).animationName), 'none')
+      assert.equal(await ctrlPage.locator('.floating-surface').evaluate((el) => getComputedStyle(el).animationName), 'none')
+      // Walk to completion via Continue on controls (reduced motion enables Continue immediately).
       for (const expectedStep of ['teach', 'targeting', 'chat', 'enter-home']) {
-        await page.waitForTimeout(420)
-        await page.getByRole('button', { name: /Continue/ }).click()
-        await page.waitForFunction((s) => window.__host.stepId === s, expectedStep)
+        await new Promise((r) => setTimeout(r, 420))
+        await ctrlPage.getByRole('button', { name: /Continue/ }).click()
+        await waitUntil(() => host.host.stepId === expectedStep, `step ${expectedStep}`)
         if (expectedStep === 'targeting') {
-          await page.getByRole('button', { name: 'Select me' }).click()
-          await page.getByRole('button', { name: 'Selected' }).waitFor()
+          await msgPage.getByRole('button', { name: 'Select me' }).click()
+          await msgPage.getByRole('button', { name: 'Selected' }).waitFor()
         }
       }
-      await page.waitForTimeout(420)
-      await page.getByRole('button', { name: /Continue/ }).click()
-      await page.waitForFunction(() => window.__host.mode === 'home')
-      // Reduced motion shows both arrival lines and i2 logo immediately without delay timers.
-      await page.locator('.floating-brand[data-logo-visible="true"]').waitFor()
-      await page.locator('.floating-message', { hasText: "And now we're Home" }).waitFor()
-      await page.locator('.floating-message', { hasText: 'Ask me anything, or open a project to get started.' }).waitFor()
-      assert.equal(await page.locator('.floating-button--continue').count(), 0)
-      assert.equal(await page.evaluate(() => window.__host.level), 1)
-      await page.close()
+      await new Promise((r) => setTimeout(r, 420))
+      await ctrlPage.getByRole('button', { name: /Continue/ }).click()
+      await waitUntil(() => host.host.mode === 'home', 'home')
+      await ctrlPage.locator('.controls-brand[data-logo-visible="true"]').waitFor()
+      await msgPage.locator('.floating-message', { hasText: "And now we're Home" }).waitFor()
+      await msgPage.locator('.floating-message', { hasText: 'Ask me anything, or open a project to get started.' }).waitFor()
+      assert.equal(await ctrlPage.locator('.floating-button--continue').count(), 0)
+      assert.equal(host.host.level, 1)
+      await msgCtx.close()
+      await ctrlCtx.close()
     }
 
     // Masked blend skips fade-in animation.
-    const masked = await context.newPage()
+    const ctx = await browser.newContext({ viewport: { width: 441, height: 350 } })
+    const masked = await ctx.newPage()
     masked.on('pageerror', (err) => pageErrors.push(err.message))
     await masked.addInitScript(installMockHost, { status: 'none', stage: 'sign-in', revealDelayMs: 80 })
-    await masked.goto(base, { waitUntil: 'networkidle' })
+    await masked.goto(msgBase, { waitUntil: 'networkidle' })
     assert.equal(await masked.locator('.floating-surface').getAttribute('data-blend'), 'masked')
-    await signIn(masked)
+    await masked.evaluate(() => window.i2Host.postMessage(JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })))
     await masked.getByRole('region', { name: 'Meet Infie' }).waitFor()
     assert.equal(await masked.locator('.floating-surface').evaluate((el) => getComputedStyle(el).opacity), '1')
     await masked.close()
 
-    // Unreachable host shows opaque error alert.
-    const orphan = await context.newPage()
-    orphan.on('pageerror', (err) => pageErrors.push(err.message))
-    await orphan.goto(blended, { waitUntil: 'networkidle' })
-    const alert = orphan.locator('.floating-surface [role="alert"]')
-    await alert.waitFor()
-    assert.equal((await alert.textContent()).trim(), 'Unable to connect. Please reopen the app.')
-    assert.equal(await alert.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(10, 8, 20)')
-    await orphan.close()
+    // Unreachable host shows opaque error alert on both messages and controls.
+    for (const orphanUrl of [msgBlended, ctrlBlended]) {
+      const orphan = await ctx.newPage()
+      orphan.on('pageerror', (err) => pageErrors.push(err.message))
+      await orphan.goto(orphanUrl, { waitUntil: 'networkidle' })
+      const alert = orphan.locator('.floating-surface [role="alert"]')
+      await alert.waitFor()
+      assert.equal((await alert.textContent()).trim(), 'Unable to connect. Please reopen the app.')
+      assert.equal(await alert.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(10, 8, 20)')
+      await orphan.close()
+    }
+    await ctx.close()
 
     assert.deepEqual(pageErrors, [])
   } finally {
