@@ -54,18 +54,18 @@ internal object SpatialHostConfig {
   const val EXPERIENCE_YAW_RAD = 0.3141593f // 18 degrees right
   const val MESSAGES_YAW_RAD = EXPERIENCE_YAW_RAD
   const val HOME_PANEL_YAW_RAD = EXPERIENCE_YAW_RAD
-  /** Unified floating surface: transparent, same size across tutorial and Home (controls sit on their own curved bar). */
+  /** Unified floating surface: transparent, same size across tutorial and Home (controls sit on their own bar). */
   const val MESSAGES_WIDTH_M = 0.58f
   const val MESSAGES_HEIGHT_M = 0.46f
   /**
-   * Independent centered, low-FOV, subtly curved, tap-friendly control bar.
-   * 0.56 m arc on a 0.80 m radius gives a 40.1 deg concave sweep (~4.85 cm curve depth),
-   * pitched 24 deg upward toward the viewer at comfortable direct hand-poke reach (0.50 m).
-   * At 1000 dp/m, 1 CSS px equals 1.0 mm (560 x 94 CSS px; 840 x 141 backing px at 1.5x).
+   * Independent centered, low-FOV, tap-friendly control bar on a flat panel, pitched 24 deg
+   * upward toward the viewer at comfortable direct hand-poke reach (0.50 m). It uses the same
+   * flat-quad panel input path as the messages and sign-in panels (device-proven for both the
+   * controller ray and direct hand poke); the earlier cylinder panel received ISDK hits whose
+   * presses never reached its WebView. At 1000 dp/m, 1 CSS px equals 1.0 mm (560 x 94 CSS px).
    */
   const val CONTROLS_WIDTH_M = 0.56f
   const val CONTROLS_HEIGHT_M = 0.094f
-  const val CONTROLS_RADIUS_M = 0.80f
   const val CONTROLS_DP_PER_M = 1000f
   const val CONTROLS_RESOLUTION_SCALE = 1.5f
   const val CONTROLS_DISTANCE_M = 0.50f
@@ -319,9 +319,9 @@ internal enum class HostLayout {
   SIGN_IN,
   /** Every panel is hidden while Infie arrives. */
   ENTRANCE,
-  /** The lesson's floating messages beside Infie, with centered curved controls below. */
+  /** The lesson's floating messages beside Infie, with the centered control bar below. */
   LESSON,
-  /** Seamless Home conversation beside Infie, with centered curved controls below. */
+  /** Seamless Home conversation beside Infie, with the centered control bar below. */
   HOME;
 
   val showsMessages: Boolean get() = this == LESSON || this == HOME
@@ -481,7 +481,7 @@ internal object MeetInfieSteps {
 internal object MeetInfieCopy {
   const val INTRO_LINE = "Hey it's nice to see you again, Null."
   const val TEACH_LINE = "I'm going to teach you how to use this VR experience and build projects in a whole new way."
-  const val TARGETING_LINE = "Point at the glowing button and select it. A controller ray, a pinch, or a tap all work."
+  const val TARGETING_LINE = "Point at the glowing button and select it. When using hand tracking, a tap will also work."
   const val CHAT_LINE = "Here you can talk with me about whatever you want, or use our conversation in a project."
   const val FIRST_LEVEL_LINE =
     "There's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now."
@@ -833,65 +833,38 @@ internal data class PanelPlacement(
 )
 
 /**
- * Pose and geometry for a concave cylindrical panel (`CylinderShapeOptions`).
+ * Pose and geometry for the flat, upward-tilted control bar panel (`QuadShapeOptions`).
  *
- * Spatial SDK `makeCylinderSurface` and ISDK `CurvedPanelCompositeSurface` place the
- * cylinder axis at local `(0, 0, 0)` and the concave arc midpoint (`u = 0.5`) at local
- * `(0, 0, +R)` facing inward along local `-Z`. Therefore, to position the visible &
- * pokeable arc midpoint at [surfaceCenter] facing [frontDir], the entity's transform
- * origin must sit at `entityOrigin = surfaceCenter + frontDir * radiusMeters`.
+ * A flat Spatial SDK panel is centered on its entity origin with its visible front facing
+ * local `-Z`, so the entity sits exactly at [surfaceCenter] and faces [frontDir].
  */
-internal data class CurvedPanelPlacement(
+internal data class TiltedPanelPlacement(
   val surfaceCenter: Vec3,
-  val entityOrigin: Vec3,
-  /** Unit 3D vector from the arc midpoint toward the viewer (tilted upward by [pitchRad]). */
+  /** Unit 3D vector from the panel center toward the viewer (tilted upward by [pitchRad]). */
   val frontDir: Vec3,
-  /** Horizontal facing direction from the arc midpoint toward the viewer. */
+  /** Horizontal facing direction from the panel center toward the viewer. */
   val horizontalFront: HorizontalDir,
-  val radiusMeters: Float,
   val widthMeters: Float,
   val heightMeters: Float,
   val pitchRad: Float,
 ) {
-  val effectiveRadiusMeters: Float
-    get() = maxOf(radiusMeters, widthMeters / (2f * PI_F))
-
-  val arcAngleRad: Float
-    get() = widthMeters / effectiveRadiusMeters
-
-  val arcAngleDeg: Float
-    get() = arcAngleRad * 180f / PI_F
-
-  val chordWidthMeters: Float
-    get() = 2f * effectiveRadiusMeters * sin(arcAngleRad * 0.5f)
-
-  val sagittaMeters: Float
-    get() = effectiveRadiusMeters * (1f - cos(arcAngleRad * 0.5f))
-
   /**
-   * World-space point on the tilted concave surface for normalized `(u, v)` in `[0, 1]`
+   * World-space point on the tilted flat surface for normalized `(u, v)` in `[0, 1]`
    * (`u = 0` viewer's left -> `u = 1` viewer's right; `v = 0` bottom -> `v = 1` top).
    */
   fun surfacePoint(u: Float, v: Float): Vec3 {
-    val r = effectiveRadiusMeters
-    val phi = (u.coerceIn(0f, 1f) - 0.5f) * arcAngleRad
+    val xOff = (u.coerceIn(0f, 1f) - 0.5f) * widthMeters
     val yOff = (v.coerceIn(0f, 1f) - 0.5f) * heightMeters
     val right = StageLayout.viewerRight(horizontalFront)
-    // Local +Y on the tilted panel tilts back away from the viewer as frontDir pitches upward.
+    // Local +Y on the tilted panel leans back away from the viewer as frontDir pitches upward.
     val localUpX = -horizontalFront.x * sin(pitchRad)
     val localUpY = cos(pitchRad)
     val localUpZ = -horizontalFront.z * sin(pitchRad)
-    val radialShift = r * (1f - cos(phi))
-    val lateralShift = r * sin(phi)
     return Vec3(
-      x = surfaceCenter.x + frontDir.x * radialShift + right.x * lateralShift + localUpX * yOff,
-      y = surfaceCenter.y + frontDir.y * radialShift + localUpY * yOff,
-      z = surfaceCenter.z + frontDir.z * radialShift + right.z * lateralShift + localUpZ * yOff,
+      x = surfaceCenter.x + right.x * xOff + localUpX * yOff,
+      y = surfaceCenter.y + localUpY * yOff,
+      z = surfaceCenter.z + right.z * xOff + localUpZ * yOff,
     )
-  }
-
-  private companion object {
-    const val PI_F = 3.1415927f
   }
 }
 
@@ -1000,10 +973,10 @@ internal object StageLayout {
   fun homePanel(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.HOME_PANEL_YAW_RAD)
 
   /**
-   * Centered (`yaw = 0`), lower-FOV, subtly curved control bar pitched upward toward the
-   * nominal viewer at comfortable direct hand-poke reach.
+   * Centered (`yaw = 0`), lower-FOV flat control bar pitched upward toward the nominal
+   * viewer at comfortable direct hand-poke reach.
    */
-  fun controls(anchor: PanelPlacement): CurvedPanelPlacement {
+  fun controls(anchor: PanelPlacement): TiltedPanelPlacement {
     val viewer = nominalViewer(anchor)
     val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
     val hFront = anchor.forwardToViewer
@@ -1016,21 +989,10 @@ internal object StageLayout {
       y = viewer.y - SpatialHostConfig.CONTROLS_BELOW_EYE_M,
       z = viewer.z + ahead.z * SpatialHostConfig.CONTROLS_DISTANCE_M,
     )
-    val radius = maxOf(
-      SpatialHostConfig.CONTROLS_RADIUS_M,
-      SpatialHostConfig.CONTROLS_WIDTH_M / (2f * 3.1415927f),
-    )
-    val entityOrigin = Vec3(
-      x = surfaceCenter.x + frontDir.x * radius,
-      y = surfaceCenter.y + frontDir.y * radius,
-      z = surfaceCenter.z + frontDir.z * radius,
-    )
-    return CurvedPanelPlacement(
+    return TiltedPanelPlacement(
       surfaceCenter = surfaceCenter,
-      entityOrigin = entityOrigin,
       frontDir = frontDir,
       horizontalFront = hFront,
-      radiusMeters = SpatialHostConfig.CONTROLS_RADIUS_M,
       widthMeters = SpatialHostConfig.CONTROLS_WIDTH_M,
       heightMeters = SpatialHostConfig.CONTROLS_HEIGHT_M,
       pitchRad = pitch,

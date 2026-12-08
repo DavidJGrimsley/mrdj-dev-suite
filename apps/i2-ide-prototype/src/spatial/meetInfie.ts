@@ -28,7 +28,7 @@ export const TEACH_LINE =
   "I'm going to teach you how to use this VR experience and build projects in a whole new way.";
 
 /** VR-only. */
-export const TARGET_LINE = "Point at the glowing button and select it. A controller ray, a pinch, or a tap all work.";
+export const TARGET_LINE = "Point at the glowing button and select it. When using hand tracking, a tap will also work.";
 
 /** B12, first sentence: the conversation introduction. */
 export const CHAT_INTRO_LINE =

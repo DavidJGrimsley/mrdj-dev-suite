@@ -41,7 +41,6 @@ import com.meta.spatial.core.SystemDependencies
 import com.meta.spatial.core.SystemDependencyConfig
 import com.meta.spatial.core.Vector3
 import com.meta.spatial.core.Vector4
-import com.meta.spatial.isdk.IsdkCurvedPanel
 import com.meta.spatial.isdk.IsdkDefaultCursorSystem
 import com.meta.spatial.isdk.IsdkPanelDimensions
 import com.meta.spatial.isdk.IsdkSystem
@@ -49,20 +48,16 @@ import com.meta.spatial.runtime.AlphaMode
 import com.meta.spatial.runtime.BlendMode
 import com.meta.spatial.runtime.ButtonBits
 import com.meta.spatial.runtime.DepthWrite
-import com.meta.spatial.runtime.MaterialSidedness
 import com.meta.spatial.runtime.PanelConfigOptions
-import com.meta.spatial.runtime.PanelShapeType
 import com.meta.spatial.runtime.PointerEventType
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SceneMaterial
-import com.meta.spatial.runtime.SceneMesh
 import com.meta.spatial.runtime.SceneObject
 import com.meta.spatial.toolkit.Animated
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.AvatarSystem
 import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.ControllerType
-import com.meta.spatial.toolkit.CylinderShapeOptions
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
 import com.meta.spatial.toolkit.Mesh
 import com.meta.spatial.toolkit.MeshCollision
@@ -109,10 +104,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * independent floating surfaces appear:
  * - A flat transparent messages panel on Infie's right (`+18°`) holding her rolling
  *   3-message stack and chat composer (`AlphaMode.PREMULTIPLIED`, no glass frame).
- * - A centered (`0°`), low-FOV, subtly curved cylindrical control bar tilted upward at
- *   direct hand-poke reach (`CylinderShapeOptions` + native ISDK `IsdkCurvedPanel` /
- *   `PokeInteractable` + controller ray support), staying fixed to `stageAnchor` so
- *   targets never drift underneath a reaching finger.
+ * - A centered (`0°`), low-FOV flat control bar tilted upward at direct hand-poke reach,
+ *   using the same flat-quad panel input path as the messages and sign-in panels (the
+ *   device-proven route for both the controller ray and direct hand poke), staying fixed
+ *   to `stageAnchor` so targets never drift underneath a reaching finger.
  * Both surfaces share render order [SpatialHostConfig.PANEL_MESH_RENDER_ORDER] (`-1`,
  * within SDK 0.15.0's documented `-3..+3` range) so ISDK cursors and lasers (order `0`)
  * draw cleanly in front. Tutorial and Home share both surfaces seamlessly.
@@ -138,6 +133,10 @@ class SpatialHostActivity : AppSystemActivity() {
       "premultiplied" -> AlphaMode.PREMULTIPLIED
       else -> AlphaMode.MASKED
     }
+    /** Blurs only a focused text field; the field keeps its value (the draft is preserved). */
+    private const val BLUR_FOCUSED_FIELD_JS =
+      "(function(){var a=document.activeElement;" +
+        "if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable)){a.blur();}})()"
     private const val UNAVAILABLE_TEXT = "This workspace cannot open on this headset."
     private const val UNAVAILABLE_HTML =
       "<!doctype html><html><head><meta charset=\"utf-8\"></head>" +
@@ -152,7 +151,7 @@ class SpatialHostActivity : AppSystemActivity() {
     MAIN("", PANEL_BACKGROUND),
     /** Floating conversation & composer surface beside Infie for both Meet Infie and Home. */
     MESSAGES("surface=messages&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
-    /** Independent centered, low-FOV, subtly curved tap-friendly control bar. */
+    /** Independent centered, low-FOV, tap-friendly control bar. */
     CONTROLS("surface=controls&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
   }
 
@@ -244,22 +243,19 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   /**
-   * Centered, low-FOV, subtly curved control bar using Meta Spatial SDK's native
-   * [CylinderShapeOptions] (which wires [IsdkCurvedPanel], [IsdkPanelDimensions],
-   * `CurvedPanelCompositeSurface`, and direct hand poke via [IsdkSystem]).
-   *
-   * Note: Spatial SDK 0.15.0's default `PanelShapeConfig.cylinderMeshCreator` ignores
-   * `includeGlass = false` and attaches a translucent `Color(1,1,1,0.8f)` backplate
-   * material. We preserve `PanelShapeType.CYLINDER` and build the same front-sided
-   * cylinder mesh via `SceneMesh.cylinderSurface(..., backMaterial = null)` so the
-   * curved pill stays clean with no white shell behind it.
+   * Centered, low-FOV control bar on a flat quad panel, configured exactly like the
+   * messages panel (no glass, premultiplied blend, A excluded from click buttons, render
+   * order below ISDK cursors). Flat quads are the panel shape whose controller-ray and
+   * direct hand-poke presses are proven on this headset to reach the WebView; the previous
+   * curved panel (cylinder shape, custom curved mesh, collision priority 1) showed ISDK
+   * Move/Select/Unselect hits on device while its WebView received no hover or touch, which
+   * left every Home control inert. No collision priority override
+   * is applied, so the bar never captures rays or pokes aimed at the messages panel.
    */
-  @OptIn(SpatialSDKExperimentalAPI::class)
   private inner class FloatingControlsPanelSettings : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
       val options = UIPanelSettings(
-        shape = CylinderShapeOptions(
-          radius = SpatialHostConfig.CONTROLS_RADIUS_M,
+        shape = QuadShapeOptions(
           width = SpatialHostConfig.CONTROLS_WIDTH_M,
           height = SpatialHostConfig.CONTROLS_HEIGHT_M,
         ),
@@ -275,20 +271,8 @@ class SpatialHostActivity : AppSystemActivity() {
       ).toPanelConfigOptions().apply {
         includeGlass = false
         alphaMode = MESSAGES_ALPHA_MODE
-        panelShapeType = PanelShapeType.CYLINDER
-        sceneMeshCreator = { texture ->
-          val r = maxOf(radiusForCylinderOrSphere, width / (2f * 3.1415927f))
-          val arcFraction = width / (2f * 3.1415927f * r)
-          val contentMat = SceneMaterial(texture, alphaMode, panelShader).apply {
-            setUnlit(unlit)
-            setStereoMode(stereoMode)
-            setSidedness(MaterialSidedness.FRONT_SIDED)
-            setRenderOrder(SpatialHostConfig.PANEL_MESH_RENDER_ORDER)
-          }
-          SceneMesh.cylinderSurface(r, height, arcFraction, contentMat, null)
-        }
       }
-      return options
+      return withPanelRenderOrder(options)
     }
   }
 
@@ -486,13 +470,13 @@ class SpatialHostActivity : AppSystemActivity() {
           applyPanelRenderOrder(sceneObject, "controls")
           Log.i(
             TAG,
-            "panel_setup_complete surface=controls mode=mesh shape=cylinder hasLayer=${sceneObject.layer != null} " +
+            "panel_setup_complete surface=controls mode=mesh shape=quad hasLayer=${sceneObject.layer != null} " +
               "hasDisplay=${sceneObject.display != null}",
           )
           Log.i(
             TAG,
             "controls_panel_config alphaMode=${MESSAGES_ALPHA_MODE.name} includeGlass=false " +
-              "radius=${SpatialHostConfig.CONTROLS_RADIUS_M} width=${SpatialHostConfig.CONTROLS_WIDTH_M} " +
+              "width=${SpatialHostConfig.CONTROLS_WIDTH_M} " +
               "height=${SpatialHostConfig.CONTROLS_HEIGHT_M} pitchRad=${SpatialHostConfig.CONTROLS_PITCH_RAD} " +
               "dpPerMeter=${SpatialHostConfig.CONTROLS_DP_PER_M} renderOrder=${SpatialHostConfig.PANEL_MESH_RENDER_ORDER}",
           )
@@ -553,18 +537,27 @@ class SpatialHostActivity : AppSystemActivity() {
       Transform(panelPose(StageLayout.messages(anchor))),
       Visible(false),
     )
-    // Independent centered, low-FOV, subtly curved tap-friendly control bar; hidden until Infie lands.
+    // Independent centered, low-FOV, tap-friendly flat control bar; hidden until Infie lands.
     val controls = Entity.create(
       Panel(R.id.spatial_host_controls),
-      Transform(curvedPanelPose(StageLayout.controls(anchor))),
+      Transform(tiltedPanelPose(StageLayout.controls(anchor))),
       Visible(false),
     )
     controlsEntity = controls
     systemManager.tryFindSystem<IsdkSystem>()?.let { interaction ->
-      interaction.setPanelCollisionPriority(controls, 1f)
-      // On Select (never Hover, protecting active dictation), dismiss an open soft keyboard
-      // from Surface.MESSAGES while preserving the typed/dictated draft.
+      // No collision priority override: the bar must never capture rays or pokes aimed at
+      // the messages panel. On Select (never Hover, protecting active dictation), dismiss an
+      // open soft keyboard from Surface.MESSAGES while preserving the typed/dictated draft.
       controlsObserverHandle = interaction.registerInteractableObserver(controls) { event ->
+        if (BuildConfig.DEBUG && event.type != PointerEventType.Move.id) {
+          // Routing evidence: compare these ISDK hits with the page's panel_click lines.
+          val uv = event.hitInfo.textureCoordinate
+          Log.i(
+            TAG,
+            "controls_pointer type=${event.type} pointerType=${event.pointerType} " +
+              "u=${uv.x} v=${uv.y} distance=${event.hitInfo.distance}",
+          )
+        }
         if (event.type == PointerEventType.Select.id) {
           val messagesEditing = surfaces.getValue(Surface.MESSAGES).webView?.isEditingText() == true
           val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -738,7 +731,10 @@ class SpatialHostActivity : AppSystemActivity() {
         if (surface == Surface.MAIN) view?.requestFocus()
         view?.invalidate()
         views.container?.invalidate()
-        if (BuildConfig.DEBUG && view != null) logPanelTextInput(view)
+        if (BuildConfig.DEBUG && view != null) {
+          logPanelTextInput(view)
+          logPanelClicks(view)
+        }
         Log.i(
           TAG,
           "panel_page_finished surface=${surface.name} url=${url ?: ""} " +
@@ -1094,9 +1090,19 @@ class SpatialHostActivity : AppSystemActivity() {
     return changed
   }
 
+  /**
+   * Ends text editing on every page, keeping the typed text in place.
+   *
+   * Spatial SDK 0.15.0 panel displays drop every panel touch and hover event
+   * while the activity's `InputMethodManager.isAcceptingText()` is true. Hiding the keyboard
+   * window alone leaves a focused field's InputConnection alive, so the page's focused field
+   * is blurred too: WebView then finishes the connection and panel input flows again.
+   */
   private fun hideSoftKeyboard() {
     eachWebView { webView ->
       webView.endEditing()
+      webView.evaluateJavascript(BLUR_FOCUSED_FIELD_JS, null)
+      webView.clearFocus()
       val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
       imm?.hideSoftInputFromWindow(webView.windowToken, 0)
     }
@@ -1179,7 +1185,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val controlsPlacement = StageLayout.controls(placement)
     panel.setComponent(Transform(mainPose))
     messages.setComponent(Transform(panelPose(StageLayout.messages(placement))))
-    controls.setComponent(Transform(curvedPanelPose(controlsPlacement)))
+    controls.setComponent(Transform(tiltedPanelPose(controlsPlacement)))
     mainYaw.reset()
     messagesYaw.reset()
     hasPlaced = true
@@ -1240,15 +1246,14 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   /**
-   * A concave cylindrical panel whose visible & pokeable arc midpoint sits at
-   * `placement.surfaceCenter` facing `placement.frontDir` (preserving its upward pitch,
-   * with roll = 0). Entity origin sits at `placement.entityOrigin = surfaceCenter + frontDir * R`.
+   * A flat panel centered at `placement.surfaceCenter` whose front (local -Z) faces
+   * `placement.frontDir`, preserving its upward pitch with roll = 0.
    */
-  private fun curvedPanelPose(placement: CurvedPanelPlacement): Pose {
-    val o = placement.entityOrigin
+  private fun tiltedPanelPose(placement: TiltedPanelPlacement): Pose {
+    val c = placement.surfaceCenter
     val f = placement.frontDir
     val q = Quaternion.fromDirection(-f.x, -f.y, -f.z).normalize()
-    return Pose(Vector3(o.x, o.y, o.z), q)
+    return Pose(Vector3(c.x, c.y, c.z), q)
   }
 
   /** Infie's pose for a stand, eyes (her local +Z) along its facing direction. */
@@ -1328,7 +1333,7 @@ class SpatialHostActivity : AppSystemActivity() {
       val anchor = stageAnchor
       panel.setComponent(Transform(panelPose(mainPlacement(anchor, layout))))
       messages.setComponent(Transform(panelPose(StageLayout.messages(anchor))))
-      controls.setComponent(Transform(curvedPanelPose(StageLayout.controls(anchor))))
+      controls.setComponent(Transform(tiltedPanelPose(StageLayout.controls(anchor))))
       mainYaw.reset()
       messagesYaw.reset()
     }
@@ -1624,6 +1629,21 @@ class SpatialHostActivity : AppSystemActivity() {
     return outOfView && placeInFrontOfViewer("recover")
   }
 
+  /**
+   * Logs which control each delivered press lands on (its accessible label, never typed
+   * text), so device logs show whether a panel's ISDK hit reached the page as a click.
+   */
+  private fun logPanelClicks(webView: WebView) {
+    webView.evaluateJavascript(
+      "['pointerdown','click'].forEach(function(name){document.addEventListener(name,function(event){" +
+        "var t=event.target&&event.target.closest?event.target.closest('button,input,textarea'):null;" +
+        "var label=t?(t.getAttribute('aria-label')||(t.tagName==='BUTTON'?t.textContent:t.tagName)):'none';" +
+        "console.info('panel_click '+name+' target='+String(label).trim().slice(0,40)+" +
+        "' disabled='+(t?!!t.disabled:false));},true);});",
+      null,
+    )
+  }
+
   /** Logs which input events the page receives, never their text. */
   private fun logPanelTextInput(webView: WebView) {
     webView.evaluateJavascript(
@@ -1665,16 +1685,9 @@ class SpatialHostActivity : AppSystemActivity() {
         }
       }
     }
-    val controlsCurvedFov = controlsEntity?.let { panel ->
-      if (panel.hasComponent<IsdkCurvedPanel>()) {
-        panel.getComponent<IsdkCurvedPanel>().fieldOfView.toString()
-      } else {
-        "missing"
-      }
-    }
     val state =
       "panelSurface=${surfaceSize(panelEntity)} messagesSurface=${surfaceSize(messagesEntity)} " +
-        "controlsSurface=${surfaceSize(controlsEntity)} controlsCurvedFov=$controlsCurvedFov " +
+        "controlsSurface=${surfaceSize(controlsEntity)} " +
         "interactionSdk=${interaction?.active} cursorPresent=${cursor != null} " +
         "devices=[$devices] models=[$models]"
     if (state != lastModelState) {
@@ -1794,8 +1807,7 @@ class SpatialHostActivity : AppSystemActivity() {
       val viewer = scene.getViewerPose()
       if (viewerIsTracked(viewer) && recoverRequested.getAndSet(false)) {
         // Measure recovery from the centered stageAnchor (0 deg) so glancing left toward Infie
-        // (-15 deg) never falsely triggers out-of-view recovery, and never use controlsEntity's
-        // offset cylinder axis origin.
+        // (-15 deg) never falsely triggers out-of-view recovery.
         if (recoverPanelIfOutOfView(stageAnchor.position, viewer)) return
       }
       val next = if (viewerIsTracked(viewer)) yawTowardViewer(pose, viewer, follower, dt) else null

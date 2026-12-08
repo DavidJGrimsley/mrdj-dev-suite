@@ -1,6 +1,6 @@
 # Quest Meet Infie — Agent Worksheet
 
-- Status: SESSION 8 (2026-12-08, Google Gemini 4 Neon owner + Cross-Family PPP with Anthropic Claude Opus 5.5 and Google Gemini 4 Hydrogen): Fixed both user-reported regressions from `99fd413` with binary-level proof and native Spatial SDK 0.15.0 verification. (1) **Restored Infie's soft translucent GLB appearance** without modifying `infie-mist.glb`: proved via ARM64 disassembly that `SceneMaterial.setAlbedoColor()` overwrote `albedoSampler` (`Infie_MistOpacity.png`) with a 1×1 solid sRGB texture and squared/darkened diffuse albedo; removed every `setAlbedoColor()` call, moved fade to shader UBO constants (`albedoFactor`, `emissiveFactor` using raw glTF values without unsupported `KHR_materials_emissive_strength`, and `alphaParams`/`minAlphaAlphaCutoff` for opaque parts only, leaving `GLB_Tail`'s blend/depth/sort/render order untouched), enforced zero-touch native GLB steady state + scale-ramp fallback if runtime uniforms are missing, and clamped panel render order to `-1` (inside SDK `-3..+3`). (2) **Built an independent centered, low-FOV, subtly curved, tap-friendly control bar (`R.id.spatial_host_controls`, `?surface=controls&blend=premultiplied`)** detached from chat (`messages` resized to `0.58 × 0.46 m` with zero embedded footer): uses native `CylinderShapeOptions` (`0.56 × 0.094 m`, `R = 0.80 m`, `40.1°` concave arc, `4.85 cm` sagitta, `24°` upward tilt at `0.50 m` reach / `0.30 m` below eye, `1000 dp/m` where `1 px = 1 mm`, custom `SceneMesh.cylinderSurface(..., null)` omitting the SDK's hardcoded `0.8f` white backplate while preserving `PanelShapeType.CYLINDER` and native ISDK `IsdkCurvedPanel` + `PokeInteractable` + `PokeLimitedHand`), `>= 58 mm` tap targets, fixed to `stageAnchor` (no finger-drift yaw-follow), shared thread-safe `ContinueButtonGate` + `onboarding.continue` / `onboarding.revealed` / `state.reveal` cross-surface sync, and `IsdkSystem.registerInteractableObserver(controls)` Select-only IME dismissal preserving typed/dictated drafts. All unit (35/35), Kotlin JVM (26/26), dual-surface Playwright (4/4), lint, expo-doctor (21/21), desktop/web builds, `assembleSpatialhost`, `compileHomeproofKotlin`, and `mds doctor --fast` (0 errors) passed. **Safely upgrade-installed (`adb install -r`) onto connected Quest 3S (`3487C10J3706TQ`, asleep/off-head, zero other apps interrupted, SharedPreferences 100% preserved). Worn-headset visual, curved-surface UV, and direct hand-poke verification remain pending wearing the headset.** Previous: SESSION 7 (2026-12-08, Google Gemini 4 Neon owner takeover after Claude Opus 5.5 5-hour usage limit): Implemented all 12 requested Quest Meet Infie improvements (cursor render-order fix over bubbles/buttons, accessible hover/focus Reduce Motion tooltip + Sign-In toggle, explicit `replay` boolean hiding Exit tutorial in normal flow, inserted `"teach"` copy, exact session-only copy, 3-message rolling history with smooth dissolve and zero clipping, Chat step without Back + persistent composer, unified single floating bottom control panel removing counter/on-screen Recenter/Home label, removed windows step, C¹ far-away swirl + shorter magical 360° orbit + GLB fade material-name fix, honest OS-dictation mic handling + composition-safe Send, seamless tutorial→Home transition with `"And now we're Home"` → `i2` logo + Continue→Send morph → `"Ask me anything, or open a project to get started."`). Previous: SESSION 6 (2026-12-07): EVERY sign-in runs the tutorial. Previous: SESSION 5 (2026-12-07). Previous: SESSION 3 (2026-12-04). Previous: SESSION 2 (2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion`.
+- Status: SESSION 9 (2026-12-08, Anthropic Claude Opus 5.5 owner after Gemini quota stop): Fixed the inert Home control bar. The Session 8 curved cylinder controls panel (custom mesh + `IsdkCurvedPanel` + collision priority 1) received ISDK hits but delivered no WebView input. It is replaced by a flat, centered, low, 24°-tilted quad on the device-proven messages-panel input path. The slight curve is dropped as a temporary fallback and is NOT verified. `hideSoftKeyboard` now really blurs the focused DOM field, and debug `controls_pointer`/`panel_click` diagnostics were added. The targeting copy is exactly "Point at the glowing button and select it. When using hand tracking, a tap will also work." New physical ray/hand browser test, native bridge contract, and JVM Home-command tests were added, with negative controls. Results: unit 36/36, JUnit 28/28, spatial browser 5/5, expo-doctor 21/21, builds, APK `85BE425E…`, mds doctor 0 errors. Upgrade-installed on the asleep, unworn Quest 3S with the hash verified and prefs byte-identical. **Worn ray/poke verification is pending the user.** Previous: SESSION 8 (2026-12-08, Google Gemini 4 Neon owner + Cross-Family PPP with Anthropic Claude Opus 5.5 and Google Gemini 4 Hydrogen): Fixed both user-reported regressions from `99fd413` with binary-level proof and native Spatial SDK 0.15.0 verification. (1) **Restored Infie's soft translucent GLB appearance** without modifying `infie-mist.glb`: proved via ARM64 disassembly that `SceneMaterial.setAlbedoColor()` overwrote `albedoSampler` (`Infie_MistOpacity.png`) with a 1×1 solid sRGB texture and squared/darkened diffuse albedo; removed every `setAlbedoColor()` call, moved fade to shader UBO constants (`albedoFactor`, `emissiveFactor` using raw glTF values without unsupported `KHR_materials_emissive_strength`, and `alphaParams`/`minAlphaAlphaCutoff` for opaque parts only, leaving `GLB_Tail`'s blend/depth/sort/render order untouched), enforced zero-touch native GLB steady state + scale-ramp fallback if runtime uniforms are missing, and clamped panel render order to `-1` (inside SDK `-3..+3`). (2) **Built an independent centered, low-FOV, subtly curved, tap-friendly control bar (`R.id.spatial_host_controls`, `?surface=controls&blend=premultiplied`)** detached from chat (`messages` resized to `0.58 × 0.46 m` with zero embedded footer): uses native `CylinderShapeOptions` (`0.56 × 0.094 m`, `R = 0.80 m`, `40.1°` concave arc, `4.85 cm` sagitta, `24°` upward tilt at `0.50 m` reach / `0.30 m` below eye, `1000 dp/m` where `1 px = 1 mm`, custom `SceneMesh.cylinderSurface(..., null)` omitting the SDK's hardcoded `0.8f` white backplate while preserving `PanelShapeType.CYLINDER` and native ISDK `IsdkCurvedPanel` + `PokeInteractable` + `PokeLimitedHand`), `>= 58 mm` tap targets, fixed to `stageAnchor` (no finger-drift yaw-follow), shared thread-safe `ContinueButtonGate` + `onboarding.continue` / `onboarding.revealed` / `state.reveal` cross-surface sync, and `IsdkSystem.registerInteractableObserver(controls)` Select-only IME dismissal preserving typed/dictated drafts. All unit (35/35), Kotlin JVM (26/26), dual-surface Playwright (4/4), lint, expo-doctor (21/21), desktop/web builds, `assembleSpatialhost`, `compileHomeproofKotlin`, and `mds doctor --fast` (0 errors) passed. **Safely upgrade-installed (`adb install -r`) onto connected Quest 3S (`3487C10J3706TQ`, asleep/off-head, zero other apps interrupted, SharedPreferences 100% preserved). Worn-headset visual, curved-surface UV, and direct hand-poke verification remain pending wearing the headset.** Previous: SESSION 7 (2026-12-08, Google Gemini 4 Neon owner takeover after Claude Opus 5.5 5-hour usage limit): Implemented all 12 requested Quest Meet Infie improvements (cursor render-order fix over bubbles/buttons, accessible hover/focus Reduce Motion tooltip + Sign-In toggle, explicit `replay` boolean hiding Exit tutorial in normal flow, inserted `"teach"` copy, exact session-only copy, 3-message rolling history with smooth dissolve and zero clipping, Chat step without Back + persistent composer, unified single floating bottom control panel removing counter/on-screen Recenter/Home label, removed windows step, C¹ far-away swirl + shorter magical 360° orbit + GLB fade material-name fix, honest OS-dictation mic handling + composition-safe Send, seamless tutorial→Home transition with `"And now we're Home"` → `i2` logo + Continue→Send morph → `"Ask me anything, or open a project to get started."`). Previous: SESSION 6 (2026-12-07): EVERY sign-in runs the tutorial. Previous: SESSION 5 (2026-12-07). Previous: SESSION 3 (2026-12-04). Previous: SESSION 2 (2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion`.
 - Task source: `project/agent/handoffs/2026-12-02-quest-meet-infie.md` (Branch 2 — `feat/quest-meet-infie`) and `C:/Users/DJLeg/Downloads/iSquared_VR_Depths_Branch_Prompts.md`. Unmapped on control roadmap (`project/todo.md`).
 - Starting Git commit: `dbbc5cb3` (`chore: prepare Quest Meet Infie handoff`) above base `c7c0db54` (`Add i² Quest Depth foundation and keyboard input fixes (#96)`).
 - Accountable owner (history):
@@ -829,3 +829,114 @@ Headless browser renders and JVM tests do **NOT** constitute worn-headset visual
 
 ### Commit and PR (Session 8)
 - Committed on `feat/quest-meet-infie` above `99fd413`, pushed to `origin`, and draft PR #97 title and body updated. Not merged or published.
+
+## Session 9 (2026-12-08): Home control bar inert after the tutorial; exact targeting copy
+
+Owner: Anthropic Claude Opus 5.5 (user-authorized follow-up JamSession execution agent). The original coordinator stayed read-only.
+
+### Custody
+- The previous owner, Google Antigravity Gemini session `1b53a8fd-…` (agy.exe PID 42148), ended on a provider quota `429`. Before editing I verified that no agy, wrapper, or jamsession processes remained and that HEAD `7a51b85` was clean and equal to `origin/feat/quest-meet-infie`. A read-only pre-takeover note is in `generated/quest-meet-infie/s9-claude/pre-takeover-analysis.md`.
+- Task data was shared only with user-authorized Anthropic Claude / Google Antigravity Gemini models. No secrets, credentials, or env-file contents were shared.
+
+### User feedback
+- "the control panel isn't clickable after the tutorial. none of the buttons work ... please get all this shit fixed so we can wrap up this PR"
+- Exact copy: "Point at the glowing button and select it. When using hand tracking, a tap will also work."
+
+### Root-cause findings
+1. **The curved controls panel is the input regression.** Session 8 replaced the device-proven flat quad (S6 logs show ray and poke both delivered to flat panels) with an SDK-0.15.0 `CylinderShapeOptions` panel. That panel had a custom `SceneMesh.cylinderSurface` mesh creator, `IsdkCurvedPanel`, and `setPanelCollisionPriority(controls, 1f)`. In the 13:20 logcat, ISDK hit the controls entity, but its WebView produced **zero** `panel_web_touch`/hover callbacks. The cylinder plus the collision priority was the only input-relevant change shared by both Session 8 regressions (inert Home bar, unreliable poke on "Select me"). The SDK and the web handlers are unchanged. The native `OnboardingReplay`/`ReducedMotion` handlers and the web `onClick` wiring are valid. Every Home button failing together therefore points to input delivery, not command handling.
+2. **Why it surfaced "after the tutorial".** Controller A is polled natively and bypasses the panel pointer pipeline. The whole tutorial can be finished with A plus "Select me" on the messages surface without ever landing a working press on the controls panel. In Home, only panel presses remain (Replay, Motion/Calm), so the inert bar becomes visible there.
+3. **The keyboard gate never really closed.** SDK 0.15.0 bytecode shows that the panel display's `dispatchEvent` returns early ("Software Keyboard was shown") while the activity `InputMethodManager.isAcceptingText()` is true. Every ray and poke press goes through `PanelInputListener.onInput` → `dispatchEvent`, and `onPointerEvent` only handles scroll. `hideSoftKeyboard()` hid the window and ended the Kotlin editing flag, but it never blurred the DOM field. A focused composer kept its `InputConnection`, so the Session 8 claim that "tap 1 dismisses the IME, tap 2 actuates" was not guaranteed. Whether the activity IMM reports panel fields on VirtualDisplay presentations is still unproven on device (see Unverified).
+
+### Changes
+- `SpatialHostActivity.kt` / `SpatialHostLogic.kt`:
+  - The control bar is now a **flat quad panel** (`QuadShapeOptions(0.56 × 0.094 m)`). Its input, glass, alpha, and render-order config is identical to the messages panel. The mesh creator, `IsdkCurvedPanel`, and the collision-priority override were removed.
+  - The bar keeps its size, centered low placement (0.50 m reach, 0.30 m below eye), and 24° upward tilt through `TiltedPanelPlacement` / `tiltedPanelPose`. `CurvedPanelPlacement`, `CONTROLS_RADIUS_M`, and the cylinder-axis entity origin are gone. The setup log now reports `shape=quad`.
+  - `hideSoftKeyboard()` now also runs `BLUR_FOCUSED_FIELD_JS` on every page, blurring the focused input, textarea, or contenteditable field, and calls `clearFocus()`. This ends the WebView `InputConnection` while keeping the typed or dictated draft.
+  - Debug-only diagnostics: `controls_pointer type= pointerType= u= v= distance=` for non-Move ISDK events on the bar, and `panel_click <surface> target=<label> disabled=` from injected DOM `pointerdown`/`click` listeners. Release builds log nothing.
+  - `MeetInfieCopy.TARGETING_LINE` is the exact requested copy.
+- `apps/i2-ide-prototype/src/spatial/meetInfie.ts`: `TARGET_LINE` is the exact requested copy.
+- Kept: typing, OS voice dictation, reduced motion, replay, controller A, Infie's restored GLB materials, recenter, and the shared `ContinueButtonGate` and cross-surface bridge.
+- **Tradeoff:** the subtle curve ("I think I'd like it slightly curved") was dropped in favor of the input path the device has already proven. The bar stays centered, low, and tilted toward the player. A curve can return once the SDK curved-panel input path is device-verified.
+
+### Tests added (each fails when Home buttons are inert after the tutorial)
+- Browser (`spatial-panel.test.mjs`): "every Home control bar button and the Select me target take physical ray (mouse) and hand (touch) presses after the tutorial, including a controls page initialized after the transition."
+  - Uses real `mouse.click` (ray) and `touchscreen.tap` (hand) at the element's center after an `elementFromPoint`, disabled, `pointer-events`, and opacity check.
+  - Walks the tutorial, checks the exact targeting copy, and taps Select me by hand.
+  - Types a draft, then presses Continue on controls; editing ends and the draft survives.
+  - In Home: Motion/Calm by hand and ray while the composer is being edited, then Send.
+  - Closes the controls page and opens a **late** controls page. `panel.ready` gives Home state, and its buttons work.
+  - Replay by hand, Exit tutorial by ray. Asserts that the controls surface posted `continue`, `reducedMotion`, `replay`, and `skip`.
+  - The mock host now tracks in-flight snapshots (`settle()`), which also fixed two pre-existing races in the dual-surface test (logo count, Back count).
+- Native source contract (`quest-spatial-host.test.ts`): "Home control bar presses route through the proven flat panel input path to the shared bridge". It covers:
+  - controls and messages settings are both `QuadShapeOptions` with identical input/glass/alpha/render order; no cylinder, mesh creator, or collision priority
+  - `tiltedPanelPose`
+  - controls created via `createPanelView(context, Surface.CONTROLS)`
+  - `i2Host` bridge, `replyProxy`, and `panel.ready` → publish snapshot + controls reveal
+  - replay and ReducedMotion not surface-gated (ReducedMotion `needsSignedIn=false`)
+  - `hideSoftKeyboard` blurs and clears focus; the Select observer calls it
+  - debug diagnostics present
+  - exact copy in both Kotlin and TypeScript, old copy absent
+- JVM (`SpatialHostLogicTest.kt`):
+  - `centeredFlatControlBarPoseTiltNonOverlapAndRecenterHoldAcrossHeadings` covers pitch, center, viewer-facing front, coplanar corners, width span, and clearance across headings.
+  - `homeControlBarCommandsWorkAfterTheTutorialEnds` covers walk to end → complete → HOME (controls shown, experience mode `home`), parse/apply `prefs.reducedMotion` both ways, `onboarding.replay` → replay, `onboarding.skip` → Home, and replay again.
+  - `targetingCopyIsTheExactRequestedHandTrackingLine`.
+- **Negative controls** (both now restored and byte-verified):
+  - With a CSS rule that makes the Home buttons click-through (`pointer-events:none`), the new browser test fails with `control must be pressable … clickThrough: true` (`negative-control-inert-home.log`).
+  - With the Session 8 cylinder Activity restored, the native contract tests fail on `CylinderShapeOptions|…` and `shape = QuadShapeOptions(` (2 failing, `negative-control-cylinder-activity.log`).
+
+### Commands and results (2026-12-08)
+- Companion (`apps/i2-companion`):
+  - `npm run test:unit`: **36/36 pass**.
+  - `npm run typecheck`: pass.
+  - `npm run lint`: 0 errors, 10 pre-existing warnings in untouched files (`infie-assets.ts`, `QuestCockpitScene.native.tsx`, `settings-screen.tsx`). Prettier is clean after formatting the test file.
+  - `npm run expo-doctor`: **21/21 pass**.
+- Prototype (`apps/i2-ide-prototype`):
+  - `npm run build:spatial`: pass (`index-DtSyDu0r.js`, `index-BaRlsu9n.css`).
+  - `npm run build`: pass.
+  - `node --test scripts/__tests__/spatial-panel.test.mjs`: **5/5 pass**.
+  - Full `npm test`: 163 pass / 4 fail. All failures are pre-existing and unrelated: `review-followup` R01–R15 source contracts, "diagnosed corrections", and What's Next "Scanning…" strict-mode locator. A clean HEAD `7a51b85` worktree (same node_modules and Playwright) fails 5, a superset of these (plus Experimemo acceptance), so this branch adds no regressions.
+  - `npm run build:web` (companion; phone/web regression): pass.
+- Quest Android:
+  - `QUEST_BUILD=1 EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform android --no-install`: pass. The generated `SpatialHostLogic.kt` is byte-identical to `tools/quest/spatialhost/SpatialHostLogic.kt`.
+  - `.\gradlew.bat :app:testSpatialhostUnitTest :app:assembleSpatialhost :app:compileHomeproofKotlin -I ..\tools\quest\short-cmake.gradle`: **BUILD SUCCESSFUL in 2m 25s**. JUnit **28/28 pass** (0 skipped/failures/errors), including the three new tests. Log: `generated/quest-meet-infie/s9-claude/gradle-build.log`.
+  - APK: `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk`, `196,956,192 B`, SHA-256 `85BE425EA414186E297917CF88054978EEAF7A511B64D0DCEF477FC8045E43DF`.
+  - APK contents checked:
+    - The panel bundle `assets/spatial-panel/assets/index-DtSyDu0r.js` is this session's build and contains the new copy, not the old one.
+    - The app dex has the new `TARGETING_LINE` and `BLUR_FOCUSED_FIELD_JS`. `CylinderShapeOptions`/`IsdkCurvedPanel` strings appear only in the SDK's own dex.
+    - `assets/infie/infie-mist.glb` is byte-identical to source (`a1448ea4…`).
+    - No `homeproof` entries.
+  - `F:` free space after the build: 3.6 GB.
+- Hygiene:
+  - `git diff --check`: exit 0.
+  - `mds doctor --fast apps/i2-companion`: **95/100, 0 errors**, 1 existing warning (SEO).
+  - `mds doctor --fast apps/i2-ide-prototype`: **65/100, 0 errors**, 7 existing warnings.
+
+### Device install (Quest 3S `3487C10J3706TQ`)
+- Preconditions: `mWakefulness=Asleep`, `mProximityPositive=false` (not worn), resumed activity `com.oculus.vrshell/.HomeActivity` only, and `com.mrdj.i2companion.spatial` not running. Previously installed: the Session 8 APK `e9f4d477…`, updated 13:01.
+- `adb -s 3487C10J3706TQ install -r …/app-spatialhost.apk` → `Performing Streamed Install / Success` (`s9-claude/install.log`).
+- Verified on device:
+  - The installed `base.apk` SHA-256 is `85be425e…45e43df` (**exact match**), `lastUpdateTime=2026-12-08 18:04:21`.
+  - `shared_prefs/i2_spatial_host.xml` is **byte-identical** before and after (`schema=1`, `meet_infie_status=completed`, `reduced_motion=motion`, `meet_infie_level=1`; copies in `s9-claude/prefs-before.xml` / `prefs-after.xml`).
+  - The device was still asleep on Quest Home afterwards. The app was not launched and nothing else was stopped or cleared.
+
+### Unverified on the worn headset (the user must test)
+No physical ray, poke, or tap on the headset has been observed this session. The browser tests use real mouse and touch input on the web surfaces, and the native and JVM tests prove configuration and state. Neither replaces a worn test.
+1. **Home control bar after the tutorial**: finish Meet Infie (try at least once *without* pressing A). In Home, press `Replay Meet Infie` and `Motion`/`Calm` with **(a)** the controller ray + trigger and **(b)** a bare-hand poke. Repeat after Replay for `Back`, `Exit tutorial`, and `Continue`.
+2. **"Select me"**: select it with the ray, and with a bare-hand tap after putting the controllers down. Confirm the new line reads exactly "Point at the glowing button and select it. When using hand tracking, a tap will also work."
+3. **Keyboard / voice**: type or dictate into "Talk to Infie…", then press a control-bar button while the keyboard is open. The draft must survive, and the press should actuate on the first or at worst the second press. Send must still work.
+4. **Regression checks**: A still advances, reduced motion persists, recenter moves all three surfaces together, and Infie's translucent mist looks as restored in Session 8.
+5. **Logs to collect if anything is inert** (`adb logcat -s SpatialHost:* chromium:*` on this debug build):
+   - `controls_pointer type=… u=… v=…` means ISDK hit the bar.
+   - `panel_web_touch surface=CONTROLS` means the WebView received the MotionEvent.
+   - `panel_click controls target=<label> disabled=…` means the DOM got the click.
+   - SDK `Software Keyboard was shown` means the IME gate is still dropping presses.
+
+   The first missing step locates the break.
+
+### Limitations and tradeoff
+- **The bar is flat, not curved.** This is a temporary, technically justified fallback: the Session 8 curved cylinder panel is the evidenced input regression, and the flat quad is the device-proven input path. Size, centering, low placement, and the 24° tilt are kept. The user's preferred slight curve is **not** delivered and **not** verified. Bringing it back needs a device-verified SDK curved-panel input path, for example a hit-tested curved-panel sample on the headset before adoption.
+- Whether the activity IMM reports `isAcceptingText()` for VirtualDisplay panel fields is still unproven on device. The DOM blur covers that case if it does happen.
+- Full prototype `npm test` keeps pre-existing unrelated failures (see above). They are present on clean HEAD too.
+
+### Commit and PR (Session 9)
+- Committed on `feat/quest-meet-infie` above `7a51b85`, pushed, and draft PR #97 updated. Not merged or published.

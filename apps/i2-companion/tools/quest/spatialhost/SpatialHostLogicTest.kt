@@ -1243,7 +1243,7 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun centeredCurvedControlBarPoseCurvatureNonOverlapAndRecenterHoldAcrossHeadings() {
+  fun centeredFlatControlBarPoseTiltNonOverlapAndRecenterHoldAcrossHeadings() {
     // Visibility truth table: Sign-In and Entrance hide controls; Lesson and Home show them.
     assertFalse(HostLayout.SIGN_IN.showsControls)
     assertFalse(HostLayout.ENTRANCE.showsControls)
@@ -1276,32 +1276,31 @@ class SpatialHostLogicTest {
       val eyeToCenter = kotlin.math.sqrt(toCenterX * toCenterX + toCenterY * toCenterY + toCenterZ * toCenterZ)
       assertTrue("eye-to-bar reach $eyeToCenter should be in comfortable 0.50..0.65 m", eyeToCenter in 0.50f..0.65f)
 
-      // 2. Subtle concave curvature (~40 deg arc, < 6 cm sagitta) and upward pitch toward viewer.
-      assertTrue("arc angle ${controls.arcAngleDeg} deg should be subtle (25..50 deg)", controls.arcAngleDeg in 25f..50f)
-      assertTrue("sagitta ${controls.sagittaMeters} m should be subtle (2..6 cm)", controls.sagittaMeters in 0.02f..0.06f)
+      // 2. Flat bar pitched upward toward the viewer: the surface center is the entity origin,
+      // the corners are coplanar, and the front faces the viewer so pokes and rays land on it.
       assertEquals(sin(SpatialHostConfig.CONTROLS_PITCH_RAD), controls.frontDir.y, 1e-4f)
-
-      // 3. Cylinder entity origin identity: entityOrigin - frontDir * R == surfaceCenter,
-      // and surfacePoint(0.5, 0.5) == surfaceCenter while edges curve concavely closer to viewer.
-      val r = controls.effectiveRadiusMeters
-      assertVec(
-        controls.surfaceCenter,
-        Vec3(
-          controls.entityOrigin.x - controls.frontDir.x * r,
-          controls.entityOrigin.y - controls.frontDir.y * r,
-          controls.entityOrigin.z - controls.frontDir.z * r,
-        ),
-      )
       assertVec(controls.surfaceCenter, controls.surfacePoint(0.5f, 0.5f))
+      val toViewerX = viewer.x - controls.surfaceCenter.x
+      val toViewerY = viewer.y - controls.surfaceCenter.y
+      val toViewerZ = viewer.z - controls.surfaceCenter.z
+      val facing = controls.frontDir.x * toViewerX + controls.frontDir.y * toViewerY + controls.frontDir.z * toViewerZ
+      assertTrue("bar front must face the viewer's eyes", facing > 0f)
+      for (corner in listOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f)) {
+        val p = controls.surfacePoint(corner.first, corner.second)
+        val depth = (p.x - controls.surfaceCenter.x) * controls.frontDir.x +
+          (p.y - controls.surfaceCenter.y) * controls.frontDir.y +
+          (p.z - controls.surfaceCenter.z) * controls.frontDir.z
+        assertEquals("corner $corner must lie on the flat panel plane", 0f, depth, 1e-4f)
+      }
       val leftMid = controls.surfacePoint(0f, 0.5f)
       val rightMid = controls.surfacePoint(1f, 0.5f)
-      val leftProjAhead = (leftMid.x - viewer.x) * ahead.x + (leftMid.z - viewer.z) * ahead.z
-      val rightProjAhead = (rightMid.x - viewer.x) * ahead.x + (rightMid.z - viewer.z) * ahead.z
-      assertTrue("left edge must curve concavely toward viewer", leftProjAhead < SpatialHostConfig.CONTROLS_DISTANCE_M - 0.03f)
-      assertTrue("right edge must curve concavely toward viewer", rightProjAhead < SpatialHostConfig.CONTROLS_DISTANCE_M - 0.03f)
+      val span = kotlin.math.sqrt(
+        (rightMid.x - leftMid.x) * (rightMid.x - leftMid.x) + (rightMid.z - leftMid.z) * (rightMid.z - leftMid.z),
+      )
+      assertEquals(SpatialHostConfig.CONTROLS_WIDTH_M, span, 1e-4f)
 
-      // 4. Exhaustive 3D & eye-line angular clearance across EVERY point on the curved bar
-      // (including the raised curved wingtips!) vs Infie (-15 deg) and Messages (+18 deg, 0.46 m tall).
+      // 3. Exhaustive 3D & eye-line angular clearance across every point on the bar
+      // vs Infie (-15 deg) and Messages (+18 deg, 0.46 m tall).
       val infieMinY = infie.position.y - 1.717f * SpatialHostConfig.INFIE_SCALE
       val infieMaxRadius = SpatialHostConfig.INFIE_HALF_WIDTH_UNITS * SpatialHostConfig.INFIE_SCALE
       val messagesBottomY = messages.position.y - SpatialHostConfig.MESSAGES_HEIGHT_M * 0.5f
@@ -1325,7 +1324,7 @@ class SpatialHostLogicTest {
             "controls point ($u,$iv) too close to Infie ($distToInfie m)",
             distToInfie > infieMaxRadius + 0.14f,
           )
-          // Clear of Messages in radial depth AND eye-line elevation angle (even at raised wingtips!).
+          // Clear of Messages in radial depth AND eye-line elevation angle.
           val radial = YawFollower.horizontalLength(p.x - viewer.x, p.z - viewer.z)
           assertTrue(
             "controls point ($u,$iv) radial=$radial must stay >= 12 cm in front of Messages arc",
@@ -1340,6 +1339,56 @@ class SpatialHostLogicTest {
         }
       }
     }
+  }
+
+  @Test
+  fun homeControlBarCommandsWorkAfterTheTutorialEnds() {
+    // Finish the tutorial exactly as a user does, then drive the Home bar's two commands.
+    val saved = mutableListOf<PersistedOnboarding>()
+    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
+    walkToEnd(state)
+    assertTrue(state.complete())
+    assertEquals(ExperienceMode.HOME, state.mode)
+    assertTrue(HostLayout.of(SessionStage.READY, lessonMode = false).showsControls)
+    assertEquals(HostLayout.HOME, HostLayout.of(SessionStage.READY, lessonMode = false))
+    // The snapshot every page (re)initializes from says Home, so the bar renders Home buttons.
+    assertEquals("home", state.experienceJson(reducedMotion = false).getString("mode"))
+    assertTrue(state.acceptsChat())
+
+    // Motion / Calm: the exact payload the controls page posts parses and is applied in Home.
+    val reduce = PanelProtocol.parseCommand("""{"version":1,"type":"prefs.reducedMotion","value":"reduce"}""")
+    assertTrue(reduce is PanelCommand.ReducedMotion)
+    state.setMotion((reduce as PanelCommand.ReducedMotion).preference)
+    assertTrue(state.reducedMotion(systemAnimationsOff = false))
+    assertTrue(state.experienceJson(reducedMotion = true).getBoolean("reducedMotion"))
+    val motion = PanelProtocol.parseCommand("""{"version":1,"type":"prefs.reducedMotion","value":"motion"}""")
+    state.setMotion((motion as PanelCommand.ReducedMotion).preference)
+    assertFalse(state.reducedMotion(systemAnimationsOff = true))
+
+    // Replay Meet Infie: parses and starts an explicit replay from Home.
+    assertEquals(
+      PanelCommand.OnboardingReplay,
+      PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.replay"}"""),
+    )
+    assertTrue(state.startReplay())
+    assertEquals(ExperienceMode.MEET_INFIE, state.mode)
+    assertTrue(state.replay)
+    // Exit tutorial (skip) returns to Home, where the bar works again.
+    assertEquals(
+      PanelCommand.OnboardingSkip,
+      PanelProtocol.parseCommand("""{"version":1,"type":"onboarding.skip"}"""),
+    )
+    assertTrue(state.skip())
+    assertEquals(ExperienceMode.HOME, state.mode)
+    assertTrue(state.startReplay())
+  }
+
+  @Test
+  fun targetingCopyIsTheExactRequestedHandTrackingLine() {
+    assertEquals(
+      "Point at the glowing button and select it. When using hand tracking, a tap will also work.",
+      MeetInfieCopy.TARGETING_LINE,
+    )
   }
 
   @Test

@@ -562,10 +562,12 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /"premultiplied" -> AlphaMode\.PREMULTIPLIED/);
   assert.match(activity, /includeGlass = false/);
   assert.match(activity, /alphaMode = MESSAGES_ALPHA_MODE/);
-  assert.match(activity, /CylinderShapeOptions\(/);
-  assert.match(activity, /panelShapeType = PanelShapeType\.CYLINDER/);
-  assert.match(activity, /SceneMesh\.cylinderSurface\(r, height, arcFraction, contentMat, null\)/);
-  assert.match(activity, /IsdkCurvedPanel/);
+  // The control bar is a flat quad on the device-proven panel input path (see the dedicated
+  // routing test below); the cylinder panel that swallowed Home presses is gone.
+  assert.doesNotMatch(
+    activity,
+    /CylinderShapeOptions|PanelShapeType\.CYLINDER|cylinderSurface|IsdkCurvedPanel/
+  );
   assert.match(activity, /registerInteractableObserver\(controls\)/);
   assert.match(activity, /unregisterInteractableObserver\(handle\)/);
   assert.match(activity, /PointerEventType\.Select\.id/);
@@ -800,4 +802,125 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(shortCmake, /toRealPath\(\)/);
   assert.match(shortCmake, /nrq-cxx-\$\{checkoutKey\}/);
   assert.match(shortCmake, /\.nrq-nm-managed/);
+});
+
+test('Home control bar presses route through the proven flat panel input path to the shared bridge', () => {
+  const activity = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
+    'utf8'
+  );
+  const logic = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostLogic.kt'),
+    'utf8'
+  );
+  const meetInfieTs = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/meetInfie.ts'),
+    'utf8'
+  );
+  const classBody = (name: string): string => {
+    const start = activity.indexOf(`private inner class ${name} : PanelSettings {`);
+    assert.ok(start >= 0, `${name} must exist`);
+    const end = activity.indexOf('\n  }\n', start);
+    assert.ok(end > start, `${name} must close`);
+    return activity.slice(start, end);
+  };
+  const controls = classBody('FloatingControlsPanelSettings');
+  const messages = classBody('FloatingMessagesPanelSettings');
+
+  // 1. Physical input routing: the control bar is a flat quad configured exactly like the
+  // messages panel, whose controller-ray and direct hand-poke presses reach its WebView on
+  // device. A cylinder shape, custom mesh creator, or collision priority override fails here.
+  for (const body of [controls, messages]) {
+    assert.match(body, /shape = QuadShapeOptions\(/);
+    assert.match(body, /renderMode = PanelRenderMode\.Mesh\(\)/);
+    assert.match(
+      body,
+      /input = PanelInputOptions\(\s*clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\),\s*\)/
+    );
+    assert.match(body, /includeGlass = false/);
+    assert.match(body, /alphaMode = MESSAGES_ALPHA_MODE/);
+    assert.match(body, /return withPanelRenderOrder\(options\)/);
+    assert.doesNotMatch(body, /sceneMeshCreator =|panelShapeType|Cylinder|cylinder/);
+  }
+  assert.match(controls, /width = SpatialHostConfig\.CONTROLS_WIDTH_M/);
+  assert.match(controls, /height = SpatialHostConfig\.CONTROLS_HEIGHT_M/);
+  assert.doesNotMatch(activity, /setPanelCollisionPriority/);
+  assert.doesNotMatch(logic, /CONTROLS_RADIUS_M|CurvedPanelPlacement/);
+  // The flat bar sits centered on its entity origin (no offset cylinder axis).
+  assert.match(activity, /Transform\(tiltedPanelPose\(StageLayout\.controls\(anchor\)\)\)/);
+  assert.match(
+    activity,
+    /private fun tiltedPanelPose\(placement: TiltedPanelPlacement\): Pose \{\n\s+val c = placement\.surfaceCenter/
+  );
+  assert.doesNotMatch(activity, /curvedPanelPose|entityOrigin/);
+
+  // 2. Every surface, including the controls page, gets the same bridge and its own reply proxy.
+  assert.match(
+    activity,
+    /registrationId = R\.id\.spatial_host_controls,\n\s+dynamicViewCreator = \{ _, context -> createPanelView\(context, Surface\.CONTROLS\) \}/
+  );
+  assert.match(activity, /configureHostWebView\(webView, context, surface\)/);
+  assert.match(activity, /surfaces\.getValue\(surface\)\.replyProxy = proxy/);
+  // 3. Bridge initialization after any transition: a (re)loaded page's panel.ready always gets
+  // the current snapshot (and the controls page the latest reveal), whatever the layout.
+  assert.match(
+    activity,
+    /PanelCommand\.Ready -> \{\n\s+publishSnapshot\(\)\n\s+if \(surface == Surface\.CONTROLS && revealedMessageId > 0\) \{/
+  );
+  assert.match(
+    activity,
+    /surfaces\.values\.forEach \{ views -> views\.replyProxy\?\.postMessage\(payload\) \}/
+  );
+  // 4. Home bar commands are handled for any surface (no surface gate) and Motion is never refused.
+  assert.match(
+    activity,
+    /PanelCommand\.OnboardingReplay -> \{\n[^}]*if \(meetInfie\.startReplay\(\)\) \{/
+  );
+  assert.match(
+    activity,
+    /is PanelCommand\.ReducedMotion -> \{\n\s+meetInfie\.setMotion\(command\.preference\)\n\s+refreshReducedMotion\(\)\n\s+publishSnapshot\(\)/
+  );
+  assert.match(activity, /is PanelCommand\.ReducedMotion,\n\s+-> false/);
+  const replayBlock = activity.slice(
+    activity.indexOf('PanelCommand.OnboardingReplay -> {'),
+    activity.indexOf('is PanelCommand.ReducedMotion -> {')
+  );
+  assert.doesNotMatch(replayBlock, /surface ==|surface !=/);
+
+  // 5. Dismissing the keyboard really ends text editing (SDK 0.15.0 drops every panel touch
+  // while the IME accepts text): the focused field is blurred, keeping its value as the draft.
+  const hide = activity.slice(
+    activity.indexOf('private fun hideSoftKeyboard() {'),
+    activity.indexOf('/** Sends the same state to all pages.')
+  );
+  assert.match(hide, /webView\.endEditing\(\)/);
+  assert.match(hide, /webView\.evaluateJavascript\(BLUR_FOCUSED_FIELD_JS, null\)/);
+  assert.match(hide, /webView\.clearFocus\(\)/);
+  assert.match(hide, /hideSoftInputFromWindow/);
+  assert.match(
+    activity,
+    /BLUR_FOCUSED_FIELD_JS =\n\s+"\(function\(\)\{var a=document\.activeElement;" \+\n\s+"if\(a&&\(a\.tagName==='INPUT'\|\|a\.tagName==='TEXTAREA'\|\|a\.isContentEditable\)\)\{a\.blur\(\);\}\}\)\(\)"/
+  );
+  assert.doesNotMatch(activity, /\.value\s*=\s*['"]{2}/);
+  // Select on the bar (never Hover) ends editing so the next press is delivered.
+  assert.match(
+    activity,
+    /if \(event\.type == PointerEventType\.Select\.id\) \{[\s\S]*?runOnUiThread \{ hideSoftKeyboard\(\) \}/
+  );
+
+  // 6. Debug-only routing evidence: ISDK hits on the bar and presses the pages actually received.
+  assert.match(
+    activity,
+    /if \(BuildConfig\.DEBUG && event\.type != PointerEventType\.Move\.id\) \{/
+  );
+  assert.match(activity, /"controls_pointer type=\$\{event\.type\}/);
+  assert.match(activity, /logPanelClicks\(view\)/);
+  assert.match(activity, /panel_click '\+name\+' target='/);
+
+  // 7. Exact user-requested targeting copy, identical in the host and the page.
+  const requested =
+    'Point at the glowing button and select it. When using hand tracking, a tap will also work.';
+  assert.ok(logic.includes(`const val TARGETING_LINE = "${requested}"`));
+  assert.ok(meetInfieTs.includes(`export const TARGET_LINE = "${requested}";`));
+  assert.doesNotMatch(`${logic}\n${meetInfieTs}`, /A controller ray, a pinch, or a tap all work/);
 });

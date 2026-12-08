@@ -72,7 +72,7 @@ function installMockHost({
   const copy = {
     intro: "Hey it's nice to see you again, Null.",
     teach: "I'm going to teach you how to use this VR experience and build projects in a whole new way.",
-    targeting: 'Point at the glowing button and select it. A controller ray, a pinch, or a tap all work.',
+    targeting: 'Point at the glowing button and select it. When using hand tracking, a tap will also work.',
     chat: 'Here you can talk with me about whatever you want, or use our conversation in a project.',
     firstLevel: "There's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.",
     repeatClosing: "I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.",
@@ -241,7 +241,7 @@ function createSharedMockHost({
   const copy = {
     intro: "Hey it's nice to see you again, Null.",
     teach: "I'm going to teach you how to use this VR experience and build projects in a whole new way.",
-    targeting: 'Point at the glowing button and select it. A controller ray, a pinch, or a tap all work.',
+    targeting: 'Point at the glowing button and select it. When using hand tracking, a tap will also work.',
     chat: 'Here you can talk with me about whatever you want, or use our conversation in a project.',
     firstLevel: "There's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.",
     repeatClosing: "I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.",
@@ -254,6 +254,15 @@ function createSharedMockHost({
   let lastContinueAt = Number.NEGATIVE_INFINITY
   const posted = []
   const pages = new Map()
+  let inFlight = 0
+  const track = async (work) => {
+    inFlight += 1
+    try {
+      return await work()
+    } finally {
+      inFlight -= 1
+    }
+  }
   const host = {
     mode,
     stepId: 'intro',
@@ -336,7 +345,7 @@ function createSharedMockHost({
           if (ok) {
             startTutorialStream()
             session.stage = 'entrance'
-            setTimeout(() => { session.stage = 'ready'; void publishAll() }, revealDelayMs)
+            setTimeout(() => { session.stage = 'ready'; void track(publishAll) }, revealDelayMs)
           }
         }
         break
@@ -395,7 +404,7 @@ function createSharedMockHost({
           host.mode = 'meet-infie'; host.replay = true; host.stepId = 'intro'; clearGates()
           startTutorialStream()
           session.stage = 'entrance'
-          setTimeout(() => { session.stage = 'ready'; void publishAll() }, revealDelayMs)
+          setTimeout(() => { session.stage = 'ready'; void track(publishAll) }, revealDelayMs)
         }
         break
       case 'prefs.reducedMotion':
@@ -407,7 +416,10 @@ function createSharedMockHost({
   const attachPage = async (surface, page) => {
     pages.set(surface, page)
     await page.exposeFunction('__mockPost', (raw) => {
-      setTimeout(() => { void handleMessage(surface, raw) }, 0)
+      inFlight += 1
+      setTimeout(() => {
+        void handleMessage(surface, raw).finally(() => { inFlight -= 1 })
+      }, 0)
     })
     await page.addInitScript(() => {
       window.i2Host = {
@@ -423,7 +435,14 @@ function createSharedMockHost({
     session,
     posted,
     attachPage,
-    pressA: () => forwardContinue(false),
+    /** Resolves once every queued command and delivery has reached the pages and painted. */
+    settle: async () => {
+      while (inFlight > 0) await new Promise((r) => setTimeout(r, 10))
+      await Promise.all([...pages.values()].filter((page) => !page.isClosed()).map((page) =>
+        page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))).catch(() => {}),
+      ))
+    },
+    pressA: () => track(() => forwardContinue(false)),
     signIn: () => handleMessage('main', JSON.stringify({ version: 1, type: 'auth.signIn', email: 'dev@i2.app', password: 'password' })),
   }
 }
@@ -651,7 +670,7 @@ test('browser: Sign-In has reduced-motion toggle with hover and focus-visible to
   }
 })
 
-test('browser: separated messages and centered curved controls surfaces synchronize tutorial, tap targets, IME typing, seamless Home morph, and explicit replay', async () => {
+test('browser: separated messages and centered controls surfaces synchronize tutorial, tap targets, IME typing, seamless Home morph, and explicit replay', async () => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
@@ -665,10 +684,15 @@ test('browser: separated messages and centered curved controls surfaces synchron
   const shot = async (page, name) => {
     if (shotDir) await page.screenshot({ path: path.join(shotDir, name), omitBackground: true })
   }
+  // The mock host flips its state before snapshots reach the pages; settle before asserting.
+  let settle = async () => {}
   const waitUntil = async (fn, label, timeoutMs = 4000) => {
     const start = Date.now()
     while (Date.now() - start < timeoutMs) {
-      if (await fn()) return
+      if (await fn()) {
+        await settle()
+        return
+      }
       await new Promise((r) => setTimeout(r, 25))
     }
     throw new Error(`Timed out waiting for ${label}`)
@@ -721,7 +745,7 @@ test('browser: separated messages and centered curved controls surfaces synchron
       if (/\bHome\b/i.test(dock.textContent || '')) forbidden.push(`Home in text: ${dock.textContent}`)
       if (/\bRecenter\b/i.test(dock.textContent || '')) forbidden.push('Recenter in dock')
       if (dock.querySelector('input, textarea')) forbidden.push('text input inside controls dock')
-      if (dock.querySelector('[role="tooltip"]')) forbidden.push('clipped tooltip inside curved controls bar')
+      if (dock.querySelector('[role="tooltip"]')) forbidden.push('clipped tooltip inside controls bar')
       return {
         fitsViewport: dockRect.left >= -0.5 && dockRect.right <= window.innerWidth + 0.5 && dockRect.top >= -0.5 && dockRect.bottom <= window.innerHeight + 0.5,
         noOverflow: dock.scrollWidth <= dock.clientWidth + 1,
@@ -740,9 +764,10 @@ test('browser: separated messages and centered curved controls surfaces synchron
 
   try {
     const host = createSharedMockHost({ status: 'none' })
+    settle = host.settle
     // Messages surface: 0.58 x 0.46 m at 760 dp/m -> 441 x 350 px.
     const msgContext = await browser.newContext({ viewport: { width: 441, height: 350 } })
-    // Curved controls surface: 0.56 x 0.094 m at 1000 dp/m (1 px = 1 mm) -> 560 x 94 px.
+    // Controls surface: 0.56 x 0.094 m at 1000 dp/m (1 px = 1 mm) -> 560 x 94 px.
     const ctrlContext = await browser.newContext({ viewport: { width: 560, height: 94 } })
     const msgPage = await msgContext.newPage()
     const ctrlPage = await ctrlContext.newPage()
@@ -953,12 +978,198 @@ test('browser: separated messages and centered curved controls surfaces synchron
     await waitUntil(() => host.host.mode === 'home', 'early exit home')
     assert.equal(host.host.replay, false)
     assert.equal(host.host.level, 1)
+    // The host flips state before its snapshot reaches the page; wait for the rendered Home bar.
+    await ctrlPage.locator('.controls-brand[data-logo-visible="true"]').waitFor()
     assert.equal(await ctrlPage.locator('.controls-brand[data-logo-visible="true"]').count(), 1)
     assert.equal(await msgPage.locator('.floating-message', { hasText: "And now we're Home" }).count(), 0)
 
     assert.deepEqual(pageErrors, [])
     await msgContext.close()
     await ctrlContext.close()
+  } finally {
+    await browser.close()
+    await close(server)
+  }
+})
+
+test('browser: every Home control bar button and the Select me target take physical ray (mouse) and hand (touch) presses after the tutorial, including a controls page initialized after the transition', async () => {
+  const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
+  const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
+  const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
+  const server = createStaticServer(spatialBuild)
+  const port = await listen(server)
+  const browser = await chromium.launch({ executablePath: chromePath, headless: true })
+  const pageErrors = []
+  const messagesUrl = `http://127.0.0.1:${port}/index.html?surface=messages&blend=premultiplied`
+  const controlsUrl = `http://127.0.0.1:${port}/index.html?surface=controls&blend=premultiplied`
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  let settle = async () => {}
+  const waitUntil = async (fn, label, timeoutMs = 5000) => {
+    const start = Date.now()
+    while (Date.now() - start < timeoutMs) {
+      if (await fn()) {
+        await settle()
+        return
+      }
+      await sleep(25)
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+  const postedFrom = (host, surface) => host.posted.filter((p) => p.surface === surface).map((p) => JSON.parse(p.raw))
+  /**
+   * Presses a control the way the headset does: at its on-screen center, through whatever
+   * element is actually on top there. `ray` is a mouse press (controller ray / pinch);
+   * `hand` is a touch tap (direct hand poke). Fails if the control is disabled, covered,
+   * click-through, or off the panel.
+   */
+  const physicalPress = async (page, locator, via) => {
+    await locator.waitFor({ state: 'visible' })
+    const box = await locator.boundingBox()
+    assert.ok(box, 'control must have a box on the panel')
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    const viewport = page.viewportSize()
+    assert.ok(x > 0 && y > 0 && x < viewport.width && y < viewport.height, 'control center must lie on the panel')
+    const hit = await locator.evaluate((el, [px, py]) => {
+      const top = document.elementFromPoint(px, py)
+      const style = getComputedStyle(el)
+      return {
+        onTop: Boolean(top && (top === el || el.contains(top))),
+        disabled: Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true',
+        clickThrough: style.pointerEvents === 'none',
+        invisible: Number(style.opacity) < 0.5 || style.visibility === 'hidden',
+      }
+    }, [x, y])
+    assert.deepEqual(hit, { onTop: true, disabled: false, clickThrough: false, invisible: false }, 'control must be pressable')
+    if (via === 'hand') await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+  }
+
+  try {
+    const host = createSharedMockHost({ status: 'none' })
+    settle = host.settle
+    const msgContext = await browser.newContext({ viewport: { width: 441, height: 350 }, hasTouch: true })
+    const ctrlContext = await browser.newContext({ viewport: { width: 560, height: 94 }, hasTouch: true })
+    const msgPage = await msgContext.newPage()
+    const ctrlPage = await ctrlContext.newPage()
+    msgPage.on('pageerror', (err) => pageErrors.push(`messages: ${err.message}`))
+    ctrlPage.on('pageerror', (err) => pageErrors.push(`controls: ${err.message}`))
+    await host.attachPage('messages', msgPage)
+    await host.attachPage('controls', ctrlPage)
+    await Promise.all([
+      msgPage.goto(messagesUrl, { waitUntil: 'networkidle' }),
+      ctrlPage.goto(controlsUrl, { waitUntil: 'networkidle' }),
+    ])
+    await ctrlPage.getByRole('navigation', { name: 'Controls' }).waitFor()
+    const continueBtn = ctrlPage.getByRole('button', { name: /Continue/ })
+    // Waits until the bar shows `step` (its snapshot arrived) and Continue is enabled for it.
+    const continueEnabled = (step) =>
+      ctrlPage.waitForFunction(
+        (expected) =>
+          document.querySelector('.controls-dock')?.dataset.step === expected &&
+          !document.querySelector('.floating-button--continue')?.disabled,
+        step,
+      )
+
+    // Lesson: Continue on the separate controls panel advances with a hand tap and a ray press.
+    await continueEnabled('intro')
+    await physicalPress(ctrlPage, continueBtn, 'hand')
+    await waitUntil(() => host.host.stepId === 'teach', 'teach via hand tap on controls')
+    await continueEnabled('teach')
+    await sleep(360)
+    await physicalPress(ctrlPage, continueBtn, 'ray')
+    await waitUntil(() => host.host.stepId === 'targeting', 'targeting via ray press on controls')
+
+    // Targeting: exact requested copy, then the glowing Select me target takes a physical hand tap.
+    await msgPage.locator('.floating-message', {
+      hasText: 'Point at the glowing button and select it. When using hand tracking, a tap will also work.',
+    }).waitFor()
+    assert.equal(
+      await msgPage.locator('.floating-message', { hasText: 'A controller ray, a pinch, or a tap all work.' }).count(),
+      0,
+    )
+    await sleep(360)
+    await host.pressA() // finish the reveal so the target shows
+    const target = msgPage.getByRole('button', { name: 'Select me' })
+    await physicalPress(msgPage, target, 'hand')
+    await waitUntil(() => host.host.gates.target === true, 'Select me via hand tap')
+    assert.deepEqual(postedFrom(host, 'messages').filter((m) => m.type === 'onboarding.target').length, 1)
+    await continueEnabled('targeting')
+    await sleep(360)
+    await physicalPress(ctrlPage, continueBtn, 'ray')
+    await waitUntil(() => host.host.stepId === 'chat', 'chat')
+
+    // Chat: the user starts typing (keyboard up), then presses Continue on the bar: the press is
+    // delivered, editing ends, and the draft survives into Home.
+    const input = msgPage.getByRole('textbox')
+    await physicalPress(msgPage, input, 'hand')
+    await input.fill('Draft through Home')
+    await continueEnabled('chat')
+    await sleep(360)
+    await physicalPress(ctrlPage, continueBtn, 'hand')
+    await waitUntil(() => host.host.stepId === 'enter-home', 'enter-home while composer was focused')
+    assert.equal(await msgPage.evaluate(() => document.activeElement?.tagName), 'BODY', 'bar press must end editing')
+    await continueEnabled('enter-home')
+    await sleep(360)
+    await physicalPress(ctrlPage, continueBtn, 'ray')
+    await waitUntil(() => host.host.mode === 'home', 'Home after the tutorial')
+    assert.equal(await input.inputValue(), 'Draft through Home')
+
+    // Home: the bar's controls are live (cross-surface state reached the separate panel).
+    const replay = ctrlPage.getByRole('button', { name: 'Replay Meet Infie' })
+    await replay.waitFor()
+    await ctrlPage.waitForFunction(() => document.querySelector('.controls-dock')?.dataset.mode === 'home')
+    await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue'))
+
+    // Motion / Calm via hand tap, then back via ray press, while the composer is being edited again.
+    await physicalPress(msgPage, input, 'hand')
+    await physicalPress(ctrlPage, ctrlPage.getByRole('button', { name: 'Reduce motion' }), 'hand')
+    await waitUntil(() => host.host.reducedMotion === true, 'Calm via hand tap in Home')
+    await ctrlPage.getByRole('button', { name: 'Enable motion' }).waitFor()
+    await physicalPress(ctrlPage, ctrlPage.getByRole('button', { name: 'Enable motion' }), 'ray')
+    await waitUntil(() => host.host.reducedMotion === false, 'Motion via ray press in Home')
+    assert.equal(await input.inputValue(), 'Draft through Home')
+
+    // Send on the messages panel still takes a hand tap in Home.
+    await physicalPress(msgPage, msgPage.getByRole('button', { name: /Send/ }), 'hand')
+    await msgPage.locator('[data-slot="user-message"]', { hasText: 'Draft through Home' }).waitFor()
+
+    // Bridge initialization after the transition: a controls page that (re)loads in Home starts
+    // from panel.ready, receives Home state, and its buttons work immediately.
+    await ctrlContext.close()
+    const lateContext = await browser.newContext({ viewport: { width: 560, height: 94 }, hasTouch: true })
+    const latePage = await lateContext.newPage()
+    latePage.on('pageerror', (err) => pageErrors.push(`late controls: ${err.message}`))
+    const readyBefore = postedFrom(host, 'controls').filter((m) => m.type === 'panel.ready').length
+    await host.attachPage('controls', latePage)
+    await latePage.goto(controlsUrl, { waitUntil: 'networkidle' })
+    await waitUntil(
+      () => postedFrom(host, 'controls').filter((m) => m.type === 'panel.ready').length === readyBefore + 1,
+      'late controls page sends panel.ready',
+    )
+    await latePage.waitForFunction(() => document.querySelector('.controls-dock')?.dataset.mode === 'home')
+    const lateReplay = latePage.getByRole('button', { name: 'Replay Meet Infie' })
+    await lateReplay.waitFor()
+    await physicalPress(latePage, latePage.getByRole('button', { name: 'Reduce motion' }), 'ray')
+    await waitUntil(() => host.host.reducedMotion === true, 'Calm from late controls page')
+    await physicalPress(latePage, latePage.getByRole('button', { name: 'Enable motion' }), 'hand')
+    await waitUntil(() => host.host.reducedMotion === false, 'Motion from late controls page')
+
+    // Replay Meet Infie via hand tap starts the explicit replay; Exit tutorial (ray) returns Home.
+    await physicalPress(latePage, lateReplay, 'hand')
+    await waitUntil(() => host.host.mode === 'meet-infie' && host.host.replay === true, 'replay via hand tap in Home')
+    await waitUntil(() => host.session.stage === 'ready', 'replay landed')
+    await physicalPress(latePage, latePage.getByRole('button', { name: 'Exit tutorial' }), 'ray')
+    await waitUntil(() => host.host.mode === 'home', 'Exit tutorial via ray press')
+    await latePage.getByRole('button', { name: 'Replay Meet Infie' }).waitFor()
+
+    const controlsTypes = postedFrom(host, 'controls').map((m) => m.type)
+    for (const type of ['onboarding.continue', 'prefs.reducedMotion', 'onboarding.replay', 'onboarding.skip']) {
+      assert.ok(controlsTypes.includes(type), `controls panel must post ${type}`)
+    }
+    assert.deepEqual(pageErrors, [])
+    await msgContext.close()
+    await lateContext.close()
   } finally {
     await browser.close()
     await close(server)
