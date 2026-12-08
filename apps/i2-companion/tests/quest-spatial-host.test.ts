@@ -470,15 +470,23 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     activity,
     /Transform\(infiePose\(InfieStand\(anchor\.position,[^\n]*\)\)\),\s*Visible\(false\)/
   );
-  // The swirl and orbit are the start of Meet Infie: the tutorial entrance plays only
-  // when the lesson follows sign-in, Replay flies it again before the lesson, and the
-  // landing waits for the messages page's bridge so the first message shows at once.
-  assert.match(activity, /val lessonFollows = meetInfie\.mode == ExperienceMode\.MEET_INFIE\r?\n/);
-  assert.match(activity, /session\.signIn\(command\.email, command\.password, lessonFollows\)/);
+  // Every sign-in runs the tutorial entrance and then the lesson, whatever was stored;
+  // nothing chooses a Home-first entrance. Replay flies it again before the lesson, and
+  // the landing waits for the messages page's bridge so the first message shows at once.
+  assert.match(activity, /if \(session\.signIn\(command\.email, command\.password\)\) \{/);
+  assert.doesNotMatch(activity, /lessonFollows/);
+  assert.doesNotMatch(logic, /lessonFollows|RETURN\b/);
+  assert.match(logic, /beginEntrance\(EntranceKind\.TUTORIAL\)\r?\n\s+return true/);
+  // Replay: the stage leaves READY before lessonMode is mirrored (publishSnapshot), so no
+  // frame can map READY + lesson to the lesson layout before the replay entrance.
   assert.match(
     activity,
     /if \(meetInfie\.startReplay\(\)\) \{\r?\n\s+session\.startReplayEntrance\(\)/
   );
+  assert.doesNotMatch(activity, /lessonMode = true\r?\n\s+session\.startReplayEntrance/);
+  // Lesson commands (Skip included) stay refused until Infie has landed.
+  assert.match(activity, /if \(!session\.isReady\(\) && command\.needsSignedIn\(\)\)/);
+  assert.match(activity, /entrance_lesson_surface_timeout/);
   assert.match(
     activity,
     /val lessonSurfaceReady = surfaces\.getValue\(Surface\.MESSAGES\)\.replyProxy != null/
@@ -491,31 +499,38 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   );
   assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode\)/);
   assert.doesNotMatch(activity, /enum class Layout\b/);
-  assert.match(logic, /RETURN\(lessonFollows = false\)/);
-  assert.match(
-    logic,
-    /fun flies\(reducedMotion: Boolean, kind: EntranceKind\): Boolean = !reducedMotion && kind\.lessonFollows/
-  );
-  assert.match(logic, /val ORBIT_SWEEP_RAD = 2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
+  assert.match(logic, /fun flies\(reducedMotion: Boolean\): Boolean = !reducedMotion/);
+  // A full 360-degree turn plus the 15 degrees to her landing spot, leftward.
+  assert.match(logic, /val ORBIT_SWEEP_RAD = -2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
+  assert.match(logic, /const val ORBIT_S = 8\.2f/);
   assert.match(logic, /const val MIN_HEAD_CLEARANCE_M = /);
-  // The lesson follows sign-in only for a first-time user; a stored finish or skip opens
-  // Home, where Replay (startReplay) runs it again as a replay.
-  assert.match(
-    logic,
-    /var mode: ExperienceMode =\r?\n\s+if \(initial\.status == MeetInfieStatus\.NONE\) ExperienceMode\.MEET_INFIE else ExperienceMode\.HOME\r?\n/
-  );
-  assert.match(logic, /var replay: Boolean = false\r?\n/);
+  // Every sign-in starts the lesson; a stored finish or skip only makes it a replay.
+  assert.match(logic, /var mode: ExperienceMode = ExperienceMode\.MEET_INFIE\r?\n/);
+  assert.match(logic, /var replay: Boolean = initial\.status != MeetInfieStatus\.NONE\r?\n/);
+  assert.doesNotMatch(logic, /else ExperienceMode\.HOME/);
   assert.match(
     logic,
     /fun startReplay\(\): Boolean \{\r?\n\s+if \(mode != ExperienceMode\.HOME\) return false/
   );
   assert.doesNotMatch(logic, /StepGate\.RECENTER|"facing"|noteRecentered/);
   assert.doesNotMatch(activity, /noteRecentered/);
-  // The floating messages: a second mesh panel, no glass, MASKED cutout, A left to the host.
+  // The floating messages: a second mesh panel, no glass, a premultiplied blend so its
+  // page can fade in, the page told how it blends, A left to the host.
   assert.match(activity, /registrationId = R\.id\.spatial_host_messages/);
-  assert.match(activity, /MESSAGES\("surface=messages", Color\.TRANSPARENT\)/);
+  assert.match(
+    activity,
+    /MESSAGES\("surface=messages&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
+  );
+  assert.match(logic, /const val MESSAGES_BLEND = "premultiplied"/);
+  assert.match(activity, /"premultiplied" -> AlphaMode\.PREMULTIPLIED/);
   assert.match(activity, /includeGlass = false/);
-  assert.match(activity, /alphaMode = AlphaMode\.MASKED/);
+  assert.match(activity, /alphaMode = MESSAGES_ALPHA_MODE/);
+  assert.match(activity, /messages_panel_config alphaMode=/);
+  // Views are touched on the UI thread when a page is shown.
+  assert.match(
+    activity,
+    /private fun invalidateSurface\(surface: Surface\) \{\r?\n\s+runOnUiThread \{/
+  );
   assert.match(
     activity,
     /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/
@@ -666,6 +681,22 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(panelTsx, /if \(isEditingText\(\)\) return;/);
   assert.match(panelTsx, /className="a-badge"/);
   assert.match(panelCss, /font-family:\s*"Space Grotesk"/);
+  // Home never fades in straight after the entrance: sign-in always leads to the lesson.
+  assert.doesNotMatch(panelTsx, /previous === "entrance"/);
+  // The messages fade in once per arrival, only when the host says the panel blends.
+  assert.match(
+    panelTsx,
+    /const BLEND_FADES = SURFACE === "messages" && getQueryParam\("blend"\) === "premultiplied";/
+  );
+  assert.match(panelTsx, /event\.animationName === "lesson-reveal"/);
+  assert.match(
+    panelCss,
+    /\.floating-surface\[data-reveal="true"\]\[data-blend="premultiplied"\] \{\r?\n\s+animation: lesson-reveal 0\.5s ease-out both;/
+  );
+  assert.match(
+    panelCss,
+    /\.floating-surface\[data-reveal="true"\]\[data-reduced-motion="true"\] \{\r?\n\s+animation: none;/
+  );
   assert.match(panelCss, /font-family:\s*"Rounded Mplus 1c"/);
   assert.match(panelTsx, /data-focused=\{focused \? "true" : "false"\}/);
   assert.match(panelTsx, /DebugInstrumentPanel/);

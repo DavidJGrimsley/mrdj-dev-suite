@@ -1,6 +1,6 @@
 # Quest Meet Infie — Agent Worksheet
 
-- Status: SESSION 5 (2026-12-07): fixed the post-orbit regression (orbit then Home instead of the tutorial). The orbit now plays only when the lesson follows it; Replay flies it again and then runs the lesson; returning users fade in with no orbit and land in Home. Pushed to draft PR #97. Worn-headset acceptance still pending (the headset cannot run the app while it is off-head). Previous: SESSION 3 IMPLEMENTED (2026-12-04): always-on tutorial, orbit entrance, floating messages, controller A, Home panel at the end. Built and installed (not launched) on Quest 3S; worn-headset acceptance pending; phone rebuild blocked by disk space. Previous: SIGN-IN ENTRANCE ADDED (session 2, 2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion` (see "Session 2"). Worn Quest interaction and visual acceptance still pending.
+- Status: SESSION 6 (2026-12-07, user correction): EVERY sign-in now runs the tutorial (fade, swirl, a full 360° orbit, landing slightly left, floating messages fading in, Continue/A through the lesson, then Home), even with a stored completion or skip. Built and installed on the Quest 3S with the user's completed state kept. Worn-headset behavior is still unverified. Session 5's "returning users go to Home" is reverted, by the user's explicit instruction. Previous: SESSION 5 (2026-12-07): fixed the post-orbit regression (orbit then Home instead of the tutorial). The orbit now plays only when the lesson follows it; Replay flies it again and then runs the lesson; returning users fade in with no orbit and land in Home. Pushed to draft PR #97. Worn-headset acceptance still pending (the headset cannot run the app while it is off-head). Previous: SESSION 3 IMPLEMENTED (2026-12-04): always-on tutorial, orbit entrance, floating messages, controller A, Home panel at the end. Built and installed (not launched) on Quest 3S; worn-headset acceptance pending; phone rebuild blocked by disk space. Previous: SIGN-IN ENTRANCE ADDED (session 2, 2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion` (see "Session 2"). Worn Quest interaction and visual acceptance still pending.
 - Task source: `project/agent/handoffs/2026-12-02-quest-meet-infie.md` (Branch 2 — `feat/quest-meet-infie`) and `C:/Users/DJLeg/Downloads/iSquared_VR_Depths_Branch_Prompts.md`. Unmapped on control roadmap (`project/todo.md`).
 - Starting Git commit: `dbbc5cb3` (`chore: prepare Quest Meet Infie handoff`) above base `c7c0db54` (`Add i² Quest Depth foundation and keyboard input fixes (#96)`).
 - Accountable owner (history):
@@ -477,3 +477,159 @@ Council ×1 is complete: Round 0 had three independent seats and Round 1 had two
 
 ### Commit
 - See `git log` on `feat/quest-meet-infie` after `069198d`. Pushed to `origin`; draft PR #97 updated. Not merged or published.
+
+## Session 6 (2026-12-07): user correction, the tutorial runs on every sign-in
+
+- **Owner:** Anthropic Claude Opus 5.5 (`claude-opus-5-5`, Claude Code), the JamSession implementation owner and sole writer in this worktree. No OpenAI model was used, and no automatic failover was used.
+- **Start:** `8401d22` on `feat/quest-meet-infie`, clean tree. Manifest re-verified (`../project/mds.workspace.json`, prefix `mrdj-dev-suite-`). Nothing was reset, stashed or rewritten.
+- **User correction (takes precedence over sessions 4-5 and 069198d/8401d22):** the user tested the installed build, which was 8401d22 with stored `completed`. After sign-in it showed Home and Infie as if the tutorial were over. The required behavior applies on every sign-in, even with a stored completion or skip:
+  - sign-in;
+  - Infie fades in, swirls in front, and orbits a full 360° around the player;
+  - she lands slightly left;
+  - the floating messages fade in;
+  - Continue/A through the Meet Infie messages;
+  - then Home.
+  - Completion data is kept and rewards are not duplicated.
+
+### Ping-Pong Planning (Council ×1), artifacts in `generated/quest-meet-infie/s6-ppp/`
+- **Brief:** `brief.md`. The settled user outcome was marked not up for debate, and only task-scoped repository code was shared.
+- **Round 0 (independent):**
+
+  | Seat | Provider / model / effort | Session ID | Output |
+  |---|---|---|---|
+  | Owner | Anthropic Claude Opus 5.5 (this session) | n/a | `r0-owner-opus.md`, written before reading any seat |
+  | Anthropic | Claude Opus 5.5 high, read | `178ba0d3-c4d2-4463-b687-e822a3342f95` | `r0-claude.txt` |
+  | Google | Gemini 4 Neon xhigh (agy, edit transport, no-writes instruction) | `4f7759bf-6e41-4061-bd6c-3c1e6296d7fd` | `r0-gemini.txt` |
+  | Google | Gemini 4 Hydrogen xhigh (agy, edit transport, no-writes instruction) | `157be658-a096-40a9-97c4-ea4e7e918865` | `r0-hydrogen.txt` |
+
+- **Round 1:**
+  - All three seats were resumed to challenge `candidate-r1.md`: `r1-claude.txt`, `r1-gemini.txt`, `r1-hydrogen.txt`.
+  - The owner adjudicated by inspection: `r1-adjudication.md`.
+  - The Claude seat integrated the result: `r1-synthesis-claude.txt`, copied to `final-plan.md`.
+- **Providers that were unavailable (fresh evidence from the actual launches):**
+  - xAI Grok `grok-4.7`: HTTP 402 "Grok Build usage balance exhausted" (`r0-grok.err`).
+  - Anthropic Fable 5.2: "requires usage credits" (`r0-fable.err`).
+  - Consequence: **only two provider families (Anthropic, Google) took part.** It was a complete Round 0 and Round 1 over three seats, but not three distinct families.
+- **Tooling notes:**
+  - JamSession's `--worksheet` logging, `recall` and `@latest` resolution fail on Windows (`ModuleNotFoundError: fcntl`), so there is no `## Jam Session log` entry. Exact model IDs were used instead.
+  - The agy runs exited 1 after finishing. Their final answers were taken verbatim from each session's `transcript_full.jsonl`.
+  - Read-only check: before and after each round the tree was clean at `8401d22`, with index hash `2c4726c2…be28f` unchanged.
+- **Settled by inspection:**
+  - From center, going rightward can only stop at −15° after 345° or 705°. A leftward −375° sweep is the only single-turn, no-reversal path of at least 360°.
+  - SDK `shaders.zip` uber shader: with alpha test it discards `pixel.a < cutoff`; otherwise it writes `outColor.a = max(minAlpha, pixel.a)`. The per-AlphaMode blend function is native and cannot be verified from Java or GLSL.
+  - Setting `lessonMode = true` before `startReplayEntrance()` would flash LESSON for one frame (Neon). It was dropped.
+  - `WebView.invalidate()` from `applyLayout` would run on the system thread (all three seats). It now posts to the UI thread.
+  - The messages surface could not show a bridge error (both Gemini seats).
+  - The reduced-motion CSS selector missed `.floating-surface` itself (both Gemini seats).
+- **Rejected:**
+  - Reloading the messages WebView after the bridge cap: it cannot be exercised off-device, and the page now shows its own error.
+  - A shared lock over state: ordering fixes the race.
+  - Logging the panel material count.
+
+### What changed
+- **`SpatialHostLogic.kt`:**
+  - `MeetInfieState`: `mode = MEET_INFIE` always; `replay = initial.status != NONE`. `complete()`, `skip()` and `startReplay()` are unchanged:
+    - a stored COMPLETED gets no writes and no new level;
+    - SKIPPED followed by a finish awards level 1 once;
+    - Exit from a replay writes nothing.
+  - `EntranceKind` is reduced to `{TUTORIAL, REPLAY}`. `RETURN` and `lessonFollows` are deleted, and `HostSession.signIn(email, password)` always starts TUTORIAL. The messages-bridge wait (5 s cap) always applies, and the cap ends in the LESSON layout, never Home.
+  - `InfieEntrance.ORBIT_SWEEP_RAD = -2π + INFIE_LAND_YAW_RAD` (−375°). Infie goes left first, passes behind, comes back in from the right, crosses straight ahead and eases to a stop 15° left. `ORBIT_S` went from 7.5 to 8.2 s, so the peak speed (~1.19 m/s) is no faster than before (~1.198 m/s).
+  - `duration(reduced)` and `flies(reduced)` no longer take a kind.
+  - New `MESSAGES_BLEND = "premultiplied"`.
+- **`SpatialHostActivity.kt`:**
+  - Sign-in calls `session.signIn(email, password)`. The log reads `signed_in … lesson=… status=… replay=… entrance=TUTORIAL`.
+  - The messages panel uses `alphaMode = AlphaMode.PREMULTIPLIED` (from `MESSAGES_BLEND`). `includeGlass = false` is unchanged.
+  - The messages page URL is `?surface=messages&blend=premultiplied`.
+  - New logs: `messages_panel_config alphaMode=PREMULTIPLIED …` and `entrance_lesson_surface_timeout`.
+  - `lastPhase` is reset when an entrance is applied.
+  - `invalidateSurface()` runs on the UI thread when LESSON or HOME is shown.
+- **`panel.tsx`, `panel.css`:**
+  - The Home fade no longer fires on `entrance → ready` (that was the Home-first path). Home fades only when the lesson ends.
+  - The messages surface fades in once per arrival (`lesson-reveal`, opacity 0→1, 0.5 s, `both`):
+    - after Infie lands from sign-in or Replay, or on a late page's first lesson snapshot;
+    - only when `blend=premultiplied`;
+    - never per step, never under reduced motion;
+    - cleared on `animationend`.
+  - The messages surface shows "Unable to connect. Please reopen the app." on an opaque fill when there is no bridge.
+  - Bubble styles are unchanged: they are opaque and pre-blended.
+- Phone, Home Proof and Viro code is untouched.
+
+### Tests
+- **JVM (`SpatialHostLogicTest.kt`):** 25 tests, all passing.
+  - New or rewritten:
+    - `meetInfieStartsOnEverySignInAndReplaysAfterAFinishOrSkip`;
+    - `relaunchLoopRunsTheLessonEveryTimeAndAwardsTheLevelOnce` (shared fake prefs and a save counter across five launches: skip, exit, finish, finish, exit, with exactly 2 writes);
+    - `everySignInFliesTheTutorialIntoTheLessonThenHomeOnlyAtItsEnd` (none, completed, skipped and unknown schema × motion; phases fade/swirl/orbit/landed; LESSON on `intro`; Continue through every step stays LESSON until `complete`, then HOME);
+    - `signInNeverLandsInHome` (four stores × motion × bridge timing at 0, 3 and 14 s and never);
+    - a full-turn orbit check inside `entranceFadesSwirlsCirclesTheViewerOnceAndLandsLeft`: left first, |sweep| ≥ 360°, no reversal step > 1e-5, crosses straight ahead from the right, lands at −15° ± 0.5°, last step < 1 mm, peak ≤ 1.20 m/s, head clearance;
+    - reduced-motion REPLAY;
+    - a late bridge with a stored completion.
+- **Source contracts (`quest-spatial-host.test.ts`):** no `lessonFollows` or `RETURN`; the new initializers; the −2π sweep and `ORBIT_S`; PREMULTIPLIED from the constant; the blend query; the UI-thread invalidate; Skip still gated until ready; no `previous === "entrance"`; the `lesson-reveal` CSS.
+- **Browser (`spatial-panel.test.mjs`):** 6 tests, all passing. The mock host mirrors the new host. New test: *every sign-in runs the tutorial to its end before Home, from fresh, completed and skipped, on repeated sign-ins*. It checks:
+  - nothing is drawn and A is not forwarded during the entrance;
+  - one `lesson-reveal` on landing, settling at opacity 1;
+  - the intro line;
+  - the real A path through all 5 steps;
+  - Home only after Enter Home, proven from recorded frames;
+  - the stored level;
+  - a second sign-in from what was persisted: the tutorial again as a replay, with no new writes.
+  - Also covered: masked blend (no fade), reduced motion (no fade, and toggling never starts one), Replay fading again, and the missing-bridge alert.
+  - The sign-in test now proves the main panel never shows `ready:home` before the lesson ends, for both a stored completed and a stored skipped user.
+- **Negative controls (logs in `generated/quest-meet-infie/`):**
+  - **JVM:** HEAD 8401d22's `SpatialHostLogic.kt` and `SpatialHostActivity.kt` went into the prebuild copy only, with a HEAD-compilable `NegativeControlTest`. Both `storedFinishOrSkipStartsTheLesson` and `orbitIsAFullTurnLeftwardLandingLeft` fail (`s6-negative-control.log`). The same file passes on the new sources (`s6-negative-control-positive.log`). The prebuild copy was restored afterwards and diffed identical.
+  - **Browser:** the 8401d22 panel was built, and the new tests were run with the old mock start rule. Both regression tests fail: "waiting for Exit tutorial" (Home after a completed sign-in), and "none: fade" (`s6-browser-negative-control.log`). The sources were restored and rebuilt to the same `index-DpW9dSTR.js`.
+
+### Commands and results
+- **Prototype:**
+  - `npm run build:spatial`: `index-DpW9dSTR.js`.
+  - `node --test scripts/__tests__/spatial-panel.test.mjs`: 6/6 (`s6-browser-tests.log`).
+  - `tsc --noEmit -p .`: 313 existing errors, none in `src/spatial`.
+- **Companion:**
+  - `typecheck`: pass.
+  - `test:unit`: 35/35.
+  - `lint`: 0 errors / 10 existing warnings (Prettier fixed the contract test).
+  - `expo-doctor`: 21/21.
+- **Android:**
+  - `QUEST_BUILD=1 EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform android --no-install`: pass; the `.kt` files are synced identically.
+  - `gradlew :app:testSpatialhostUnitTest :app:assembleSpatialhost -I ../tools/quest/short-cmake.gradle`: BUILD SUCCESSFUL, JVM 25/25 (`s6-gradle-spatialhost.log`).
+  - `app-spatialhost.apk`: 196,937,048 B, SHA-256 `9ed6004cb0456bde44d32534122dd5d98c8eadbc27cc5b7b34b86fc852d1fceb`. It contains `assets/spatial-panel/assets/index-DpW9dSTR.js` and `assets/infie/infie-mist.glb`.
+- **Legacy:**
+  - `:app:assembleHomeproof :app:assembleDebug`: BUILD SUCCESSFUL (`s6-gradle-legacy.log`).
+  - The Home Proof APK has `assets/homeproof/index.html` and its own `infie/`, with no `spatial-panel/`.
+  - The Viro debug APK has no `infie/`, `spatial-panel/` or `homeproof/`.
+  - F: fell to 258 MB, so both legacy APKs and their `merged_native_libs`/`stripped_native_libs` intermediates (regenerable build outputs of this worktree) were deleted afterwards. Free space went back to about 1.9 GB.
+- **Phone build:** not rerun, for lack of disk space (a clean phone tree needs about 4 GB). Phone code is untouched.
+- `git diff --check`: clean.
+- `mds doctor --fast`: companion 95 (0 errors, 1 warning); prototype 65 (0 errors, 7 warnings), all existing.
+
+### Device evidence (Quest 3S `3487C10J3706TQ`)
+- **Before install:**
+  - The headset was **awake** and the foreground app was `com.djleg.neorobots/.VRActivity` (another app; the user was in it).
+  - The old i² process (8401d22) was running in the background.
+  - Stored prefs: `meet_infie_status=completed`, `meet_infie_level=1`, `reduced_motion=system`.
+- `adb install -r app-spatialhost.apk`: Success (lastUpdateTime 2026-12-07 21:58:10).
+  - The device `base.apk` SHA-256 equals `9ed6004c…1fceb`.
+  - The prefs are unchanged (completed / level 1).
+  - No data was cleared and no device setting was changed.
+- **i² was not launched,** to avoid taking over the app the user was in.
+- A background `adb logcat` capture of `I2SpatialHost` runs to `generated/quest-meet-infie/s6-device-logcat.txt` for about 50 minutes.
+- **No worn screenshot, video or interaction exists for this build.** Nothing below is verified on the headset.
+
+### Unverified on the headset (for the user's test)
+1. With the stored completion, sign-in shows:
+   - fade, swirl, a full turn around you (leftward first, behind you, back in from your right), and landing slightly left;
+   - the messages fade in on her right with "Hey it's nice to see you again, Null." and Exit tutorial;
+   - A continues;
+   - Enter Home shows Home, at Lvl. 1 with no new level.
+   - Logcat: `signed_in … status=completed replay=true entrance=TUTORIAL`, `entrance_phase` fade/swirl/orbit/landed, `entrance_landed kind=TUTORIAL … messagesBridge=true`, `layout_applied from=ENTRANCE to=LESSON`, `controller_continue step=…`, `meet_infie_completed level=1`, `layout_applied from=LESSON to=HOME`.
+2. Transparency under PREMULTIPLIED:
+   - only the bubbles and buttons show, with no faint quad (the shader's `minAlpha`) and no dark halo mid-fade;
+   - if a dark rectangle or no fade appears, the fallback is `MESSAGES_BLEND = "masked"` (the page then shows the messages without a fade).
+   - Logcat: `messages_panel_config alphaMode=PREMULTIPLIED`.
+3. Comfort of the 8.2 s, 375° orbit.
+4. Reduced motion: no flight, no fade, the 1 s beat, then the lesson.
+5. A cold start or force-stop signs in again and runs the tutorial again. Only a new process asks for sign-in: a resumed background app keeps its state.
+
+### Limitations
+- The Home panel (main surface) keeps the SDK's default alpha mode. Its CSS fade at the end of the lesson may show as a pop on the device; it is not claimed as a blend.
+- Running the tutorial on every sign-in is intentional for now (user decision). Exit tutorial is the only way to Home before the end.

@@ -66,6 +66,12 @@ function getQueryParam(name: string): string | null {
  */
 type Surface = "main" | "messages";
 const SURFACE: Surface = getQueryParam("surface") === "messages" ? "messages" : "main";
+/**
+ * The host says how the messages panel blends. Only "premultiplied" carries partial
+ * alpha, so only then do the messages fade in; under a cut-out (masked) panel an
+ * opacity fade would just pop, so they appear at once instead.
+ */
+const BLEND_FADES = SURFACE === "messages" && getQueryParam("blend") === "premultiplied";
 
 /** Desktop RevealingInfieText's Normal speed. */
 const REVEAL_MS_PER_CHAR = 18;
@@ -516,8 +522,10 @@ function SpatialPanel() {
   const [lastSnapshotAt, setLastSnapshotAt] = useState<number | null>(null);
   const [rejectedSnapshots, setRejectedSnapshots] = useState(0);
   const [signInPending, setSignInPending] = useState(false);
-  // Set once, when the host moves from the entrance to ready with motion allowed.
+  // Set once, when the lesson ends and Home appears with motion allowed.
   const [reveal, setReveal] = useState(false);
+  // The messages surface: set once each time the lesson starts showing (after Infie lands).
+  const [lessonReveal, setLessonReveal] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // Set by the floating lesson; called for each controller A press the host forwards.
@@ -574,13 +582,14 @@ function SpatialPanel() {
         const previousMode = lastMode.current;
         lastStage.current = snapshot.session.stage;
         lastMode.current = snapshot.experience.mode;
-        // The full panel fades in once when Home appears: when the lesson ends, or
-        // straight after the entrance for someone who already finished or skipped it.
+        // The full panel fades in once when Home appears, which only happens when the
+        // lesson ends (Enter Home, or Skip/Exit). Sign-in always leads to the lesson.
         if (
           SURFACE === "main" &&
           snapshot.session.stage === "ready" &&
           snapshot.experience.mode === "home" &&
-          ((previous === "ready" && previousMode === "meet-infie") || previous === "entrance") &&
+          previous === "ready" &&
+          previousMode === "meet-infie" &&
           !snapshot.experience.reducedMotion
         ) {
           setReveal(true);
@@ -588,6 +597,18 @@ function SpatialPanel() {
           // Reduced motion removes the fade, so it never ends on its own; drop it here
           // or turning motion back on would replay it and briefly hide Home.
           setReveal(false);
+        }
+        // The floating messages fade in each time the lesson starts showing: when Infie
+        // lands after sign-in or Replay, or when a late page first sees the lesson. Step
+        // changes keep showing, so they never fade again.
+        if (SURFACE === "messages") {
+          const showing = snapshot.session.stage === "ready" && snapshot.experience.mode === "meet-infie";
+          const wasShowing = previous === "ready" && previousMode === "meet-infie";
+          if (showing && !wasShowing && BLEND_FADES && !snapshot.experience.reducedMotion) {
+            setLessonReveal(true);
+          } else if (!showing || snapshot.experience.reducedMotion) {
+            setLessonReveal(false);
+          }
         }
         setSignInPending(false);
         setState(snapshot);
@@ -702,8 +723,20 @@ function SpatialPanel() {
         data-reduced-motion={reducedMotion ? "true" : "false"}
         data-experience={experience?.mode ?? "pending"}
         data-stage={stage}
+        data-blend={BLEND_FADES ? "premultiplied" : "masked"}
+        data-reveal={lessonReveal ? "true" : "false"}
         onFocusCapture={() => setFocused(true)}
+        onAnimationEnd={(event) => {
+          // The fade runs once per arrival; clear it so a later style change cannot restart it.
+          if (event.target === event.currentTarget && event.animationName === "lesson-reveal") setLessonReveal(false);
+        }}
       >
+        {/* A page that never reaches the host says so, instead of leaving an empty scene. */}
+        {!state && error && (
+          <p role="alert" className="notice notice--error">
+            Unable to connect. Please reopen the app.
+          </p>
+        )}
         {lessonShowing && experience && (
           <FloatingLesson
             key={stepKey}

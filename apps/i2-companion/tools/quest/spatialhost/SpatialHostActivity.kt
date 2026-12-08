@@ -93,11 +93,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * The app opens on a sign-in panel, front and center. The demo account is checked
  * here and kept only for this activity's life. After sign-in, a large 3D Infie fades
- * in where the panel was, swirls in front of the viewer, circles them once and lands
- * left of center. Then the lesson's floating messages appear on her right. They are
- * a second mesh panel with no glass frame whose page is transparent; mesh panels use
- * the SDK's default MASKED alpha, so only the messages themselves are drawn.
- * After the lesson, the full panel (Home) appears on her right.
+ * in where the panel was, swirls in front of the viewer, circles them a full turn and
+ * lands left of center. This runs on every sign-in, even when the lesson was finished
+ * or skipped before (then it is a replay that awards nothing new). Then the lesson's
+ * floating messages fade in on her right. They are a second mesh panel with no glass
+ * frame whose page is transparent, blended as premultiplied alpha
+ * ([SpatialHostConfig.MESSAGES_BLEND]) so only the messages themselves are drawn and
+ * their page can fade them in. Home (the full panel) appears on her right only after
+ * the lesson ends with Enter Home, or when the user chooses Skip/Exit tutorial.
  *
  * The right controller's A button continues the lesson: the messages panel drops A
  * from its click buttons, and the host forwards each A press to that page instead.
@@ -113,6 +116,11 @@ class SpatialHostActivity : AppSystemActivity() {
     private const val BRIDGE_NAME = "i2Host"
     private val PANEL_FRONT_AXIS = Vector3(0f, 0f, -1f)
     private val PANEL_BACKGROUND = Color.rgb(0x0A, 0x08, 0x14)
+    /** The SDK alpha mode for [SpatialHostConfig.MESSAGES_BLEND]; the page fades only when it blends. */
+    private val MESSAGES_ALPHA_MODE: AlphaMode = when (SpatialHostConfig.MESSAGES_BLEND) {
+      "premultiplied" -> AlphaMode.PREMULTIPLIED
+      else -> AlphaMode.MASKED
+    }
     private const val UNAVAILABLE_TEXT = "This workspace cannot open on this headset."
     private const val UNAVAILABLE_HTML =
       "<!doctype html><html><head><meta charset=\"utf-8\"></head>" +
@@ -125,8 +133,8 @@ class SpatialHostActivity : AppSystemActivity() {
   private enum class Surface(val query: String, val background: Int) {
     /** Sign-in, and the full panel after the lesson. */
     MAIN("", PANEL_BACKGROUND),
-    /** The lesson's floating messages, on a transparent page. */
-    MESSAGES("surface=messages", Color.TRANSPARENT),
+    /** The lesson's floating messages, on a transparent page that knows how it is blended. */
+    MESSAGES("surface=messages&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
   }
 
   private class SurfaceViews {
@@ -138,8 +146,10 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   /**
-   * The messages panel: no glass frame and the documented MASKED alpha, so transparent
-   * pixels are cut out. A is left out of its click buttons because A continues the lesson.
+   * The messages panel: no glass frame and a blended alpha mode, so transparent pixels
+   * show nothing and the page's partial alpha (its fade-in) blends. Android WebView
+   * output is premultiplied, hence PREMULTIPLIED. A is left out of its click buttons
+   * because A continues the lesson.
    */
   private object FloatingMessagesPanelSettings : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
@@ -159,7 +169,7 @@ class SpatialHostActivity : AppSystemActivity() {
         ),
       ).toPanelConfigOptions().apply {
         includeGlass = false
-        alphaMode = AlphaMode.MASKED
+        alphaMode = MESSAGES_ALPHA_MODE
       }
     }
   }
@@ -322,6 +332,12 @@ class SpatialHostActivity : AppSystemActivity() {
             TAG,
             "panel_setup_complete surface=messages mode=mesh hasLayer=${sceneObject.layer != null} " +
               "hasDisplay=${sceneObject.display != null}",
+          )
+          // Configured, not proof: only a worn headset shows whether the fade blends.
+          Log.i(
+            TAG,
+            "messages_panel_config alphaMode=${MESSAGES_ALPHA_MODE.name} includeGlass=false " +
+              "blend=${SpatialHostConfig.MESSAGES_BLEND}",
           )
         },
       ),
@@ -758,14 +774,14 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       is PanelCommand.SignIn -> {
         // Never log what was typed.
-        // The tutorial entrance (swirl and orbit) plays only when the lesson follows it.
-        val lessonFollows = meetInfie.mode == ExperienceMode.MEET_INFIE
-        if (session.signIn(command.email, command.password, lessonFollows)) {
+        // Every sign-in runs the tutorial: its entrance, then the lesson. A stored finish
+        // or skip only makes it a replay; it never sends the user to Home.
+        if (session.signIn(command.email, command.password)) {
           hideSoftKeyboard()
           Log.i(
             TAG,
-            "signed_in demo=true lesson=${meetInfie.mode.wire} replay=${meetInfie.replay} " +
-              "entrance=${session.entranceKind.name}",
+            "signed_in demo=true lesson=${meetInfie.mode.wire} status=${meetInfie.persisted.status.wire} " +
+              "replay=${meetInfie.replay} entrance=${session.entranceKind.name}",
           )
         } else {
           Log.i(TAG, "sign_in_rejected stage=${session.stage.wire}")
@@ -1009,6 +1025,10 @@ class SpatialHostActivity : AppSystemActivity() {
         "entrance_landed kind=${session.entranceKind.name} reduced=$reducedMotion " +
           "lesson=$lessonMode messagesBridge=$lessonSurfaceReady",
       )
+      if (!lessonSurfaceReady) {
+        // The lesson layout shows anyway (never Home), so the page's own error is visible.
+        Log.w(TAG, "entrance_lesson_surface_timeout")
+      }
       infieClockStart = System.nanoTime()
       // If the viewer looked away during the flight, bring the layout back in front.
       recoverRequested.set(true)
@@ -1056,6 +1076,7 @@ class SpatialHostActivity : AppSystemActivity() {
         panel.setComponent(Visible(true))
       }
       HostLayout.ENTRANCE -> {
+        lastPhase = null
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(false))
         // Start fully transparent before she becomes visible, so she never flashes in.
@@ -1068,15 +1089,26 @@ class SpatialHostActivity : AppSystemActivity() {
         infie.setComponent(Visible(true))
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(true))
+        invalidateSurface(Surface.MESSAGES)
       }
       HostLayout.HOME -> {
         applyInfieOpacity(1f)
         infie.setComponent(Visible(true))
         messages.setComponent(Visible(false))
         panel.setComponent(Visible(true))
+        invalidateSurface(Surface.MAIN)
       }
     }
     Log.i(TAG, "layout_applied from=$previous to=$layout")
+  }
+
+  /** Asks a page that was just shown for a fresh frame. Views belong to the UI thread. */
+  private fun invalidateSurface(surface: Surface) {
+    runOnUiThread {
+      val views = surfaces.getValue(surface)
+      views.webView?.invalidate()
+      views.container?.invalidate()
+    }
   }
 
   /**
