@@ -77,6 +77,12 @@ internal object SpatialHostConfig {
   const val LAND_SETTLE_S = 0.4f
   /** Reduced motion: no fade or flight; this beat before the first message is kept. */
   const val REDUCED_ENTRANCE_S = 1.0f
+  /**
+   * After a tutorial entrance lands, how long Infie waits for the lesson's messages page
+   * to connect. Past this the lesson layout shows anyway, so a page that failed to load
+   * shows its error instead of an empty scene.
+   */
+  const val LESSON_SURFACE_WAIT_MAX_S = 5f
   /** Ignores a second A press closer than this to the last one. */
   const val CONTINUE_DEBOUNCE_S = 0.3f
 
@@ -237,10 +243,46 @@ internal object DemoAccount {
 internal enum class SessionStage(val wire: String) {
   /** The panel shows sign-in, front and center. Infie is hidden. */
   SIGN_IN("sign-in"),
-  /** Infie fades in, swirls, circles the viewer and lands; every panel is hidden. */
+  /**
+   * Infie arrives and every panel is hidden: the tutorial flight before the lesson, or a
+   * short fade-in before Home (see [EntranceKind]).
+   */
   ENTRANCE("entrance"),
   /** Infie has landed; the lesson's messages (or, at the end, the full panel) show. */
   READY("ready"),
+}
+
+/** What is on screen. The activity applies it to the entities on the system thread. */
+internal enum class HostLayout {
+  /** The main panel shows sign-in; Infie is hidden. */
+  SIGN_IN,
+  /** Every panel is hidden while Infie arrives. */
+  ENTRANCE,
+  /** The lesson's floating messages beside Infie. */
+  LESSON,
+  /** The full panel beside Infie. */
+  HOME;
+
+  companion object {
+    fun of(stage: SessionStage, lessonMode: Boolean): HostLayout = when (stage) {
+      SessionStage.SIGN_IN -> SIGN_IN
+      SessionStage.ENTRANCE -> ENTRANCE
+      SessionStage.READY -> if (lessonMode) LESSON else HOME
+    }
+  }
+}
+
+/**
+ * Which entrance plays. The swirl and the orbit are the start of Meet Infie, so they
+ * only ever play when the lesson follows them.
+ */
+internal enum class EntranceKind(val lessonFollows: Boolean) {
+  /** First sign-in: fade in front and center, swirl, orbit, land, then the lesson. */
+  TUTORIAL(lessonFollows = true),
+  /** Replay from Home: Infie is already visible; she glides to the center, swirls, orbits, lands, then the lesson. */
+  REPLAY(lessonFollows = true),
+  /** Sign-in after a stored finish or skip: she fades in where she lands, then Home. No flight. */
+  RETURN(lessonFollows = false),
 }
 
 /**
@@ -254,30 +296,69 @@ internal class HostSession {
   var rejected: Boolean = false
     @Synchronized get
     private set
-  /** Active seconds since sign-in. */
+  /** Active seconds since the entrance began. */
   var entranceSeconds: Float = 0f
     @Synchronized get
     private set
+  var entranceKind: EntranceKind = EntranceKind.TUTORIAL
+    @Synchronized get
+    private set
+  /** True while a tutorial entrance has landed but the lesson's messages page cannot show yet. */
+  var waitingForLesson: Boolean = false
+    @Synchronized get
+    private set
 
+  /**
+   * [lessonFollows] is whether the lesson starts after this sign-in. Only then does
+   * the tutorial entrance (swirl and orbit) play; otherwise Infie simply arrives.
+   */
   @Synchronized
-  fun signIn(email: String, password: String): Boolean {
+  fun signIn(email: String, password: String, lessonFollows: Boolean): Boolean {
     if (stage != SessionStage.SIGN_IN) return false
     if (!DemoAccount.matches(email, password)) {
       rejected = true
       return false
     }
     rejected = false
-    stage = SessionStage.ENTRANCE
-    entranceSeconds = 0f
+    beginEntrance(if (lessonFollows) EntranceKind.TUTORIAL else EntranceKind.RETURN)
     return true
   }
 
-  /** Advances the entrance; returns true on the tick that makes the session ready. */
+  /** Replay from Home: the tutorial's entrance runs again before the lesson. */
   @Synchronized
-  fun tick(dtSeconds: Float, reducedMotion: Boolean): Boolean {
+  fun startReplayEntrance(): Boolean {
+    if (stage != SessionStage.READY) return false
+    beginEntrance(EntranceKind.REPLAY)
+    return true
+  }
+
+  private fun beginEntrance(kind: EntranceKind) {
+    stage = SessionStage.ENTRANCE
+    entranceKind = kind
+    entranceSeconds = 0f
+    waitingForLesson = false
+  }
+
+  /**
+   * Advances the entrance; returns true on the tick that makes the session ready.
+   * A tutorial entrance only finishes once [lessonSurfaceReady] says the lesson's
+   * messages can show, so the landing always hands straight over to the first message.
+   * If that page never connects it stops waiting after
+   * [SpatialHostConfig.LESSON_SURFACE_WAIT_MAX_S], so the lesson layout and any load
+   * error still show.
+   */
+  @Synchronized
+  fun tick(dtSeconds: Float, reducedMotion: Boolean, lessonSurfaceReady: Boolean): Boolean {
     if (stage != SessionStage.ENTRANCE) return false
     entranceSeconds += dtSeconds.coerceIn(0f, 0.1f)
-    if (entranceSeconds < InfieEntrance.duration(reducedMotion)) return false
+    if (entranceSeconds < InfieEntrance.duration(reducedMotion, entranceKind)) return false
+    if (entranceKind.lessonFollows && !lessonSurfaceReady &&
+      entranceSeconds < InfieEntrance.duration(reducedMotion, entranceKind) + SpatialHostConfig.LESSON_SURFACE_WAIT_MAX_S
+    ) {
+      waitingForLesson = true
+      return false
+    }
+    waitingForLesson = false
     stage = SessionStage.READY
     return true
   }
@@ -285,13 +366,17 @@ internal class HostSession {
   @Synchronized
   fun isReady(): Boolean = stage == SessionStage.READY
 
-  /** Infie's opacity: hidden before sign-in, then a fade unless motion is reduced. */
+  /** Infie's opacity: hidden before sign-in, then a fade unless motion is reduced. A replay starts visible. */
   @Synchronized
   fun infieOpacity(reducedMotion: Boolean): Float = when (stage) {
     SessionStage.SIGN_IN -> 0f
     SessionStage.READY -> 1f
     SessionStage.ENTRANCE ->
-      if (reducedMotion) 1f else (entranceSeconds / SpatialHostConfig.INFIE_FADE_S).coerceIn(0f, 1f)
+      if (reducedMotion || entranceKind == EntranceKind.REPLAY) {
+        1f
+      } else {
+        (entranceSeconds / SpatialHostConfig.INFIE_FADE_S).coerceIn(0f, 1f)
+      }
   }
 
   @Synchronized
@@ -387,7 +472,9 @@ internal data class PersistedOnboarding(
  *
  * A sign-in starts the lesson only the first time. Once it was finished or skipped,
  * sign-in lands in Home; Replay there runs it again as a replay that awards
- * nothing new (except a first level after a skip).
+ * nothing new (except a first level after a skip). The tutorial entrance (swirl and
+ * orbit) belongs to the lesson: [HostSession] plays it only when the mode here is
+ * [ExperienceMode.MEET_INFIE].
  */
 internal class MeetInfieState(
   initial: PersistedOnboarding,
@@ -736,6 +823,12 @@ internal object StageLayout {
  *    and it never comes closer to their head than [SpatialHostConfig.MIN_HEAD_CLEARANCE_M].
  * 4. Settle, then the session is ready and the first message appears.
  *
+ * That is the [EntranceKind.TUTORIAL] entrance: it is the start of Meet Infie and only
+ * plays when the lesson follows. A [EntranceKind.REPLAY] runs the same flight, but
+ * Infie is already visible, so instead of fading she glides from her spot to the
+ * center first. A [EntranceKind.RETURN] (Home follows) never flies: she fades in at
+ * her landing spot.
+ *
  * Turning the head changes nothing: the path is fixed in the layout's frame. Reduced
  * motion skips the flight: she is at her landing spot from the first frame.
  */
@@ -749,12 +842,20 @@ internal object InfieEntrance {
   /** Clockwise seen from above (toward the viewer's right first), ending left of center. */
   val ORBIT_SWEEP_RAD = 2f * PI_F + SpatialHostConfig.INFIE_LAND_YAW_RAD
 
-  fun duration(reducedMotion: Boolean): Float =
-    if (reducedMotion) SpatialHostConfig.REDUCED_ENTRANCE_S else LANDED_AT + SpatialHostConfig.LAND_SETTLE_S
+  fun duration(reducedMotion: Boolean, kind: EntranceKind): Float = when {
+    reducedMotion -> SpatialHostConfig.REDUCED_ENTRANCE_S
+    kind == EntranceKind.RETURN -> SpatialHostConfig.INFIE_FADE_S + SpatialHostConfig.LAND_SETTLE_S
+    else -> LANDED_AT + SpatialHostConfig.LAND_SETTLE_S
+  }
 
-  fun phase(seconds: Float, reducedMotion: Boolean): String = when {
-    reducedMotion || seconds >= LANDED_AT -> "landed"
-    seconds < SWIRL_START -> "fade"
+  /** True when this entrance flies the swirl and the orbit. */
+  fun flies(reducedMotion: Boolean, kind: EntranceKind): Boolean = !reducedMotion && kind.lessonFollows
+
+  fun phase(seconds: Float, reducedMotion: Boolean, kind: EntranceKind): String = when {
+    reducedMotion -> "landed"
+    kind == EntranceKind.RETURN -> if (seconds < SpatialHostConfig.INFIE_FADE_S) "fade" else "landed"
+    seconds >= LANDED_AT -> "landed"
+    seconds < SWIRL_START -> if (kind == EntranceKind.REPLAY) "glide" else "fade"
     seconds < ORBIT_START -> "swirl"
     else -> "orbit"
   }
@@ -769,12 +870,18 @@ internal object InfieEntrance {
    * Where Infie is and which way she looks, [seconds] after sign-in.
    * [liveViewer] is the tracked head position, or null when tracking is lost.
    */
-  fun stand(seconds: Float, reducedMotion: Boolean, anchor: PanelPlacement, liveViewer: Vec3?): InfieStand {
+  fun stand(
+    seconds: Float,
+    reducedMotion: Boolean,
+    anchor: PanelPlacement,
+    liveViewer: Vec3?,
+    kind: EntranceKind,
+  ): InfieStand {
     val nominal = StageLayout.nominalViewer(anchor)
-    val position = if (reducedMotion) {
+    val position = if (!flies(reducedMotion, kind)) {
       StageLayout.infieLanding(anchor).position
     } else {
-      keepClearOfHead(path(seconds, anchor, nominal, liveViewer), liveViewer)
+      keepClearOfHead(path(seconds, anchor, nominal, liveViewer, kind), liveViewer)
     }
     val lookAt = liveViewer ?: nominal
     val toX = lookAt.x - position.x
@@ -787,9 +894,21 @@ internal object InfieEntrance {
     }
   }
 
-  private fun path(seconds: Float, anchor: PanelPlacement, nominal: Vec3, liveViewer: Vec3?): Vec3 {
+  private fun path(
+    seconds: Float,
+    anchor: PanelPlacement,
+    nominal: Vec3,
+    liveViewer: Vec3?,
+    kind: EntranceKind,
+  ): Vec3 {
     val a = anchor.position
-    if (seconds < SWIRL_START) return a
+    if (seconds < SWIRL_START) {
+      if (kind != EntranceKind.REPLAY) return a
+      // A replay starts where she stands beside Home; she glides to the center first.
+      val from = StageLayout.infieLanding(anchor).position
+      val g = ease(seconds / SWIRL_START)
+      return Vec3(from.x + (a.x - from.x) * g, from.y + (a.y - from.y) * g, from.z + (a.z - from.z) * g)
+    }
     if (seconds < ORBIT_START) {
       val s = (seconds - SWIRL_START) / SpatialHostConfig.SWIRL_S
       val angle = 2f * PI_F * SpatialHostConfig.SWIRL_TURNS * ease(s)

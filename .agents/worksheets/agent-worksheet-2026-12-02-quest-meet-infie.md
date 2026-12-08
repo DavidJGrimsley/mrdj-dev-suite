@@ -1,6 +1,6 @@
 # Quest Meet Infie — Agent Worksheet
 
-- Status: SESSION 3 IMPLEMENTED (2026-12-04): always-on tutorial, orbit entrance, floating messages, controller A, Home panel at the end. Built and installed (not launched) on Quest 3S; worn-headset acceptance pending; phone rebuild blocked by disk space. Previous: SIGN-IN ENTRANCE ADDED (session 2, 2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion` (see "Session 2"). Worn Quest interaction and visual acceptance still pending.
+- Status: SESSION 5 (2026-12-07): fixed the post-orbit regression (orbit then Home instead of the tutorial). The orbit now plays only when the lesson follows it; Replay flies it again and then runs the lesson; returning users fade in with no orbit and land in Home. Pushed to draft PR #97. Worn-headset acceptance still pending (the headset cannot run the app while it is off-head). Previous: SESSION 3 IMPLEMENTED (2026-12-04): always-on tutorial, orbit entrance, floating messages, controller A, Home panel at the end. Built and installed (not launched) on Quest 3S; worn-headset acceptance pending; phone rebuild blocked by disk space. Previous: SIGN-IN ENTRANCE ADDED (session 2, 2026-12-03); draft PR [#97](https://github.com/DavidJGrimsley/mrdj-dev-suite/pull/97) to `i2-companion` (see "Session 2"). Worn Quest interaction and visual acceptance still pending.
 - Task source: `project/agent/handoffs/2026-12-02-quest-meet-infie.md` (Branch 2 — `feat/quest-meet-infie`) and `C:/Users/DJLeg/Downloads/iSquared_VR_Depths_Branch_Prompts.md`. Unmapped on control roadmap (`project/todo.md`).
 - Starting Git commit: `dbbc5cb3` (`chore: prepare Quest Meet Infie handoff`) above base `c7c0db54` (`Add i² Quest Depth foundation and keyboard input fixes (#96)`).
 - Accountable owner (history):
@@ -392,3 +392,88 @@ Council ×1 is complete: Round 0 had three independent seats and Round 1 had two
   - ending a replay still fades Home once more.
 - Negative control: with the fix removed, the sign-in test fails, first at the settle wait and, with that wait relaxed, at the post-toggle `data-reveal` check (`'true'`).
 - Results: `build:spatial` pass; panel tests 4/4 on three runs; companion typecheck pass, `test:unit` 35/35; prototype `tsc` has no `src/spatial` errors; `git diff --check` clean; `mds doctor --fast` companion 95 / 0 errors / 1 warning, prototype 65 / 0 errors / 7 warnings. No Kotlin change, so the 19/19 JVM run still stands. No device evidence.
+
+## Session 5 (2026-12-07): the orbit always hands over to the tutorial
+
+- Owner: Anthropic Claude Opus 5.5 (`claude-opus-5-5`, Claude Code), JamSession execution owner and sole writer in this worktree. No OpenAI model was used. No other agent was started, and no planning seats were run (the fix is scoped and evidence-driven).
+- Start: `069198d` (`fix: remember Quest tutorial completion`, from another chat) on `feat/quest-meet-infie`, clean tree. Its intent is preserved: completion and skip are remembered, a returning user lands in Home, and the `INTRO_LINE`, the Home fade and the reveal clean-up all stay. Nothing was reset, stashed or rewritten. Manifest re-verified (`../project/mds.workspace.json`, prefix `mrdj-dev-suite-`).
+- User observation: "after Infie spins around, the Meet Infie tutorial did not start." The spin is part of the tutorial.
+
+### Cause (traced on the real headset, read-only)
+- **Installed build = HEAD `069198d`.** The device APK SHA-256 `13ed556a…7c0f` equals the local `app-spatialhost.apk` built 2026-12-06 09:22 (bundle `index-BOTmWvHk.js`, which contains the new `INTRO_LINE`).
+- **Stored state** (`run-as … shared_prefs/i2_spatial_host.xml`): `meet_infie_status=completed`, `meet_infie_level=1`, `reduced_motion=system`.
+- **Live state of the running app**, read through WebView DevTools (`Runtime.evaluate`, read-only). The app was in the foreground.
+  - Main surface: `data-stage=ready`, `data-experience=home`, showing "HOME · Lvl. 1 · Replay Meet Infie" and the Infie Home greeting with the chat composer (the "Infie chat" the user saw).
+  - Messages surface: `stage=ready`, `experience=home`, empty.
+  - Evidence file: `generated/quest-meet-infie/s5-device-evidence/before-fix-live-state.txt`.
+- **Conclusion.** In `069198d`, `MeetInfieState` starts in `HOME` for a stored completion. `HostSession` still ran the full tutorial entrance (fade, swirl, 345° orbit) on every sign-in, and then `READY` + Home mapped to the Home layout. So the orbit played detached from the tutorial and handed over to Home. That is exactly what the user observed.
+- **Bridge delivery ruled out.** Both pages had received host snapshots, and their `data-stage` and `data-experience` matched the host, so the hidden messages WebView was loaded and bridged. This was not a bridge or render failure. No logcat of the original run survived: the 256 KB main buffer had rotated, keeping only `device_model_state` lines.
+
+### Fix
+- `SpatialHostLogic.kt`:
+  - New `EntranceKind`:
+    - `TUTORIAL`: first sign-in; fade, swirl, orbit, then the lesson.
+    - `REPLAY`: Replay from Home. Infie is already visible, so she glides from her spot to center (no fade), then swirls and orbits, then the lesson.
+    - `RETURN`: stored finish or skip. A 0.8 s fade at her landing spot plus a 0.4 s settle, with no flight, then Home.
+  - `HostSession.signIn(email, password, lessonFollows)` picks the kind. `startReplayEntrance()` runs it again from `READY`.
+  - `InfieEntrance.duration`, `phase`, `stand` and the new `flies()` take the kind. Only kinds where `lessonFollows` is true ever fly.
+  - `tick(dt, reducedMotion, lessonSurfaceReady)`: a tutorial entrance lands only once the messages page's bridge is connected, so the first message shows on the landing frame. While waiting, Infie holds her landing spot and lesson commands stay refused. After `LESSON_SURFACE_WAIT_MAX_S = 5 s` it shows the lesson layout anyway, so a failed page shows its error rather than an empty scene.
+  - The layout decision moved into a pure `HostLayout.of(stage, lessonMode)`, so the JVM tests check the same rule the activity uses.
+  - `MeetInfieState`'s completion semantics are unchanged.
+- `SpatialHostActivity.kt`:
+  - Passes `lessonFollows = meetInfie.mode == MEET_INFIE` at sign-in.
+  - Replay calls `session.startReplayEntrance()`. A replay keeps the layout's anchor, so the flight starts where she stands.
+  - `replyProxy` is `@Volatile`; the messages surface's proxy is the "lesson surface ready" signal.
+  - New logs: `entrance=…` on `signed_in` and `meet_infie_replay`, `entrance_landed kind=… lesson=… messagesBridge=…`, and `entrance_waiting_for_messages_bridge`.
+- Panel (`panel.tsx`): no change was needed. The bundle hash is unchanged (`index-BOTmWvHk.js`). It already renders the lesson on the first `ready`+`meet-infie` snapshot, and handles `entrance` again after Replay.
+- Phone and legacy paths: untouched. Only `tools/quest/spatialhost/**` changed (plus tests).
+
+### Tests added (regressions for this exact failure)
+- Kotlin (`SpatialHostLogicTest.kt`, now 24 tests, 5 new). The helper signs in exactly as the activity does and ticks at 72 Hz.
+  - `firstRunEntranceLandsStraightIntoTheFirstLessonMessage`: the phases are fade, swirl, orbit, landed; the layout becomes LESSON on the `intro` step; the snapshot both pages get reads `ready`/`meet-infie`/`intro`. Reduced motion is also covered.
+  - `storedFinishOrSkipNeverFliesTheOrbitAndOpensHome`: completed and skipped, each with and without reduced motion. No swirl or orbit; she stays on her landing spot; HOME follows; the level is kept; Home is not held up when the messages page never connects.
+  - `replayFromHomeFliesTheEntranceAgainThenRunsTheLesson`: the flight starts exactly where she stands; glide, swirl, orbit, landed; then LESSON on `intro` with `replay=true`. Replay is refused before ready.
+  - `theOrbitNeverPlaysWithoutTheLessonAfterIt`: every stored state (including an unknown schema) × motion × bridge timing (0 s, 3 s, 14 s, never). Any flight ends in LESSON on `intro`.
+  - `tutorialWaitsOnItsSpotForALateMessagesBridge`: with the bridge late, she waits on her spot and becomes ready when it connects. With it early, there is no wait. With it never connecting, she gives up at the 5 s cap and shows the LESSON layout.
+- Negative controls, run on the prebuild copy only and then restored:
+  - Forcing `TUTORIAL` on every sign-in (the `069198d` behavior) fails `storedFinishOrSkipNeverFliesTheOrbitAndOpensHome` and `theOrbitNeverPlaysWithoutTheLessonAfterIt` (`generated/quest-meet-infie/s5-negative-control.log`).
+  - Removing the bridge wait fails `tutorialWaitsOnItsSpotForALateMessagesBridge` (`s5-negative-control-bridge.log`).
+- Browser (`spatial-panel.test.mjs`): the mock host mirrors `EntranceKind`, and Replay goes through `entrance`.
+  - New test: a `MutationObserver` records every rendered frame of the messages surface. It checks that no `ready`+`meet-infie` frame is ever blank, that the first lesson frame is `intro` with the real `INTRO_LINE`, and that no lesson is drawn before landing.
+  - It covers three cases: a first run with the page loaded before sign-in (then the real A path: finish the reveal, then Continue to `targeting`); a page that connects late after landing (its only post is `panel.ready`, and it never shows Home); and completed and skipped users (Home with an empty surface and no flight, then Replay → `entrance` → first message with "Exit tutorial").
+  - The existing Home replay check now waits for the replay entrance before driving the lesson.
+- Source contract (`quest-spatial-host.test.ts`): `lessonFollows` wiring, Replay → `startReplayEntrance`, the bridge-ready tick, `@Volatile replyProxy`, the kind passed to `stand`, `HostLayout.of`, `RETURN(lessonFollows = false)` and `flies()`.
+
+### Commands and results (2026-12-07)
+- Prototype:
+  - `npm run build:spatial`: pass, unchanged `index-BOTmWvHk.js`.
+  - `node --test scripts/__tests__/spatial-panel.test.mjs`: 5/5.
+- Companion:
+  - `npm run typecheck`: pass.
+  - `npm run test:unit`: 35/35. The first run had a regex-escaping slip in my test edit; it was fixed.
+  - `npm run lint`: 0 errors / 10 existing warnings.
+  - `npm run expo-doctor`: 21/21.
+- `QUEST_BUILD=1 EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform android --no-install`: pass; the `.kt` files are synced.
+- `gradlew :app:testSpatialhostUnitTest :app:assembleSpatialhost :app:assembleHomeproof :app:assembleDebug -I ../tools/quest/short-cmake.gradle`: BUILD SUCCESSFUL, JVM tests 24/24. Logs: `generated/quest-meet-infie/s5-gradle-spatialhost.log`, `s5-gradle-all.log`.
+  - `app-spatialhost.apk`: 196,936,544 B, SHA-256 `8bf20238d0c81eb77cd77be8c213ce9b00ea537ccb58df28495bf7fbffcf13bc`. It contains `assets/infie/infie-mist.glb` and `assets/spatial-panel/assets/index-BOTmWvHk.js`.
+  - Home Proof APK: `assets/homeproof/index.html` plus its own `infie/`, and no `spatial-panel/`.
+  - Viro debug APK: no `infie/`, `spatial-panel/` or `homeproof/`.
+  - Both legacy APKs were deleted after inspection, because F: fell to about 300 MB free.
+- Phone build: not rerun, for lack of disk space (F: had 0.3–3.8 GB free). The phone code is untouched.
+- `git diff --check`: clean.
+- `mds doctor --fast`: companion 95, 0 errors, 1 warning; prototype 65, 0 errors, 7 warnings (all existing).
+
+### Device evidence (Quest 3S `3487C10J3706TQ`)
+- Before the fix: see Cause (APK hash, stored prefs, live DOM state of both surfaces).
+- `adb install -r app-spatialhost.apk`: Success. The device APK hash equals `8bf20238…13bc`. App data was kept, so `completed`/level 1 is still stored. The install ended the app process that had been running.
+- The headset was asleep. After `KEYCODE_WAKEUP` and `am start`, Horizon's `SensorLockActivity` stayed on top. The activity stayed paused, no WebViews were created, and no `I2SpatialHost` lines were logged. The headset was put back to sleep. Proximity and other device settings were not changed, and no app data was cleared.
+- **The new flow has not been seen on the headset.** No screenshot, logcat or worn interaction exists for this build.
+
+### Unverified (needs the user wearing the headset)
+1. With the stored completion (this device): sign-in, then Infie fades in at her spot with **no spin**, then Home. Logcat: `signed_in … entrance=RETURN` and `entrance_landed kind=RETURN`.
+2. Replay Meet Infie: the Home panel hides, Infie glides to center, swirls, circles you and lands, and the first message "Hey it's nice to see you again, Null." appears immediately. Logcat: `meet_infie_replay entrance=REPLAY`, then `entrance_landed kind=REPLAY lesson=true messagesBridge=true` and `layout_applied from=ENTRANCE to=LESSON`. Then controller A reveals and continues (`controller_continue step=…`), and Exit tutorial returns to Home with Lvl. 1 kept.
+3. First run (needs app data cleared, which only the user may approve): fade, swirl, orbit, then the first message.
+4. `entrance_waiting_for_messages_bridge` should never appear in normal runs. If it does, the messages WebView was slow to connect.
+
+### Commit
+- See `git log` on `feat/quest-meet-infie` after `069198d`. Pushed to `origin`; draft PR #97 updated. Not merged or published.

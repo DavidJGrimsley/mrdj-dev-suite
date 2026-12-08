@@ -456,51 +456,51 @@ class SpatialHostLogicTest {
     val session = HostSession()
     assertEquals(SessionStage.SIGN_IN, session.stage)
     assertEquals(0f, session.infieOpacity(reducedMotion = false), 0f)
-    assertFalse(session.tick(10f, reducedMotion = false))
+    assertFalse(session.tick(10f, reducedMotion = false, lessonSurfaceReady = true))
 
-    assertFalse(session.signIn("dev@i2.app", "wrong"))
+    assertFalse(session.signIn("dev@i2.app", "wrong", lessonFollows = true))
     assertTrue(session.rejected)
     assertEquals(SessionStage.SIGN_IN, session.stage)
     assertEquals("""{"stage":"sign-in","rejected":true}""", session.json().toString())
 
-    assertTrue(session.signIn(" Dev@i2.app ", "password"))
+    assertTrue(session.signIn(" Dev@i2.app ", "password", lessonFollows = true))
     assertFalse(session.rejected)
     assertEquals(SessionStage.ENTRANCE, session.stage)
     assertFalse(session.isReady())
     // Already signed in: a second attempt changes nothing.
-    assertFalse(session.signIn("dev@i2.app", "password"))
+    assertFalse(session.signIn("dev@i2.app", "password", lessonFollows = true))
 
     // Infie fades in over INFIE_FADE_S of active time.
     assertEquals(0f, session.infieOpacity(reducedMotion = false), 0f)
     // Frames advance at most 0.1 s each, so step there in frame-sized ticks.
-    repeat(4) { session.tick(SpatialHostConfig.INFIE_FADE_S * 0.125f, reducedMotion = false) }
+    repeat(4) { session.tick(SpatialHostConfig.INFIE_FADE_S * 0.125f, reducedMotion = false, lessonSurfaceReady = true) }
     assertEquals(0.5f, session.infieOpacity(reducedMotion = false), 0.01f)
     assertEquals(1f, session.infieOpacity(reducedMotion = true), 0f)
     // A long hitch (a pause, a dropped frame) advances at most 0.1 s.
-    session.tick(30f, reducedMotion = false)
+    session.tick(30f, reducedMotion = false, lessonSurfaceReady = true)
     assertEquals(SpatialHostConfig.INFIE_FADE_S * 0.5f + 0.1f, session.entranceSeconds, 1e-4f)
 
     // Ready only once the whole flight and settle have run.
     var ticks = 0
-    while (!session.tick(1f / 72f, reducedMotion = false)) {
+    while (!session.tick(1f / 72f, reducedMotion = false, lessonSurfaceReady = true)) {
       ticks++
       assertTrue("entrance never ended", ticks < 72 * 60)
     }
-    assertEquals(InfieEntrance.duration(reducedMotion = false), session.entranceSeconds, 1f / 72f + 1e-4f)
+    assertEquals(InfieEntrance.duration(reducedMotion = false, EntranceKind.TUTORIAL), session.entranceSeconds, 1f / 72f + 1e-4f)
     assertEquals(SessionStage.READY, session.stage)
     assertTrue(session.isReady())
     assertEquals(1f, session.infieOpacity(reducedMotion = false), 0f)
-    assertFalse(session.tick(60f, reducedMotion = false))
+    assertFalse(session.tick(60f, reducedMotion = false, lessonSurfaceReady = true))
     assertEquals("""{"stage":"ready","rejected":false}""", session.json().toString())
 
     // Reduced motion: no fade or flight, but the one-second beat before the first message stays.
     val reduced = HostSession()
-    assertTrue(reduced.signIn("dev@i2.app", "password"))
+    assertTrue(reduced.signIn("dev@i2.app", "password", lessonFollows = true))
     assertEquals(1f, reduced.infieOpacity(reducedMotion = true), 0f)
     var reducedTicks = 0
-    while (!reduced.tick(0.05f, reducedMotion = true)) reducedTicks++
+    while (!reduced.tick(0.05f, reducedMotion = true, lessonSurfaceReady = true)) reducedTicks++
     assertEquals(SpatialHostConfig.REDUCED_ENTRANCE_S, reduced.entranceSeconds, 0.05f + 1e-4f)
-    assertTrue(InfieEntrance.duration(reducedMotion = true) < InfieEntrance.duration(reducedMotion = false))
+    assertTrue(InfieEntrance.duration(reducedMotion = true, EntranceKind.TUTORIAL) < InfieEntrance.duration(reducedMotion = false, EntranceKind.TUTORIAL))
   }
 
   @Test
@@ -588,16 +588,16 @@ class SpatialHostLogicTest {
     val landing = StageLayout.infieLanding(anchor).position
 
     // Fade: front and center, looking at the viewer.
-    val fading = InfieEntrance.stand(SpatialHostConfig.INFIE_FADE_S / 2f, false, anchor, viewer)
+    val fading = InfieEntrance.stand(SpatialHostConfig.INFIE_FADE_S / 2f, false, anchor, viewer, EntranceKind.TUTORIAL)
     assertVec(anchor.position, fading.position)
     assertDir(HorizontalDir(0f, -1f), HorizontalDir(fading.faceX, fading.faceZ))
-    assertEquals("fade", InfieEntrance.phase(0f, reducedMotion = false))
+    assertEquals("fade", InfieEntrance.phase(0f, reducedMotion = false, EntranceKind.TUTORIAL))
 
     // Swirl: leaves the center, stays near it, and returns to it.
     var maxOffset = 0f
     for (i in 0..100) {
       val t = InfieEntrance.SWIRL_START + SpatialHostConfig.SWIRL_S * i / 100f
-      val p = InfieEntrance.stand(t, false, anchor, viewer).position
+      val p = InfieEntrance.stand(t, false, anchor, viewer, EntranceKind.TUTORIAL).position
       val dx = p.x - anchor.position.x
       val dy = p.y - anchor.position.y
       val dz = p.z - anchor.position.z
@@ -607,8 +607,8 @@ class SpatialHostLogicTest {
       maxOffset = maxOf(maxOffset, offset)
     }
     assertTrue("swirl never left the center: $maxOffset", maxOffset > 0.05f)
-    assertEquals("swirl", InfieEntrance.phase(InfieEntrance.SWIRL_START + 0.1f, reducedMotion = false))
-    assertVec(anchor.position, InfieEntrance.stand(InfieEntrance.ORBIT_START, false, anchor, viewer).position)
+    assertEquals("swirl", InfieEntrance.phase(InfieEntrance.SWIRL_START + 0.1f, reducedMotion = false, EntranceKind.TUTORIAL))
+    assertVec(anchor.position, InfieEntrance.stand(InfieEntrance.ORBIT_START, false, anchor, viewer, EntranceKind.TUTORIAL).position)
 
     // Orbit: one full turn around the viewer, rightward first, never too close to the head.
     var unwrapped = 0f
@@ -618,7 +618,7 @@ class SpatialHostLogicTest {
     val steps = 400
     for (i in 0..steps) {
       val t = InfieEntrance.ORBIT_START + SpatialHostConfig.ORBIT_S * i / steps
-      val p = InfieEntrance.stand(t, false, anchor, viewer).position
+      val p = InfieEntrance.stand(t, false, anchor, viewer, EntranceKind.TUTORIAL).position
       val dx = p.x - viewer.x
       val dz = p.z - viewer.z
       val radius = YawFollower.horizontalLength(dx, dz)
@@ -641,27 +641,233 @@ class SpatialHostLogicTest {
     assertTrue("she must pass behind the viewer", visitedBehind)
     assertEquals(InfieEntrance.ORBIT_SWEEP_RAD, unwrapped, 0.02f)
     assertTrue("a full turn is at least 330 degrees, was ${unwrapped * 180f / PI.toFloat()}", unwrapped >= 330f * PI.toFloat() / 180f)
-    assertVec(landing, InfieEntrance.stand(InfieEntrance.LANDED_AT, false, anchor, viewer).position)
-    assertEquals("landed", InfieEntrance.phase(InfieEntrance.LANDED_AT, reducedMotion = false))
+    assertVec(landing, InfieEntrance.stand(InfieEntrance.LANDED_AT, false, anchor, viewer, EntranceKind.TUTORIAL).position)
+    assertEquals("landed", InfieEntrance.phase(InfieEntrance.LANDED_AT, reducedMotion = false, EntranceKind.TUTORIAL))
 
     // A viewer who leans in toward her path still keeps the clearance.
     val leaning = Vec3(viewer.x - 0.2f, viewer.y, viewer.z + 0.1f)
     for (i in 0..steps) {
       val t = InfieEntrance.ORBIT_START + SpatialHostConfig.ORBIT_S * i / steps
-      val p = InfieEntrance.stand(t, false, anchor, leaning).position
+      val p = InfieEntrance.stand(t, false, anchor, leaning, EntranceKind.TUTORIAL).position
       assertTrue(YawFollower.horizontalLength(p.x - leaning.x, p.z - leaning.z) >= SpatialHostConfig.MIN_HEAD_CLEARANCE_M - 1e-4f)
     }
 
     // Reduced motion: at the landing spot from the first frame, still facing the viewer.
     for (t in listOf(0f, 0.5f, 5f)) {
-      val reduced = InfieEntrance.stand(t, true, anchor, viewer)
+      val reduced = InfieEntrance.stand(t, true, anchor, viewer, EntranceKind.TUTORIAL)
       assertVec(landing, reduced.position)
-      assertEquals("landed", InfieEntrance.phase(t, reducedMotion = true))
+      assertEquals("landed", InfieEntrance.phase(t, reducedMotion = true, EntranceKind.TUTORIAL))
     }
     // Lost tracking: she keeps flying the nominal path and faces the nominal viewer.
-    val lost = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, null)
-    val nominal = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, viewer)
+    val lost = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, null, EntranceKind.TUTORIAL)
+    val nominal = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, viewer, EntranceKind.TUTORIAL)
     assertVec(nominal.position, lost.position)
+  }
+
+  /**
+   * The reported regression: Infie spun around after sign-in and then Home (an Infie
+   * chat) showed instead of the lesson. The orbit is the start of Meet Infie, so every
+   * entrance that flies must land straight into the lesson's first message.
+   */
+  @Test
+  fun firstRunEntranceLandsStraightIntoTheFirstLessonMessage() {
+    for (reduced in listOf(false, true)) {
+      val run = runSignIn(PersistedOnboarding(), reduced, bridgeReadyAt = 0f)
+      assertEquals(EntranceKind.TUTORIAL, run.kind)
+      if (!reduced) {
+        assertEquals(listOf("fade", "swirl", "orbit", "landed"), run.phases)
+      } else {
+        assertEquals(listOf("landed"), run.phases)
+      }
+      assertEquals(HostLayout.LESSON, run.layoutAfter)
+      assertEquals(ExperienceMode.MEET_INFIE, run.state.mode)
+      assertEquals(MeetInfieSteps.FIRST, run.state.stepId)
+      assertFalse(run.state.replay)
+      // What both pages receive on the landing tick: ready, in the lesson, on its first step.
+      val snapshot = JSONObject(
+        BoundedChatState().snapshotJson(run.state.experienceJson(reduced), run.session.json()),
+      )
+      assertEquals("ready", snapshot.getJSONObject("session").getString("stage"))
+      assertEquals("meet-infie", snapshot.getJSONObject("experience").getString("mode"))
+      assertEquals("intro", snapshot.getJSONObject("experience").getString("stepId"))
+      assertEquals(InfieEntrance.duration(reduced, EntranceKind.TUTORIAL), run.readyAt, 1f / 72f + 1e-4f)
+    }
+  }
+
+  @Test
+  fun storedFinishOrSkipNeverFliesTheOrbitAndOpensHome() {
+    for ((status, level) in listOf("completed" to 1, "skipped" to 0)) {
+      for (reduced in listOf(false, true)) {
+        val stored = PersistedOnboarding.fromStored(SpatialHostConfig.PREFS_SCHEMA, status, level, "system")
+        // The messages page never connecting must not hold up Home.
+        val run = runSignIn(stored, reduced, bridgeReadyAt = null)
+        assertEquals(EntranceKind.RETURN, run.kind)
+        assertFalse("$status reduced=$reduced flew ${run.phases}", run.phases.any { it in FLIGHT_PHASES })
+        assertTrue("Infie must stay on her landing spot", run.alwaysAtLanding)
+        assertEquals(HostLayout.HOME, run.layoutAfter)
+        assertEquals(ExperienceMode.HOME, run.state.mode)
+        assertEquals(level, run.state.persisted.level)
+        val expected = if (reduced) SpatialHostConfig.REDUCED_ENTRANCE_S else SpatialHostConfig.INFIE_FADE_S + SpatialHostConfig.LAND_SETTLE_S
+        assertEquals(expected, run.readyAt, 1f / 72f + 1e-4f)
+      }
+    }
+    // Arriving for Home still fades her in, without the flight.
+    val session = HostSession()
+    assertTrue(session.signIn("dev@i2.app", "password", lessonFollows = false))
+    assertEquals(0f, session.infieOpacity(reducedMotion = false), 0f)
+    repeat(4) { session.tick(SpatialHostConfig.INFIE_FADE_S / 8f, reducedMotion = false, lessonSurfaceReady = false) }
+    assertEquals(0.5f, session.infieOpacity(reducedMotion = false), 0.01f)
+  }
+
+  @Test
+  fun replayFromHomeFliesTheEntranceAgainThenRunsTheLesson() {
+    val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, distance), HorizontalDir(0f, -1f))
+    val viewer = StageLayout.nominalViewer(anchor)
+    val landing = StageLayout.infieLanding(anchor).position
+    for (status in listOf("completed", "skipped")) {
+      val stored = PersistedOnboarding.fromStored(SpatialHostConfig.PREFS_SCHEMA, status, if (status == "completed") 1 else 0, null)
+      val run = runSignIn(stored, reduced = false, bridgeReadyAt = 0f)
+      val session = run.session
+      val state = run.state
+      assertEquals(HostLayout.HOME, run.layoutAfter)
+
+      // Replay is refused until Home is ready, and starts the tutorial's entrance there.
+      assertFalse(HostSession().startReplayEntrance())
+      assertTrue(state.startReplay())
+      assertTrue(session.startReplayEntrance())
+      assertFalse(session.startReplayEntrance())
+      assertEquals(EntranceKind.REPLAY, session.entranceKind)
+      assertEquals(HostLayout.ENTRANCE, HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE))
+      // She is already visible: no fade, and the flight starts exactly where she stands.
+      assertEquals(1f, session.infieOpacity(reducedMotion = false), 0f)
+      assertVec(landing, InfieEntrance.stand(0f, false, anchor, viewer, EntranceKind.REPLAY).position)
+      assertVec(anchor.position, InfieEntrance.stand(InfieEntrance.SWIRL_START, false, anchor, viewer, EntranceKind.REPLAY).position)
+      assertVec(landing, InfieEntrance.stand(InfieEntrance.LANDED_AT, false, anchor, viewer, EntranceKind.REPLAY).position)
+
+      val phases = ArrayList<String>()
+      var ticks = 0
+      while (!session.tick(1f / 72f, reducedMotion = false, lessonSurfaceReady = true)) {
+        val phase = InfieEntrance.phase(session.entranceSeconds, false, session.entranceKind)
+        if (phases.lastOrNull() != phase) phases.add(phase)
+        assertTrue(++ticks < 72 * 60)
+      }
+      assertEquals(listOf("glide", "swirl", "orbit", "landed"), phases)
+      assertEquals(HostLayout.LESSON, HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE))
+      assertEquals(MeetInfieSteps.FIRST, state.stepId)
+      assertTrue(state.replay)
+    }
+  }
+
+  /** Whatever was stored, motion, or when the messages page connects: a flight always ends in the lesson. */
+  @Test
+  fun theOrbitNeverPlaysWithoutTheLessonAfterIt() {
+    val stores = listOf(
+      PersistedOnboarding(),
+      PersistedOnboarding(MeetInfieStatus.COMPLETED, 1),
+      PersistedOnboarding(MeetInfieStatus.SKIPPED, 0),
+      PersistedOnboarding.fromStored(0, "completed", 1, null),
+    )
+    for (stored in stores) {
+      for (reduced in listOf(false, true)) {
+        for (bridgeReadyAt in listOf(0f, 3f, 14f, null)) {
+          val run = runSignIn(stored, reduced, bridgeReadyAt)
+          val label = "$stored reduced=$reduced bridge=$bridgeReadyAt phases=${run.phases}"
+          if (run.phases.any { it in FLIGHT_PHASES }) {
+            assertEquals(label, HostLayout.LESSON, run.layoutAfter)
+            assertEquals(label, MeetInfieSteps.FIRST, run.state.stepId)
+          }
+          val lessonFollows = stored.status == MeetInfieStatus.NONE
+          assertEquals(label, if (lessonFollows) HostLayout.LESSON else HostLayout.HOME, run.layoutAfter)
+        }
+      }
+    }
+  }
+
+  /** A messages page that connects late holds Infie on her spot; it never lands on an empty scene. */
+  @Test
+  fun tutorialWaitsOnItsSpotForALateMessagesBridge() {
+    val flight = InfieEntrance.duration(false, EntranceKind.TUTORIAL)
+    val late = runSignIn(PersistedOnboarding(), reduced = false, bridgeReadyAt = flight + 2f)
+    assertTrue(late.waited)
+    assertEquals(flight + 2f, late.readyAt, 2f / 72f)
+    assertEquals(HostLayout.LESSON, late.layoutAfter)
+    // Lesson commands stay refused while she waits, so nothing can skip past the first message.
+    assertTrue(late.waitedWhileNotReady)
+
+    // Connected before she lands: no wait at all.
+    val early = runSignIn(PersistedOnboarding(), reduced = false, bridgeReadyAt = 3f)
+    assertFalse(early.waited)
+    assertEquals(flight, early.readyAt, 1f / 72f + 1e-4f)
+
+    // Never connects: after the cap the lesson layout shows anyway, so a load error is visible.
+    val never = runSignIn(PersistedOnboarding(), reduced = false, bridgeReadyAt = null)
+    assertTrue(never.waited)
+    assertEquals(flight + SpatialHostConfig.LESSON_SURFACE_WAIT_MAX_S, never.readyAt, 2f / 72f)
+    assertEquals(HostLayout.LESSON, never.layoutAfter)
+  }
+
+  private data class SignInRun(
+    val session: HostSession,
+    val state: MeetInfieState,
+    val kind: EntranceKind,
+    val phases: List<String>,
+    val readyAt: Float,
+    val layoutAfter: HostLayout,
+    val alwaysAtLanding: Boolean,
+    val waited: Boolean,
+    val waitedWhileNotReady: Boolean,
+  )
+
+  /**
+   * Signs in the way SpatialHostActivity does (the lesson follows only when the stored
+   * state starts in it), then ticks at 72 Hz. The messages page's bridge connects at
+   * [bridgeReadyAt] seconds of entrance time, or never when null.
+   */
+  private fun runSignIn(stored: PersistedOnboarding, reduced: Boolean, bridgeReadyAt: Float?): SignInRun {
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, SpatialHostConfig.WORKSPACE_DISTANCE_M), HorizontalDir(0f, -1f))
+    val viewer = StageLayout.nominalViewer(anchor)
+    val landing = StageLayout.infieLanding(anchor).position
+    val state = MeetInfieState(stored) {}
+    val session = HostSession()
+    assertEquals(HostLayout.SIGN_IN, HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE))
+    assertTrue(session.signIn("dev@i2.app", "password", lessonFollows = state.mode == ExperienceMode.MEET_INFIE))
+    val kind = session.entranceKind
+    val phases = ArrayList<String>()
+    var alwaysAtLanding = true
+    var waited = false
+    var waitedWhileNotReady = true
+    var ticks = 0
+    while (true) {
+      assertEquals(HostLayout.ENTRANCE, HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE))
+      val bridge = bridgeReadyAt != null && session.entranceSeconds >= bridgeReadyAt
+      if (session.tick(1f / 72f, reduced, lessonSurfaceReady = bridge)) break
+      val phase = InfieEntrance.phase(session.entranceSeconds, reduced, kind)
+      if (phases.lastOrNull() != phase) phases.add(phase)
+      val stand = InfieEntrance.stand(session.entranceSeconds, reduced, anchor, viewer, kind)
+      val dx = stand.position.x - landing.x
+      val dz = stand.position.z - landing.z
+      if (abs(dx) > 1e-4f || abs(dz) > 1e-4f || abs(stand.position.y - landing.y) > 1e-4f) alwaysAtLanding = false
+      if (session.waitingForLesson) {
+        waited = true
+        // While she waits she holds her landing spot.
+        assertVec(landing, stand.position)
+        if (session.isReady()) waitedWhileNotReady = false
+      }
+      assertTrue("entrance never ended", ++ticks < 72 * 60)
+    }
+    if (phases.lastOrNull() != "landed") phases.add("landed")
+    return SignInRun(
+      session = session,
+      state = state,
+      kind = kind,
+      phases = phases,
+      readyAt = session.entranceSeconds,
+      layoutAfter = HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE),
+      alwaysAtLanding = alwaysAtLanding,
+      waited = waited,
+      waitedWhileNotReady = waitedWhileNotReady,
+    )
   }
 
   @Test
@@ -715,6 +921,11 @@ class SpatialHostLogicTest {
   }
 
   private fun JSONObject.keyNames(): Set<String> = keys().asSequence().toSet()
+
+  private companion object {
+    /** Phases where Infie flies; they belong to the lesson. */
+    val FLIGHT_PHASES = setOf("glide", "swirl", "orbit")
+  }
 
   private fun walkToEnd(state: MeetInfieState) {
     while (state.stepId != MeetInfieSteps.LAST) {

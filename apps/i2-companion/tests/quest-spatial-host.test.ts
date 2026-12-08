@@ -470,9 +470,32 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     activity,
     /Transform\(infiePose\(InfieStand\(anchor\.position,[^\n]*\)\)\),\s*Visible\(false\)/
   );
-  assert.match(activity, /session\.signIn\(command\.email, command\.password\)/);
-  assert.match(activity, /session\.tick\(dtSeconds, reducedMotion\)/);
-  assert.match(activity, /InfieEntrance\.stand\(session\.entranceSeconds, reduced, anchor, live\)/);
+  // The swirl and orbit are the start of Meet Infie: the tutorial entrance plays only
+  // when the lesson follows sign-in, Replay flies it again before the lesson, and the
+  // landing waits for the messages page's bridge so the first message shows at once.
+  assert.match(activity, /val lessonFollows = meetInfie\.mode == ExperienceMode\.MEET_INFIE\r?\n/);
+  assert.match(activity, /session\.signIn\(command\.email, command\.password, lessonFollows\)/);
+  assert.match(
+    activity,
+    /if \(meetInfie\.startReplay\(\)\) \{\r?\n\s+session\.startReplayEntrance\(\)/
+  );
+  assert.match(
+    activity,
+    /val lessonSurfaceReady = surfaces\.getValue\(Surface\.MESSAGES\)\.replyProxy != null/
+  );
+  assert.match(activity, /session\.tick\(dtSeconds, reducedMotion, lessonSurfaceReady\)/);
+  assert.match(activity, /@Volatile var replyProxy: JavaScriptReplyProxy\? = null/);
+  assert.match(
+    activity,
+    /InfieEntrance\.stand\(session\.entranceSeconds, reduced, anchor, live, session\.entranceKind\)/
+  );
+  assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode\)/);
+  assert.doesNotMatch(activity, /enum class Layout\b/);
+  assert.match(logic, /RETURN\(lessonFollows = false\)/);
+  assert.match(
+    logic,
+    /fun flies\(reducedMotion: Boolean, kind: EntranceKind\): Boolean = !reducedMotion && kind\.lessonFollows/
+  );
   assert.match(logic, /val ORBIT_SWEEP_RAD = 2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
   assert.match(logic, /const val MIN_HEAD_CLEARANCE_M = /);
   // The lesson follows sign-in only for a first-time user; a stored finish or skip opens
@@ -502,7 +525,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /controller\.type == ControllerType\.CONTROLLER/);
   assert.match(
     activity,
-    /continueGate\.accept\(pressed, nowSeconds, appliedLayout == Layout\.LESSON\)/
+    /continueGate\.accept\(pressed, nowSeconds, appliedLayout == HostLayout\.LESSON\)/
   );
   assert.match(activity, /proxy\.postMessage\(PanelProtocol\.CONTINUE_INPUT\)/);
   // Not in the 0.15.0 jars.

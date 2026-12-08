@@ -129,14 +129,12 @@ class SpatialHostActivity : AppSystemActivity() {
     MESSAGES("surface=messages", Color.TRANSPARENT),
   }
 
-  /** What is on screen. Applied on the system thread. */
-  private enum class Layout { SIGN_IN, ENTRANCE, LESSON, HOME }
-
   private class SurfaceViews {
     var container: FrameLayout? = null
     var webView: WebView? = null
     var listenerAttached = false
-    var replyProxy: JavaScriptReplyProxy? = null
+    /** Read on the system thread to know whether the page can receive the lesson. */
+    @Volatile var replyProxy: JavaScriptReplyProxy? = null
   }
 
   /**
@@ -186,7 +184,7 @@ class SpatialHostActivity : AppSystemActivity() {
     forwardToViewer = HorizontalDir(0f, -1f),
   )
   /** The layout last applied to the entities, on the system thread. */
-  @Volatile private var appliedLayout: Layout? = null
+  @Volatile private var appliedLayout: HostLayout? = null
   private var infieMaterialsUsable: Boolean? = null
   private var infieMaterialsTouched = false
   private var infieAppliedOpacity = -1f
@@ -760,9 +758,15 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       is PanelCommand.SignIn -> {
         // Never log what was typed.
-        if (session.signIn(command.email, command.password)) {
+        // The tutorial entrance (swirl and orbit) plays only when the lesson follows it.
+        val lessonFollows = meetInfie.mode == ExperienceMode.MEET_INFIE
+        if (session.signIn(command.email, command.password, lessonFollows)) {
           hideSoftKeyboard()
-          Log.i(TAG, "signed_in demo=true lesson=${meetInfie.mode.wire} replay=${meetInfie.replay}")
+          Log.i(
+            TAG,
+            "signed_in demo=true lesson=${meetInfie.mode.wire} replay=${meetInfie.replay} " +
+              "entrance=${session.entranceKind.name}",
+          )
         } else {
           Log.i(TAG, "sign_in_rejected stage=${session.stage.wire}")
         }
@@ -811,9 +815,11 @@ class SpatialHostActivity : AppSystemActivity() {
         publishSnapshot()
       }
       PanelCommand.OnboardingReplay -> {
+        // Replay is the whole tutorial again: its entrance flight, then the lesson.
         if (meetInfie.startReplay()) {
+          session.startReplayEntrance()
           hideSoftKeyboard()
-          Log.i(TAG, "meet_infie_replay")
+          Log.i(TAG, "meet_infie_replay entrance=${session.entranceKind.name} stage=${session.stage.wire}")
         }
         publishSnapshot()
       }
@@ -878,20 +884,16 @@ class SpatialHostActivity : AppSystemActivity() {
     return pose.t.y > SpatialHostConfig.MIN_TRACKED_EYE_HEIGHT_M
   }
 
-  private fun desiredLayout(): Layout = when (session.stage) {
-    SessionStage.SIGN_IN -> Layout.SIGN_IN
-    SessionStage.ENTRANCE -> Layout.ENTRANCE
-    SessionStage.READY -> if (lessonMode) Layout.LESSON else Layout.HOME
-  }
+  private fun desiredLayout(): HostLayout = HostLayout.of(session.stage, lessonMode)
 
   /** The main panel's spot for a layout: sign-in on the anchor, Home on Infie's right. */
-  private fun mainPlacement(anchor: PanelPlacement, layout: Layout?): PanelPlacement =
-    if (layout == null || layout == Layout.SIGN_IN) anchor else StageLayout.homePanel(anchor)
+  private fun mainPlacement(anchor: PanelPlacement, layout: HostLayout?): PanelPlacement =
+    if (layout == null || layout == HostLayout.SIGN_IN) anchor else StageLayout.homePanel(anchor)
 
   /** The panel the viewer can see in this layout, if any. */
-  private fun visiblePanel(layout: Layout?): Pair<Entity, YawFollower>? = when (layout) {
-    Layout.ENTRANCE -> null
-    Layout.LESSON -> messagesEntity?.let { it to messagesYaw }
+  private fun visiblePanel(layout: HostLayout?): Pair<Entity, YawFollower>? = when (layout) {
+    HostLayout.ENTRANCE -> null
+    HostLayout.LESSON -> messagesEntity?.let { it to messagesYaw }
     else -> panelEntity?.let { it to mainYaw }
   }
 
@@ -926,7 +928,7 @@ class SpatialHostActivity : AppSystemActivity() {
     mainYaw.reset()
     messagesYaw.reset()
     hasPlaced = true
-    val shown = if (layout == Layout.LESSON) messages.getComponent<Transform>().transform else mainPose
+    val shown = if (layout == HostLayout.LESSON) messages.getComponent<Transform>().transform else mainPose
     val panelFront = shown.q * PANEL_FRONT_AXIS
     val forwardLength = YawFollower.horizontalLength(panelFront.x, panelFront.z)
     val toViewerX = viewer.t.x - shown.t.x
@@ -940,7 +942,7 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     Log.i(
       TAG,
-      "placed_panel trigger=$trigger layout=${layout ?: Layout.SIGN_IN} " +
+      "placed_panel trigger=$trigger layout=${layout ?: HostLayout.SIGN_IN} " +
         "viewer=${viewer.t.x},${viewer.t.y},${viewer.t.z} " +
         "anchor=${placement.position.x},${placement.position.y},${placement.position.z} " +
         "shown=${shown.t.x},${shown.t.y},${shown.t.z} dot=$dot",
@@ -999,15 +1001,24 @@ class SpatialHostActivity : AppSystemActivity() {
    * while Infie flies. Lesson: the floating messages on her right. Home: the full panel.
    */
   private fun applyLayout(dtSeconds: Float) {
-    if (session.tick(dtSeconds, reducedMotion)) {
-      Log.i(TAG, "entrance_landed reduced=$reducedMotion")
+    val wasWaiting = session.waitingForLesson
+    val lessonSurfaceReady = surfaces.getValue(Surface.MESSAGES).replyProxy != null
+    if (session.tick(dtSeconds, reducedMotion, lessonSurfaceReady)) {
+      Log.i(
+        TAG,
+        "entrance_landed kind=${session.entranceKind.name} reduced=$reducedMotion " +
+          "lesson=$lessonMode messagesBridge=$lessonSurfaceReady",
+      )
       infieClockStart = System.nanoTime()
       // If the viewer looked away during the flight, bring the layout back in front.
       recoverRequested.set(true)
       runOnUiThread { publishSnapshot() }
     }
+    if (!wasWaiting && session.waitingForLesson) {
+      Log.w(TAG, "entrance_waiting_for_messages_bridge")
+    }
     if (BuildConfig.DEBUG && session.stage == SessionStage.ENTRANCE) {
-      val phase = InfieEntrance.phase(session.entranceSeconds, reducedMotion)
+      val phase = InfieEntrance.phase(session.entranceSeconds, reducedMotion, session.entranceKind)
       if (phase != lastPhase) {
         lastPhase = phase
         Log.i(TAG, "entrance_phase $phase")
@@ -1024,8 +1035,9 @@ class SpatialHostActivity : AppSystemActivity() {
       return
     }
     val previous = appliedLayout
-    if (layout == Layout.ENTRANCE) {
+    if (layout == HostLayout.ENTRANCE && session.entranceKind != EntranceKind.REPLAY) {
       // Infie appears where the sign-in panel was; aim the layout at the viewer's current spot.
+      // A replay keeps the layout, so she starts exactly where she stands beside Home.
       val viewer = scene.getViewerPose()
       if (viewerIsTracked(viewer)) {
         stageAnchor = StageLayout.reaim(stageAnchor, Vec3(viewer.t.x, viewer.t.y, viewer.t.z))
@@ -1038,26 +1050,26 @@ class SpatialHostActivity : AppSystemActivity() {
     mainYaw.reset()
     messagesYaw.reset()
     when (layout) {
-      Layout.SIGN_IN -> {
+      HostLayout.SIGN_IN -> {
         infie.setComponent(Visible(false))
         messages.setComponent(Visible(false))
         panel.setComponent(Visible(true))
       }
-      Layout.ENTRANCE -> {
+      HostLayout.ENTRANCE -> {
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(false))
         // Start fully transparent before she becomes visible, so she never flashes in.
         applyInfieOpacity(session.infieOpacity(reducedMotion))
         infie.setComponent(Visible(true))
-        Log.i(TAG, "entrance_infie_shown reduced=$reducedMotion")
+        Log.i(TAG, "entrance_infie_shown kind=${session.entranceKind.name} reduced=$reducedMotion")
       }
-      Layout.LESSON -> {
+      HostLayout.LESSON -> {
         applyInfieOpacity(1f)
         infie.setComponent(Visible(true))
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(true))
       }
-      Layout.HOME -> {
+      HostLayout.HOME -> {
         applyInfieOpacity(1f)
         infie.setComponent(Visible(true))
         messages.setComponent(Visible(false))
@@ -1121,12 +1133,12 @@ class SpatialHostActivity : AppSystemActivity() {
       Log.i(TAG, "infie_motion reduced=$reduced")
     }
     val layout = appliedLayout
-    if (layout == null || layout == Layout.SIGN_IN) return
+    if (layout == null || layout == HostLayout.SIGN_IN) return
     applyInfieOpacity(session.infieOpacity(reduced))
     val live = if (tracked) Vec3(viewer.t.x, viewer.t.y, viewer.t.z) else null
     val anchor = stageAnchor
-    val stand = if (layout == Layout.ENTRANCE) {
-      InfieEntrance.stand(session.entranceSeconds, reduced, anchor, live)
+    val stand = if (layout == HostLayout.ENTRANCE) {
+      InfieEntrance.stand(session.entranceSeconds, reduced, anchor, live, session.entranceKind)
     } else {
       val landing = StageLayout.infieLanding(anchor)
       val elapsed = (now - infieClockStart) / 1_000_000_000f
@@ -1153,7 +1165,7 @@ class SpatialHostActivity : AppSystemActivity() {
       }
     }
     val nowSeconds = (SystemClock.uptimeMillis() - inputClockOrigin) / 1000f
-    if (continueGate.accept(pressed, nowSeconds, appliedLayout == Layout.LESSON)) {
+    if (continueGate.accept(pressed, nowSeconds, appliedLayout == HostLayout.LESSON)) {
       runOnUiThread { postContinueInput() }
     }
   }
