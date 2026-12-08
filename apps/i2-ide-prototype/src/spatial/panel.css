@@ -41,7 +41,7 @@ body,
 
 body {
   background: #0a0814;
-  color: rgba(255, 255, 255, 0.8);
+  color: rgba(255, 255, 255, 0.88);
   font-family: "Rounded Mplus 1c", sans-serif;
 }
 
@@ -63,22 +63,17 @@ body {
   border-color: rgba(45, 212, 191, 0.48);
 }
 
-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 48px;
-  padding: 10px 16px;
-  border-bottom: 0.667px solid rgba(255, 255, 255, 0.06);
+.surface-inactive {
+  flex: 1;
 }
 
 .brand-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 11px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: 9px;
   background: #abefa3;
   color: #061413;
@@ -94,91 +89,18 @@ header {
 
 .brand-wordmark {
   font-family: "Space Grotesk", sans-serif;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
   color: #061413;
-  letter-spacing: -0.54px;
+  letter-spacing: -0.5px;
   line-height: 1;
-}
-
-.depth {
-  font-family: "Space Grotesk", sans-serif;
-  color: rgba(255, 255, 255, 0.42);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 1.1px;
-  text-transform: uppercase;
-}
-
-.recenter {
-  margin-left: auto;
-  border: 0.667px solid rgba(45, 212, 191, 0.4);
-  border-radius: 10px;
-  background: transparent;
-  color: #2dd4bf;
-  padding: 7px 12px;
-  font: 500 12px "Space Grotesk", sans-serif;
-  cursor: pointer;
-}
-
-.recenter:hover:not(:disabled) {
-  background: rgba(45, 212, 191, 0.08);
-}
-
-.recenter:focus-visible {
-  outline: 2px solid #2dd4bf;
-  outline-offset: 2px;
-}
-
-.recenter:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.conversation {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-}
-
-.messages {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 16px;
-}
-
-.bubble {
-  max-width: 85%;
-  width: fit-content;
-  padding: 9px 13px;
-  border-radius: 12px;
-  font-size: 13px;
-  line-height: 20.8px;
-  overflow-wrap: anywhere;
-}
-
-.assistant {
-  align-self: flex-start;
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(255, 255, 255, 0.8);
-}
-
-.user {
-  align-self: flex-end;
-  background: #2dd4bf;
-  color: #06201d;
 }
 
 .notice {
   margin: 0 16px 6px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgba(255, 255, 255, 0.52);
   font-size: 12px;
-  line-height: 18px;
+  line-height: 16px;
 }
 
 .notice--error {
@@ -186,109 +108,39 @@ header {
 }
 
 .debug-instrument {
-  margin: 0 16px 8px;
-  padding: 8px 10px;
+  margin: 0 4px 4px;
+  padding: 6px 8px;
   border-radius: 10px;
   border: 0.667px solid rgba(45, 212, 191, 0.28);
-  background: rgba(255, 255, 255, 0.04);
+  background: #0a0814;
   font-family: "Space Grotesk", sans-serif;
   font-size: 11px;
-  line-height: 16px;
-  color: rgba(255, 255, 255, 0.72);
+  line-height: 15px;
+  color: rgba(255, 255, 255, 0.78);
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-}
-
-.header-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
   gap: 8px;
-}
-
-.header-actions .recenter {
-  margin-left: 0;
 }
 
 .level-pill {
   display: inline-flex;
   align-items: center;
-  height: 28px;
-  padding: 0 11px;
+  height: 30px;
+  padding: 0 10px;
   border-radius: 999px;
-  border: 0.667px solid rgba(255, 255, 255, 0.16);
-  color: rgba(255, 255, 255, 0.85);
+  border: 1px solid #1d6b64;
+  background: #0d2a29;
+  color: #e6f4f1;
   font: 700 12px "Space Grotesk", sans-serif;
   letter-spacing: -0.2px;
   white-space: nowrap;
-  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+  flex-shrink: 0;
+  transition: border-color 0.25s ease, color 0.25s ease;
 }
 
 .level-pill[data-earned="true"] {
-  border-color: rgba(171, 239, 163, 0.7);
+  border-color: #7da97a;
   color: #abefa3;
-  box-shadow: 0 0 14px rgba(171, 239, 163, 0.35);
-}
-
-.header-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  border: 0.667px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  color: rgba(255, 255, 255, 0.8);
-  padding: 7px 11px;
-  font: 500 12px "Space Grotesk", sans-serif;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.header-button--icon {
-  width: 32px;
-  padding: 0;
-}
-
-.header-button[aria-pressed="true"] {
-  border-color: rgba(45, 212, 191, 0.4);
-  color: #2dd4bf;
-}
-
-.header-button:hover,
-.recenter:hover:not(:disabled) {
-  background: rgba(45, 212, 191, 0.08);
-}
-
-.header-button:focus-visible,
-.lesson-target:focus-visible {
-  outline: 2px solid #2dd4bf;
-  outline-offset: 2px;
-}
-
-.lesson-progress {
-  display: flex;
-  gap: 6px;
-  margin: 0;
-  padding: 12px 16px 0;
-  list-style: none;
-}
-
-.lesson-progress li {
-  width: 18px;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.lesson-progress li[data-state="done"] {
-  background: rgba(45, 212, 191, 0.5);
-}
-
-.lesson-progress li[data-state="current"] {
-  background: #2dd4bf;
 }
 
 .lesson-target {
@@ -296,38 +148,29 @@ header {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 48px;
+  min-height: 46px;
   padding: 10px 20px;
   border-radius: 999px;
-  border: 1px solid rgba(45, 212, 191, 0.6);
-  background: rgba(45, 212, 191, 0.12);
+  border: 1px solid #1f8f84;
+  background: #0d2a29;
   color: #2dd4bf;
   font: 700 15px "Space Grotesk", sans-serif;
   cursor: pointer;
-  box-shadow: 0 0 18px rgba(45, 212, 191, 0.35);
-  animation: target-glow 1.6s ease-in-out infinite;
 }
 
 .lesson-target:hover {
-  background: rgba(45, 212, 191, 0.2);
+  background: #133b39;
 }
 
 .lesson-target[data-selected="true"] {
-  border-color: rgba(171, 239, 163, 0.7);
-  background: rgba(171, 239, 163, 0.12);
+  border-color: #7da97a;
+  background: #1a2a1d;
   color: #abefa3;
-  box-shadow: none;
-  animation: none;
 }
 
-@keyframes target-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 10px rgba(45, 212, 191, 0.25);
-  }
-  50% {
-    box-shadow: 0 0 22px rgba(45, 212, 191, 0.55);
-  }
+.lesson-target:focus-visible {
+  outline: 2px solid #2dd4bf;
+  outline-offset: 2px;
 }
 
 /* Sign-in: the desktop prototype's AuthScreen, compacted for the 0.70 m panel. */
@@ -347,7 +190,7 @@ header {
   overflow-y: auto;
 }
 
-.auth-recenter {
+.motion-control.auth-motion {
   position: absolute;
   top: 10px;
   right: 12px;
@@ -529,26 +372,8 @@ header {
   text-align: center;
 }
 
-/* Entrance: hidden while Infie fades in, then one fade when the host shows the panel. */
 .spatial-panel[data-stage="entrance"] {
   opacity: 0;
-}
-
-.spatial-panel[data-reveal="true"] {
-  animation: panel-reveal 0.6s ease-out both;
-}
-
-.spatial-panel[data-reveal="true"][data-reduced-motion="true"] {
-  animation: none;
-}
-
-@keyframes panel-reveal {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 .spatial-panel[data-reduced-motion="true"] *,
@@ -569,17 +394,53 @@ header {
   border: 0;
 }
 
-.lesson-elsewhere {
-  margin: 16px;
+/* Accessible reduced-motion control + custom hover/focus-visible tooltip. */
+.motion-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.motion-button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+.motion-tooltip {
+  display: none;
+  position: absolute;
+  right: 0;
+  z-index: 20;
+  white-space: nowrap;
+  pointer-events: none;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #0a0814;
+  border: 1px solid #1f8f84;
+  color: #f2f2f3;
+  font: 600 11.5px/1.2 "Space Grotesk", sans-serif;
+}
+
+.motion-control[data-tooltip-placement="above"] .motion-tooltip {
+  bottom: calc(100% + 8px);
+}
+
+.motion-control[data-tooltip-placement="below"] .motion-tooltip {
+  top: calc(100% + 8px);
+}
+
+.motion-control[data-tooltip-open="true"] .motion-tooltip,
+.motion-control:hover .motion-tooltip,
+.motion-control:has(.motion-button:focus-visible) .motion-tooltip {
+  display: block;
 }
 
 /*
- * The floating messages surface. Desktop "floating means unboxed": no card or panel
- * around the group, only the messages and buttons themselves. Every drawn element is
- * opaque (the desktop's teal tints pre-blended over the #0a0814 backdrop the desktop
- * bubbles sit on), so the messages look the same whether the panel blends or cuts out
- * transparent pixels. The only partial alpha is the whole surface's one fade-in after
- * Infie lands, and only when the host says the panel blends (data-blend).
+ * Unified floating surface for both Meet Infie and Home.
+ * Every drawn element uses opaque fills so AlphaMode.PREMULTIPLIED stays razor-crisp
+ * with zero box-shadow halos, and the entire top region belongs to the 3-message stack.
  */
 html[data-surface="messages"],
 html[data-surface="messages"] body {
@@ -588,7 +449,7 @@ html[data-surface="messages"] body {
 
 .floating-surface {
   height: 100%;
-  color: rgba(255, 255, 255, 0.92);
+  color: #f2f2f3;
 }
 
 .floating-surface[data-reveal="true"][data-blend="premultiplied"] {
@@ -608,13 +469,14 @@ html[data-surface="messages"] body {
   }
 }
 
-/* A connection notice drawn straight on the surface still needs an opaque fill. */
 .floating-surface .notice {
   margin: 0;
   padding: 4px 10px;
   border-radius: 8px;
   background: #0a0814;
-  color: #8a8990;
+  color: #a9a8b0;
+  font-size: 11.5px;
+  line-height: 15px;
 }
 
 .floating-surface .notice--error {
@@ -625,116 +487,81 @@ html[data-surface="messages"] body {
   height: 100%;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: stretch;
+  gap: 6px;
   padding: 6px 8px 8px;
 }
 
-.floating-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px 4px 10px;
-  border-radius: 999px;
-  background: #0a0814;
-  border: 1px solid #12302f;
-}
-
-.floating-step {
-  font: 600 11px/14px "Space Grotesk", sans-serif;
-  color: #b9b8be;
-}
-
-.floating-meta .lesson-progress {
-  padding: 0;
-  gap: 4px;
-}
-
-.floating-meta .lesson-progress li {
-  width: 12px;
-  background: #24222d;
-}
-
-.floating-meta .lesson-progress li[data-state="done"] {
-  background: #1b6e68;
-}
-
-.floating-meta .lesson-progress li[data-state="current"] {
-  background: #2dd4bf;
-}
-
-.floating-meta .level-pill {
-  background: #0d2a29;
-  border-color: #1d6b64;
-}
-
-.floating-meta .level-pill[data-earned="true"] {
-  border-color: #7da97a;
-  color: #abefa3;
-  box-shadow: none;
-}
-
-.floating-quiet {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 30px;
-  min-width: 30px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid #2a2834;
-  background: #13111c;
-  color: #c9c8ce;
-  font: 600 11px "Space Grotesk", sans-serif;
-  cursor: pointer;
-}
-
-.floating-icon {
-  padding: 0;
-}
-
-.floating-quiet[aria-pressed="true"] {
-  border-color: #1d6b64;
-  color: #2dd4bf;
-}
-
-.floating-quiet:disabled {
-  color: #6b6a72;
-  cursor: default;
-}
-
 .floating-stack {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   width: 100%;
   overflow-y: auto;
+  scrollbar-width: none;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
+  padding: 4px 2px 2px;
 }
 
-/* New lines enter at the bottom, nearest the buttons, like desktop. */
+.floating-stack::-webkit-scrollbar {
+  display: none;
+}
+
+/* Newest messages anchor at the bottom above the dock with zero top clipping. */
 .floating-stack > :first-child {
   margin-top: auto;
 }
 
-/* Desktop latest message: 1px rgba(45,212,191,0.45) border, 13.5px Rounded Mplus. */
+.floating-message-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.floating-message-slot[data-dissolving="true"] {
+  animation: message-dissolve 240ms ease-out forwards;
+  pointer-events: none;
+}
+
+.floating-message-slot-inner {
+  overflow: hidden;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+@keyframes message-dissolve {
+  0% {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    margin-bottom: 0;
+  }
+  100% {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    margin-bottom: -6px;
+  }
+}
+
 .floating-message {
   max-width: 100%;
-  padding: 8px 14px;
+  padding: 7px 12px;
   border-radius: 12px;
   background: #0a0814;
   border: 1px solid #1b6e68;
   color: #f2f2f3;
-  font: 400 14px/1.48 "Rounded Mplus 1c", sans-serif;
+  font: 400 clamp(12.5px, 3vw, 13.5px)/1.42 "Rounded Mplus 1c", sans-serif;
   overflow-wrap: anywhere;
+  flex-shrink: 0;
 }
 
-/* Desktop history: rgba(45,212,191,0.2) border, 70% white text. */
 .floating-message[data-slot="infie-message-history"] {
-  border-color: #103633;
-  color: #b6b5bb;
+  border-color: #154541;
+  color: #d0d2d9;
 }
 
 .floating-message--user {
@@ -745,30 +572,52 @@ html[data-surface="messages"] body {
   color: #06201d;
 }
 
-.floating-lesson .lesson-target {
-  box-shadow: none;
-  animation: none;
-  border-color: #1f8f84;
-  background: #0d2a29;
+.floating-dock {
+  width: 100%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.floating-lesson .lesson-target[data-selected="true"] {
-  border-color: #7da97a;
-  background: #1a2a1d;
+.floating-composer-wrap {
+  width: 100%;
 }
 
 .floating-lesson .home-chat-composer {
   padding: 0;
   border-top: 0;
+  align-items: center;
+  gap: 6px;
 }
 
 .floating-lesson .home-chat-composer input {
+  min-height: 44px;
   background: #0a0814;
   border: 1px solid #2a2834;
+  color: #f2f2f3;
 }
 
 .floating-lesson .home-chat-composer input:focus {
   border-color: #1f8f84;
+}
+
+.floating-lesson .home-chat-composer button {
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  transition: transform 240ms ease, background-color 240ms ease, border-color 240ms ease;
+}
+
+.floating-lesson .home-chat-composer button[data-promoted="true"] {
+  background: #2dd4bf;
+  border: 1px solid #abefa3;
+  animation: send-promote 280ms ease-out both;
+}
+
+.floating-lesson .home-chat-composer button:hover:not(:disabled) {
+  opacity: 1;
+  background: #5eead4;
 }
 
 .floating-lesson .home-chat-composer button:disabled {
@@ -776,50 +625,119 @@ html[data-surface="messages"] body {
   background: #1b6e68;
 }
 
-.floating-lesson .notice {
-  margin: 0;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: #0a0814;
-  color: #8a8990;
+@keyframes send-promote {
+  0% {
+    transform: scale(0.92);
+  }
+  60% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
-.floating-lesson .notice--error {
-  color: #fda4af;
-}
-
-.floating-nav {
+/* Single floating bottom control panel shared across Tutorial and Home. */
+.floating-controls {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   width: 100%;
+  padding: 5px 6px;
+  border-radius: 14px;
+  background: #0a0814;
+  border: 1px solid #183636;
 }
 
-/* Desktop FloatingContinueButton: teal 0.14 fill, 0.45 border, Space Grotesk 13/600. */
+.floating-controls-left,
+.floating-controls-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.floating-controls-left {
+  flex-wrap: nowrap;
+}
+
+.floating-controls-right {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.floating-brand {
+  animation: brand-reveal 260ms ease-out both;
+}
+
+@keyframes brand-reveal {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.floating-quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #2a2834;
+  background: #13111c;
+  color: #d4d3d8;
+  font: 600 12px "Space Grotesk", sans-serif;
+  cursor: pointer;
+}
+
+.floating-quiet[aria-pressed="true"] {
+  border-color: #1f8f84;
+  background: #0d2a29;
+  color: #2dd4bf;
+}
+
+.floating-quiet:hover:not(:disabled) {
+  background: #1a1826;
+}
+
+.floating-quiet:disabled {
+  color: #6b6a72;
+  cursor: default;
+}
+
 .floating-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 40px;
-  padding: 0 14px;
+  min-height: 44px;
+  padding: 0 12px;
   border-radius: 10px;
   border: 1px solid #2a2834;
   background: #13111c;
-  color: #d4d3d8;
-  font: 600 13px "Space Grotesk", sans-serif;
+  color: #e4e4e7;
+  font: 600 12.5px "Space Grotesk", sans-serif;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .floating-button--quiet {
-  color: #a3a2a9;
+  color: #c2c1c8;
 }
 
 .floating-button--continue {
-  margin-left: auto;
   border-color: #1b6e68;
   background: #0f2826;
   color: #2dd4bf;
+  max-width: 170px;
+  overflow: hidden;
 }
 
 .floating-button--continue:hover:not(:disabled) {
@@ -829,8 +747,32 @@ html[data-surface="messages"] body {
 .floating-button--continue:disabled {
   border-color: #24222d;
   background: #13111c;
-  color: #5f5e66;
+  color: #6b6a72;
   cursor: default;
+}
+
+/* Smoothly shrinks & glides Continue upward toward the stationary Send button directly above. */
+.floating-button--continue[data-morph-out="true"] {
+  pointer-events: none;
+  animation: continue-morph-out 260ms ease-in forwards;
+}
+
+@keyframes continue-morph-out {
+  0% {
+    max-width: 170px;
+    padding-left: 12px;
+    padding-right: 12px;
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    max-width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    border-width: 0;
+    opacity: 0;
+    transform: translateY(-12px) scale(0.72);
+  }
 }
 
 .floating-button:focus-visible,
@@ -850,6 +792,7 @@ html[data-surface="messages"] body {
   background: #e8e8ea;
   color: #0a0814;
   font: 700 12px/1 "Space Grotesk", sans-serif;
+  flex-shrink: 0;
 }
 
 .floating-button--continue:disabled .a-badge {

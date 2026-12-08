@@ -103,20 +103,56 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun boundedChatStateNeverExceedsSnapshotCap() {
+  fun boundedChatStateTracksChronologicalRolesBackPopAndHomeArrivalWithinCap() {
     val state = BoundedChatState()
+    state.startTutorialStream()
+    assertEquals(1, state.size())
+    assertEquals(ChatRole.ASSISTANT, state.lastMessage()?.role)
+    assertEquals(MeetInfieCopy.INTRO_LINE, state.lastMessage()?.text)
+
+    assertTrue(state.appendStepLine("teach", MeetInfieStatus.NONE))
+    assertEquals(MeetInfieCopy.TEACH_LINE, state.lastMessage()?.text)
+    // Back pops only the undone step's trailing assistant line so advancing never duplicates.
+    assertTrue(state.popTrailingTag("step:teach"))
+    assertEquals(1, state.size())
+    assertFalse(state.popTrailingTag("step:teach"))
+    assertTrue(state.appendStepLine("teach", MeetInfieStatus.NONE))
+    assertTrue(state.appendStepLine("targeting", MeetInfieStatus.NONE))
+    assertTrue(state.appendStepLine("chat", MeetInfieStatus.NONE))
+    assertTrue(state.appendMessage("Hello Infie", ChatRole.USER))
+    assertTrue(state.appendStepLine("enter-home", MeetInfieStatus.NONE))
+    state.appendHomeArrival()
+
+    val snap = JSONObject(state.snapshotJson())
+    val arr = snap.getJSONArray("messages")
+    assertEquals(8, arr.length())
+    assertEquals("assistant", arr.getJSONObject(0).getString("role"))
+    assertEquals("user", arr.getJSONObject(4).getString("role"))
+    assertEquals("Hello Infie", arr.getJSONObject(4).getString("text"))
+    assertEquals(MeetInfieCopy.HOME_ARRIVED_LINE, arr.getJSONObject(6).getString("text"))
+    assertEquals(MeetInfieCopy.HOME_PROMPT_LINE, arr.getJSONObject(7).getString("text"))
+
+    // Early exit from explicit replay adds the prompt once and never appends "And now we're Home".
+    val earlyExit = BoundedChatState()
+    earlyExit.startTutorialStream()
+    earlyExit.ensureHomePromptAfterEarlyExit()
+    earlyExit.ensureHomePromptAfterEarlyExit()
+    assertEquals(2, earlyExit.size())
+    assertEquals(MeetInfieCopy.HOME_PROMPT_LINE, earlyExit.lastMessage()?.text)
+
+    // Snapshot size cap still holds under worst-case escaped payloads.
+    val capState = BoundedChatState()
     val escapedPayload = "\u0001".repeat(SpatialHostConfig.CHAT_TEXT_MAX_CHARS - 1) + "a"
     for (i in 1..40) {
-      assertTrue("message $i should succeed", state.appendMessage(escapedPayload))
-      val json = state.snapshotJson()
+      assertTrue("message $i should succeed", capState.appendMessage(escapedPayload))
+      val json = capState.snapshotJson()
       assertTrue(
         "snapshot length ${json.length} exceeded cap",
         json.length <= SpatialHostConfig.SNAPSHOT_MAX_CHARS,
       )
     }
-    assertTrue(state.size() in 1..SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT)
+    assertTrue(capState.size() in 1..SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT)
 
-    // Room for the fixed envelope (including the experience object) plus one short line.
     val envelopeChars = BoundedChatState().snapshotJson().length
     val tinyCapState = BoundedChatState(maxCount = 50, maxSnapshotChars = envelopeChars + 60)
     assertTrue(tinyCapState.appendMessage("hello"))
@@ -268,7 +304,14 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun meetInfieFirstCompletionAwardsLevelAndPersists() {
+  fun meetInfieFirstCompletionAwardsLevelAndUsesDistinctExplicitReplay() {
+    assertEquals(listOf("intro", "teach", "targeting", "chat", "enter-home"), MeetInfieSteps.IDS)
+    assertFalse("windows" in MeetInfieSteps.IDS)
+    assertEquals(
+      "I'm going to teach you how to use this VR experience and build projects in a whole new way.",
+      MeetInfieCopy.TEACH_LINE,
+    )
+
     val saved = ArrayList<PersistedOnboarding>()
     val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
     assertEquals(ExperienceMode.MEET_INFIE, state.mode)
@@ -276,28 +319,45 @@ class SpatialHostLogicTest {
     assertFalse(state.back())
     assertFalse(state.complete())
     assertFalse(state.replay)
-    // There is no recenter step: intro goes straight to the target.
+    // Normal flow cannot skip/exit early.
+    assertFalse(state.skip())
     assertFalse(state.target())
+
+    // Step 2: teach (inserted after intro, Back allowed).
+    assertTrue(state.next())
+    assertEquals("teach", state.stepId)
+    assertTrue(state.canGoBack())
+    assertTrue(state.back())
+    assertEquals("intro", state.stepId)
+    assertTrue(state.next())
+    assertEquals("teach", state.stepId)
+
+    // Step 3: targeting (requires target hit, Back allowed).
     assertTrue(state.next())
     assertEquals("targeting", state.stepId)
     assertFalse(state.next())
     assertTrue(state.target())
+    assertTrue(state.canGoBack())
     assertTrue(state.next())
+
+    // Step 4: chat (Back removed; composer opens and stays open through enter-home & Home).
     assertEquals("chat", state.stepId)
+    assertFalse(state.canGoBack())
+    assertFalse(state.back())
     assertTrue(state.acceptsChat())
     state.noteChatSent()
     assertTrue(state.chatted)
-    assertTrue(state.back())
-    assertEquals("targeting", state.stepId)
-    assertFalse(state.acceptsChat())
-    assertTrue(state.next())
-    assertTrue(state.next())
-    assertEquals("windows", state.stepId)
-    assertFalse(state.complete())
+
+    // Step 5: enter-home (no windows step; Back stays removed; composer stays open).
     assertTrue(state.next())
     assertEquals("enter-home", state.stepId)
+    assertFalse(state.canGoBack())
+    assertFalse(state.back())
+    assertTrue(state.acceptsChat())
     assertFalse(state.next())
     assertTrue(saved.isEmpty())
+
+    // Complete -> Home, awards level 1 once.
     assertTrue(state.complete())
     assertEquals(ExperienceMode.HOME, state.mode)
     assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1)), saved)
@@ -305,13 +365,14 @@ class SpatialHostLogicTest {
     assertFalse(state.next())
     assertFalse(state.skip())
 
-    // After a completion, the next sign-in runs the lesson again, as a replay that
-    // stores nothing new. Home follows only its end.
+    // Repeated sign-in after completion is STILL normal flow (replay = false, skip refused),
+    // while keeping stored completion/level 1 intact so level 1 is not awarded again.
     val relaunchWrites = ArrayList<PersistedOnboarding>()
     val relaunched = MeetInfieState(saved.last()) { relaunchWrites.add(it) }
     assertEquals(ExperienceMode.MEET_INFIE, relaunched.mode)
     assertEquals(MeetInfieSteps.FIRST, relaunched.stepId)
-    assertTrue(relaunched.replay)
+    assertFalse("automatic sign-in must not be conflated with explicit replay", relaunched.replay)
+    assertFalse(relaunched.skip())
     assertEquals(1, relaunched.persisted.level)
     assertEquals(MeetInfieStatus.COMPLETED, relaunched.persisted.status)
     assertFalse(relaunched.acceptsChat())
@@ -321,51 +382,57 @@ class SpatialHostLogicTest {
     assertEquals(ExperienceMode.HOME, relaunched.mode)
     assertTrue(relaunchWrites.isEmpty())
     assertEquals(1, relaunched.persisted.level)
-    // Replay from Home runs it again, also storing nothing new.
+
+    // Explicit Replay from Home sets replay = true and enables Exit tutorial (skip).
+    assertTrue(relaunched.startReplay())
+    assertTrue(relaunched.replay)
+    assertTrue(relaunched.skip())
+    assertEquals(ExperienceMode.HOME, relaunched.mode)
+    assertFalse(relaunched.replay)
+    assertTrue(relaunchWrites.isEmpty())
+    assertEquals(1, relaunched.persisted.level)
+
+    // Finishing an explicit replay also writes nothing new.
     assertTrue(relaunched.startReplay())
     assertTrue(relaunched.replay)
     walkToEnd(relaunched)
     assertTrue(relaunched.complete())
+    assertFalse(relaunched.replay)
     assertTrue(relaunchWrites.isEmpty())
   }
 
   /**
-   * The user's report: with a stored completion, sign-in showed Home as if the tutorial
-   * were over. Every sign-in starts the lesson; a stored finish or skip only makes it a
-   * replay. This compiles against the 8401d22 logic, where it fails (mode was HOME).
+   * Every sign-in runs the normal tutorial flow (replay = false), even when completion
+   * or a prior skip was stored, while preserving stored status and level.
    */
   @Test
-  fun meetInfieStartsOnEverySignInAndReplaysAfterAFinishOrSkip() {
-    // Never seen: the lesson, as a first run.
+  fun meetInfieStartsInNormalFlowOnEverySignInWithoutConflatingStoredCompletion() {
     val fresh = MeetInfieState(PersistedOnboarding()) {}
     assertEquals(ExperienceMode.MEET_INFIE, fresh.mode)
     assertEquals(MeetInfieSteps.FIRST, fresh.stepId)
     assertFalse(fresh.replay)
     assertEquals("meet-infie", fresh.experienceJson(reducedMotion = false).getString("mode"))
 
-    // Stored completion or skip, read back through the persistence path: the lesson too,
-    // as a replay, with what was stored kept intact.
     for ((status, level) in listOf("completed" to 1, "skipped" to 0)) {
       val writes = ArrayList<PersistedOnboarding>()
       val stored = PersistedOnboarding.fromStored(SpatialHostConfig.PREFS_SCHEMA, status, level, "reduce")
       val state = MeetInfieState(stored) { writes.add(it) }
       assertEquals(status, ExperienceMode.MEET_INFIE, state.mode)
       assertEquals(MeetInfieSteps.FIRST, state.stepId)
-      assertTrue(status, state.replay)
+      assertFalse("$status sign-in must keep replay=false", state.replay)
+      assertFalse("$status sign-in must not accept early skip", state.skip())
       assertEquals(level, state.persisted.level)
       assertEquals(MotionPreference.REDUCE, state.persisted.motion)
-      assertFalse("Home must not open before the lesson ends", state.acceptsChat() && state.stepId != "chat")
+      assertFalse("Home must not open before the lesson ends", state.acceptsChat())
       val experience = state.experienceJson(reducedMotion = true)
       assertEquals("meet-infie", experience.getString("mode"))
       assertEquals("intro", experience.getString("stepId"))
       assertEquals(status, experience.getString("status"))
       assertEquals(level, experience.getInt("level"))
-      assertTrue(experience.getBoolean("replay"))
-      // Starting it writes nothing: completion data stays as it was.
+      assertFalse(experience.getBoolean("replay"))
       assertTrue(writes.isEmpty())
     }
 
-    // An unknown schema or status counts as never seen: the lesson, as a first run.
     for (unknown in listOf(PersistedOnboarding.fromStored(0, "completed", 1, null), PersistedOnboarding.fromStored(1, "bogus", 1, null))) {
       val state = MeetInfieState(unknown) {}
       assertEquals(ExperienceMode.MEET_INFIE, state.mode)
@@ -374,8 +441,8 @@ class SpatialHostLogicTest {
   }
 
   /**
-   * Repeated sign-ins share stored preferences, as on the headset. Each launch runs the
-   * lesson; level 1 is written once, however often it is finished, skipped or exited.
+   * Repeated sign-ins share stored preferences, as on the headset. Each launch runs normal
+   * tutorial flow; level 1 is written once, and explicit Replay from Home enables Exit tutorial.
    */
   @Test
   fun relaunchLoopRunsTheLessonEveryTimeAndAwardsTheLevelOnce() {
@@ -393,91 +460,70 @@ class SpatialHostLogicTest {
         prefs = mapOf("schema" to SpatialHostConfig.PREFS_SCHEMA, "status" to next.status.wire, "level" to next.level, "motion" to next.motion.wire)
       }
     }
-    // First launch: skip.
+    // First launch: normal flow completes and awards level 1 once.
     launch().also {
       assertEquals(ExperienceMode.MEET_INFIE, it.mode)
       assertFalse(it.replay)
-      assertTrue(it.skip())
+      assertFalse(it.skip())
+      walkToEnd(it)
+      assertTrue(it.complete())
       assertEquals(ExperienceMode.HOME, it.mode)
     }
     assertEquals(1, saves)
-    assertEquals("skipped", prefs["status"])
-    assertEquals(0, prefs["level"])
-    // Second: the lesson again, as a replay; exiting it writes nothing.
-    launch().also {
-      assertEquals(ExperienceMode.MEET_INFIE, it.mode)
-      assertTrue(it.replay)
-      assertTrue(it.skip())
-    }
-    assertEquals(1, saves)
-    // Third: finishing it awards the first level, once.
-    launch().also {
-      assertEquals(ExperienceMode.MEET_INFIE, it.mode)
-      walkToEnd(it)
-      assertTrue(it.complete())
-    }
-    assertEquals(2, saves)
     assertEquals("completed", prefs["status"])
     assertEquals(1, prefs["level"])
-    // Fourth and fifth: the lesson every time; finishing or exiting stores nothing new.
-    repeat(2) { round ->
-      launch().also {
-        assertEquals(ExperienceMode.MEET_INFIE, it.mode)
-        assertTrue(it.replay)
-        assertEquals(1, it.persisted.level)
-        if (round == 0) {
-          walkToEnd(it)
-          assertTrue(it.complete())
-        } else {
-          assertTrue(it.skip())
-        }
-        assertEquals(ExperienceMode.HOME, it.mode)
-      }
+
+    // Second launch: automatic sign-in is still normal flow (replay=false); finishing writes nothing.
+    launch().also {
+      assertEquals(ExperienceMode.MEET_INFIE, it.mode)
+      assertFalse(it.replay)
+      assertFalse(it.skip())
+      assertEquals(1, it.persisted.level)
+      walkToEnd(it)
+      assertTrue(it.complete())
+      assertEquals(ExperienceMode.HOME, it.mode)
+      // Explicit Replay from Home sets replay=true and allows Exit tutorial without lowering level.
+      assertTrue(it.startReplay())
+      assertTrue(it.replay)
+      assertTrue(it.skip())
+      assertEquals(ExperienceMode.HOME, it.mode)
+      assertFalse(it.replay)
     }
-    assertEquals(2, saves)
+    assertEquals(1, saves)
     assertEquals(1, prefs["level"])
+
+    // Legacy stored "skipped" preference still runs normal flow on sign-in and awards level 1 on finish.
+    val legacySkipped = PersistedOnboarding.fromStored(SpatialHostConfig.PREFS_SCHEMA, "skipped", 0, null)
+    val afterSkipWrites = ArrayList<PersistedOnboarding>()
+    val afterSkip = MeetInfieState(legacySkipped) { afterSkipWrites.add(it) }
+    assertEquals(ExperienceMode.MEET_INFIE, afterSkip.mode)
+    assertFalse(afterSkip.replay)
+    assertFalse(afterSkip.skip())
+    walkToEnd(afterSkip)
+    assertTrue(afterSkip.complete())
+    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1)), afterSkipWrites)
   }
 
   @Test
-  fun meetInfieSkipAndReplayNeverLowerTheLevel() {
+  fun explicitReplayNeverLowersTheLevel() {
     val saved = ArrayList<PersistedOnboarding>()
-    val state = MeetInfieState(PersistedOnboarding()) { saved.add(it) }
-    assertTrue(state.skip())
-    assertEquals(ExperienceMode.HOME, state.mode)
-    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.SKIPPED, 0)), saved)
+    val state = MeetInfieState(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1)) { saved.add(it) }
+    walkToEnd(state)
+    assertTrue(state.complete())
+    assertTrue(saved.isEmpty())
 
-    // A skipped first run can still earn the first level from Home.
+    // Explicit replay: exit early or finish both preserve level 1 without writing.
     assertTrue(state.startReplay())
     assertTrue(state.replay)
-    assertFalse(state.startReplay())
-    walkToEnd(state)
-    assertTrue(state.complete())
-    assertEquals(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1), saved.last())
-
-    // Replaying after completion stores nothing, whether finished or left early.
-    val writes = saved.size
-    assertTrue(state.startReplay())
     assertFalse(state.targeted)
     assertTrue(state.skip())
+    assertFalse(state.replay)
     assertTrue(state.startReplay())
     walkToEnd(state)
     assertTrue(state.complete())
-    assertEquals(writes, saved.size)
+    assertTrue(saved.isEmpty())
     assertEquals(1, state.persisted.level)
     assertEquals(MeetInfieStatus.COMPLETED, state.persisted.status)
-
-    // A relaunch after a first-run skip runs the lesson again as a replay at level 0.
-    // Finishing it still awards the first level.
-    val afterSkip = ArrayList<PersistedOnboarding>()
-    val skipped = MeetInfieState(PersistedOnboarding(MeetInfieStatus.SKIPPED, 0)) { afterSkip.add(it) }
-    assertEquals(ExperienceMode.MEET_INFIE, skipped.mode)
-    assertTrue(skipped.replay)
-    assertEquals(0, skipped.persisted.level)
-    assertTrue(afterSkip.isEmpty())
-    assertFalse(skipped.startReplay())
-    walkToEnd(skipped)
-    assertTrue(skipped.complete())
-    assertEquals(listOf(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1)), afterSkip)
   }
 
   @Test
@@ -550,10 +596,10 @@ class SpatialHostLogicTest {
     // Already signed in: a second attempt changes nothing.
     assertFalse(session.signIn("dev@i2.app", "password"))
 
-    // Infie fades in over INFIE_FADE_S of active time.
+    // Infie fades in smoothly via smoothstep over INFIE_FADE_S of active time.
     assertEquals(0f, session.infieOpacity(reducedMotion = false), 0f)
     // Frames advance at most 0.1 s each, so step there in frame-sized ticks.
-    repeat(4) { session.tick(SpatialHostConfig.INFIE_FADE_S * 0.125f, reducedMotion = false, lessonSurfaceReady = true) }
+    repeat(10) { session.tick(SpatialHostConfig.INFIE_FADE_S * 0.05f, reducedMotion = false, lessonSurfaceReady = true) }
     assertEquals(0.5f, session.infieOpacity(reducedMotion = false), 0.01f)
     assertEquals(1f, session.infieOpacity(reducedMotion = true), 0f)
     // A long hitch (a pause, a dropped frame) advances at most 0.1 s.
@@ -602,10 +648,11 @@ class SpatialHostLogicTest {
     val landing = StageLayout.infieLanding(anchor)
     val messages = StageLayout.messages(anchor)
     val home = StageLayout.homePanel(anchor)
-    // Infie lands left of center (world +X here); messages and Home are on the viewer's right.
+    // Infie lands left of center (world +X here); unified experience surface (Lesson & Home) sits identically on her right.
     assertTrue("Infie must land on the viewer's left, was ${landing.position.x}", landing.position.x > 0.1f)
     assertTrue("messages must be on the viewer's right, was ${messages.position.x}", messages.position.x < -0.1f)
-    assertTrue(home.position.x < messages.position.x)
+    assertVec(messages.position, home.position)
+    assertDir(messages.forwardToViewer, home.forwardToViewer)
     for (slot in listOf(landing, messages, home)) {
       // Same reading distance and height as the sign-in panel, facing the viewer.
       assertEquals(anchor.position.y, slot.position.y, 0f)
@@ -623,17 +670,21 @@ class SpatialHostLogicTest {
       assertFalse(PanelPlacementCalculator.isOutOfView(viewer, Vec3(0f, 0f, 1f), slot.position))
     }
 
-    // Seen from the viewer, each panel's left edge clears Infie's widest point.
+    // Seen from the viewer, the unified 0.58 x 0.54 m panel's left edge clears Infie's widest point by >= 2 deg.
     val infieHalfWidth = SpatialHostConfig.INFIE_HALF_WIDTH_UNITS * SpatialHostConfig.INFIE_SCALE
     val infieRightEdge = SpatialHostConfig.INFIE_LAND_YAW_RAD + atan2(infieHalfWidth, distance)
-    for ((name, yaw, width) in listOf(
-      Triple("messages", SpatialHostConfig.MESSAGES_YAW_RAD, SpatialHostConfig.MESSAGES_WIDTH_M),
-      Triple("home", SpatialHostConfig.HOME_PANEL_YAW_RAD, SpatialHostConfig.PANEL_WIDTH_M),
-    )) {
-      val leftEdge = yaw - atan2(width / 2f, distance)
-      val gapDeg = (leftEdge - infieRightEdge) * 180f / PI.toFloat()
-      assertTrue("gap between Infie and the $name panel was $gapDeg deg", gapDeg >= 2f)
-    }
+    val leftEdge = SpatialHostConfig.EXPERIENCE_YAW_RAD - atan2(SpatialHostConfig.MESSAGES_WIDTH_M / 2f, distance)
+    val gapDeg = (leftEdge - infieRightEdge) * 180f / PI.toFloat()
+    assertTrue("gap between Infie and unified experience panel was $gapDeg deg", gapDeg >= 2f)
+
+    // System recenter after user walks and turns: computeFrontPose places a fresh anchor and slots follow.
+    val walkedViewer = Vec3(2.0f, 1.48f, -1.2f)
+    val walkedLook = Vec3(-1f, 0f, 0f)
+    val recentered = PanelPlacementCalculator.computeFrontPose(walkedViewer, walkedLook)!!
+    val recenteredMessages = StageLayout.messages(recentered)
+    val recenteredInfie = StageLayout.infieLanding(recentered)
+    assertFalse(PanelPlacementCalculator.isOutOfView(walkedViewer, walkedLook, recenteredMessages.position))
+    assertFalse(PanelPlacementCalculator.isOutOfView(walkedViewer, walkedLook, recenteredInfie.position))
 
     // The layout turns with the anchor: rotate the whole scene 90 degrees.
     val turned = PanelPlacement(Vec3(-distance, 1.31f, 0f), HorizontalDir(1f, 0f))
@@ -662,50 +713,70 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun entranceFadesSwirlsCirclesTheViewerOnceAndLandsLeft() {
+  fun entranceFadesFromFarAwaySwirlsInContinuouslyOrbits360AndLandsLeft() {
     val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M
     val anchor = PanelPlacement(Vec3(0f, 1.31f, distance), HorizontalDir(0f, -1f))
     val viewer = StageLayout.nominalViewer(anchor)
     val landing = StageLayout.infieLanding(anchor).position
 
-    // Fade: front and center, looking at the viewer.
-    val fading = InfieEntrance.stand(SpatialHostConfig.INFIE_FADE_S / 2f, false, anchor, viewer, EntranceKind.TUTORIAL)
-    assertVec(anchor.position, fading.position)
-    assertDir(HorizontalDir(0f, -1f), HorizontalDir(fading.faceX, fading.faceZ))
-    assertEquals("fade", InfieEntrance.phase(0f, reducedMotion = false, EntranceKind.TUTORIAL))
+    // Starts far away (ENTRANCE_START_DISTANCE_M ahead of viewer), elevated, looking at viewer.
+    val start = InfieEntrance.stand(0f, false, anchor, viewer, EntranceKind.TUTORIAL)
+    val startDist = YawFollower.horizontalLength(start.position.x - viewer.x, start.position.z - viewer.z)
+    assertEquals(SpatialHostConfig.ENTRANCE_START_DISTANCE_M, startDist, 1e-3f)
+    assertEquals(anchor.position.y + SpatialHostConfig.ENTRANCE_START_LIFT_M, start.position.y, 1e-3f)
+    assertDir(HorizontalDir(0f, -1f), HorizontalDir(start.faceX, start.faceZ))
+    assertEquals("fade-approach", InfieEntrance.phase(0f, reducedMotion = false, EntranceKind.TUTORIAL))
 
-    // Swirl: leaves the center, stays near it, and returns to it.
-    var maxOffset = 0f
-    for (i in 0..100) {
-      val t = InfieEntrance.SWIRL_START + SpatialHostConfig.SWIRL_S * i / 100f
+    // Approach: comes closer while swirling laterally and vertically, reaching anchor.position at ORBIT_START.
+    var maxSideways = 0f
+    var prevDist = startDist
+    for (i in 1..100) {
+      val t = SpatialHostConfig.APPROACH_S * i / 100f
       val p = InfieEntrance.stand(t, false, anchor, viewer, EntranceKind.TUTORIAL).position
-      val dx = p.x - anchor.position.x
-      val dy = p.y - anchor.position.y
-      val dz = p.z - anchor.position.z
-      val offset = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
-      // The loop rises as it turns, so its reach is at most 2/sqrt(3) of the radius.
-      assertTrue("swirl offset $offset", offset <= SpatialHostConfig.SWIRL_RADIUS_M * 1.155f + 1e-4f)
-      maxOffset = maxOf(maxOffset, offset)
+      val alongAhead = p.z - viewer.z
+      assertTrue("approach must move monotonically closer at step $i", alongAhead <= prevDist + 1e-4f)
+      prevDist = alongAhead
+      maxSideways = maxOf(maxSideways, abs(p.x - viewer.x))
     }
-    assertTrue("swirl never left the center: $maxOffset", maxOffset > 0.05f)
-    assertEquals("swirl", InfieEntrance.phase(InfieEntrance.SWIRL_START + 0.1f, reducedMotion = false, EntranceKind.TUTORIAL))
+    assertTrue("swirling approach must arc laterally, max was $maxSideways", maxSideways > 0.10f)
+    assertEquals("swirl", InfieEntrance.phase(SpatialHostConfig.INFIE_FADE_S + 0.1f, reducedMotion = false, EntranceKind.TUTORIAL))
     assertVec(anchor.position, InfieEntrance.stand(InfieEntrance.ORBIT_START, false, anchor, viewer, EntranceKind.TUTORIAL).position)
 
-    // Orbit: a full 360-degree turn around the viewer and on to her landing spot. Leftward
-    // first, never reversing, never too close to the head, no faster than before.
+    // C¹ continuity check: velocity vector just before ORBIT_START matches velocity just after ORBIT_START.
+    for (kind in listOf(EntranceKind.TUTORIAL, EntranceKind.REPLAY)) {
+      val tJoin = InfieEntrance.orbitStart(kind)
+      val eps = 0.002f
+      val pPrev = InfieEntrance.stand(tJoin - eps, false, anchor, viewer, kind).position
+      val pJoin = InfieEntrance.stand(tJoin, false, anchor, viewer, kind).position
+      val pNext = InfieEntrance.stand(tJoin + eps, false, anchor, viewer, kind).position
+      val vxBefore = (pJoin.x - pPrev.x) / eps
+      val vyBefore = (pJoin.y - pPrev.y) / eps
+      val vzBefore = (pJoin.z - pPrev.z) / eps
+      val vxAfter = (pNext.x - pJoin.x) / eps
+      val vyAfter = (pNext.y - pJoin.y) / eps
+      val vzAfter = (pNext.z - pJoin.z) / eps
+      val dv = kotlin.math.sqrt(
+        (vxAfter - vxBefore) * (vxAfter - vxBefore) +
+          (vyAfter - vyBefore) * (vyAfter - vyBefore) +
+          (vzAfter - vzBefore) * (vzAfter - vzBefore),
+      )
+      assertTrue("C¹ velocity discontinuity at $kind orbit join: dv=$dv m/s", dv < 0.08f)
+    }
+
+    // Shortened magical full 360-degree orbit around the viewer and on to her landing spot.
+    assertTrue("orbit should be shortened below 6.5 s", SpatialHostConfig.ORBIT_S <= 6.5f)
+    assertTrue("total entrance should be under 9 s", InfieEntrance.duration(false) < 9.0f)
     val o = orbitPath(anchor, viewer)
     assertEquals(false, o.wentRightFirst)
     assertTrue("she must pass behind the viewer", o.visitedBehind)
     assertEquals(InfieEntrance.ORBIT_SWEEP_RAD, o.unwrapped, 0.02f)
     assertTrue("a full turn is at least 360 degrees, was ${abs(o.unwrapped) * 180f / PI.toFloat()}", abs(o.unwrapped) >= 2f * PI.toFloat())
     assertTrue("the turn reverses: ${o.maxReverseStep}", o.maxReverseStep <= 1e-5f)
-    // After the full turn she comes back in from the viewer's right and crosses straight ahead.
     assertTrue("never crossed straight ahead after the full turn", o.crossedAheadFromRight)
-    // Lands 15 degrees left of center, slowing to a stop.
     assertEquals(SpatialHostConfig.INFIE_LAND_YAW_RAD, o.finalAngle, 0.5f * PI.toFloat() / 180f)
     assertTrue("still moving ${o.lastStepMeters} m at landing", o.lastStepMeters < 0.001f)
-    // The earlier 345-degree, 7.5 s orbit peaked at about 1.198 m/s; this one is no faster.
-    assertTrue("peak speed ${o.peakSpeed} m/s", o.peakSpeed <= 1.20f)
+    // Peak linear speed stays comfortably bounded (<= 1.55 m/s at 0.92 m outer radius).
+    assertTrue("peak speed ${o.peakSpeed} m/s", o.peakSpeed <= 1.55f)
     assertVec(landing, InfieEntrance.stand(InfieEntrance.LANDED_AT, false, anchor, viewer, EntranceKind.TUTORIAL).position)
     assertEquals("landed", InfieEntrance.phase(InfieEntrance.LANDED_AT, reducedMotion = false, EntranceKind.TUTORIAL))
     for (i in 0..400) {
@@ -804,7 +875,7 @@ class SpatialHostLogicTest {
       val run = runSignIn(PersistedOnboarding(), reduced, bridgeReadyAt = 0f)
       assertEquals(EntranceKind.TUTORIAL, run.kind)
       if (!reduced) {
-        assertEquals(listOf("fade", "swirl", "orbit", "landed"), run.phases)
+        assertEquals(listOf("fade-approach", "swirl", "orbit", "landed"), run.phases)
       } else {
         assertEquals(listOf("landed"), run.phases)
       }
@@ -841,17 +912,17 @@ class SpatialHostLogicTest {
         val run = runSignIn(stored, reduced, bridgeReadyAt = 0f)
         val label = "${stored.status} reduced=$reduced phases=${run.phases}"
         assertEquals(label, EntranceKind.TUTORIAL, run.kind)
-        assertEquals(label, if (reduced) listOf("landed") else listOf("fade", "swirl", "orbit", "landed"), run.phases)
+        assertEquals(label, if (reduced) listOf("landed") else listOf("fade-approach", "swirl", "orbit", "landed"), run.phases)
         assertEquals(label, HostLayout.LESSON, run.layoutAfter)
         assertEquals(label, MeetInfieSteps.FIRST, run.state.stepId)
-        assertEquals(label, stored.status != MeetInfieStatus.NONE, run.state.replay)
+        assertFalse("$label: sign-in must keep replay=false", run.state.replay)
         assertEquals(label, InfieEntrance.duration(reduced), run.readyAt, 1f / 72f + 1e-4f)
         // What both pages get on the landing tick: ready, in the lesson, on its first step.
         val snapshot = JSONObject(BoundedChatState().snapshotJson(run.state.experienceJson(reduced), run.session.json()))
         assertEquals("ready", snapshot.getJSONObject("session").getString("stage"))
         assertEquals("meet-infie", snapshot.getJSONObject("experience").getString("mode"))
         assertEquals("intro", snapshot.getJSONObject("experience").getString("stepId"))
-        // Continue through every step: the layout stays the lesson until Enter Home.
+        // Continue through every step: the layout stays the lesson until completion.
         val layout = { HostLayout.of(run.session.stage, run.state.mode == ExperienceMode.MEET_INFIE) }
         while (run.state.stepId != MeetInfieSteps.LAST) {
           assertEquals(label, HostLayout.LESSON, layout())
@@ -870,7 +941,7 @@ class SpatialHostLogicTest {
     val session = HostSession()
     assertTrue(session.signIn("dev@i2.app", "password"))
     assertEquals(0f, session.infieOpacity(reducedMotion = false), 0f)
-    repeat(4) { session.tick(SpatialHostConfig.INFIE_FADE_S / 8f, reducedMotion = false, lessonSurfaceReady = true) }
+    repeat(10) { session.tick(SpatialHostConfig.INFIE_FADE_S * 0.05f, reducedMotion = false, lessonSurfaceReady = true) }
     assertEquals(0.5f, session.infieOpacity(reducedMotion = false), 0.01f)
   }
 
@@ -886,14 +957,18 @@ class SpatialHostLogicTest {
       val session = run.session
       val state = run.state
       assertEquals(HostLayout.LESSON, run.layoutAfter)
-      // Exit tutorial is the user's way to Home.
+      // Normal sign-in flow cannot skip early; finish the lesson to reach Home.
+      assertFalse(state.replay)
+      assertFalse(state.skip())
       assertFalse(state.startReplay())
-      assertTrue(state.skip())
+      walkToEnd(state)
+      assertTrue(state.complete())
       assertEquals(HostLayout.HOME, HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE))
 
-      // Replay is refused until Home is ready, and starts the tutorial's entrance there.
+      // Explicit Replay from Home sets replay=true and runs the replay entrance.
       assertFalse(HostSession().startReplayEntrance())
       assertTrue(state.startReplay())
+      assertTrue(state.replay)
       assertTrue(session.startReplayEntrance())
       assertFalse(session.startReplayEntrance())
       assertEquals(EntranceKind.REPLAY, session.entranceKind)
@@ -901,8 +976,8 @@ class SpatialHostLogicTest {
       // She is already visible: no fade, and the flight starts exactly where she stands.
       assertEquals(1f, session.infieOpacity(reducedMotion = false), 0f)
       assertVec(landing, InfieEntrance.stand(0f, false, anchor, viewer, EntranceKind.REPLAY).position)
-      assertVec(anchor.position, InfieEntrance.stand(InfieEntrance.SWIRL_START, false, anchor, viewer, EntranceKind.REPLAY).position)
-      assertVec(landing, InfieEntrance.stand(InfieEntrance.LANDED_AT, false, anchor, viewer, EntranceKind.REPLAY).position)
+      assertVec(anchor.position, InfieEntrance.stand(SpatialHostConfig.REPLAY_GLIDE_S, false, anchor, viewer, EntranceKind.REPLAY).position)
+      assertVec(landing, InfieEntrance.stand(InfieEntrance.landedAt(EntranceKind.REPLAY), false, anchor, viewer, EntranceKind.REPLAY).position)
 
       val phases = ArrayList<String>()
       var ticks = 0
@@ -915,10 +990,15 @@ class SpatialHostLogicTest {
       assertEquals(HostLayout.LESSON, HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE))
       assertEquals(MeetInfieSteps.FIRST, state.stepId)
       assertTrue(state.replay)
+      // Explicit replay DOES allow Exit tutorial (skip).
+      assertTrue(state.skip())
+      assertEquals(HostLayout.HOME, HostLayout.of(session.stage, state.mode == ExperienceMode.MEET_INFIE))
+      assertFalse(state.replay)
     }
     // Reduced motion: a replay from Home keeps her visible and goes straight to the lesson.
     val calm = runSignIn(PersistedOnboarding(MeetInfieStatus.COMPLETED, 1), reduced = true, bridgeReadyAt = 0f)
-    assertTrue(calm.state.skip())
+    walkToEnd(calm.state)
+    assertTrue(calm.state.complete())
     assertTrue(calm.state.startReplay())
     assertTrue(calm.session.startReplayEntrance())
     assertEquals(1f, calm.session.infieOpacity(reducedMotion = true), 0f)
@@ -1045,33 +1125,51 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun controllerAContinuesOncePerPressOnlyDuringTheLesson() {
+  fun controllerAContinuesOncePerRisingPressOnlyDuringTheLesson() {
     val input = JSONObject(PanelProtocol.CONTINUE_INPUT)
     assertEquals(setOf("version", "type"), input.keyNames())
     assertEquals(1, input.getInt("version"))
     assertEquals("input.continue", input.getString("type"))
-    // The panel cannot send it back as a command.
     assertNull(PanelProtocol.parseCommand(PanelProtocol.CONTINUE_INPUT))
     val gate = ContinueButtonGate()
     assertFalse(gate.accept(pressed = false, nowSeconds = 1f, lessonShowing = true))
     assertFalse(gate.accept(pressed = true, nowSeconds = 1f, lessonShowing = false))
-    assertTrue(gate.accept(pressed = true, nowSeconds = 1f, lessonShowing = true))
-    // A second press inside the debounce window is ignored.
-    assertFalse(gate.accept(pressed = true, nowSeconds = 1f + SpatialHostConfig.CONTINUE_DEBOUNCE_S / 2f, lessonShowing = true))
-    assertTrue(gate.accept(pressed = true, nowSeconds = 1.01f + SpatialHostConfig.CONTINUE_DEBOUNCE_S, lessonShowing = true))
+    // Release before pressing during the lesson.
+    assertFalse(gate.accept(pressed = false, nowSeconds = 1.05f, lessonShowing = true))
+    assertTrue(gate.accept(pressed = true, nowSeconds = 1.1f, lessonShowing = true))
+    // Holding A continuously past the debounce window must NOT auto-repeat.
+    assertFalse(gate.accept(pressed = true, nowSeconds = 2.0f, lessonShowing = true))
+    // Releasing and pressing inside debounce window is ignored.
+    assertFalse(gate.accept(pressed = false, nowSeconds = 1.15f, lessonShowing = true))
+    assertFalse(gate.accept(pressed = true, nowSeconds = 1.2f, lessonShowing = true))
+    // Releasing and pressing after debounce window succeeds.
+    assertFalse(gate.accept(pressed = false, nowSeconds = 1.5f, lessonShowing = true))
+    assertTrue(gate.accept(pressed = true, nowSeconds = 1.6f, lessonShowing = true))
+    // syncPressed(true) suppresses firing if A was already held across a layout transition.
+    gate.syncPressed(true)
+    assertFalse(gate.accept(pressed = true, nowSeconds = 3.0f, lessonShowing = true))
   }
 
   @Test
-  fun infieFadeRestoresEachGlbMaterial() {
+  fun infieFadeResolvesGlbMaterialsByNameAndFallback() {
     assertEquals(4, InfieMaterials.ORIGINALS.size)
-    assertTrue(InfieMaterials.ORIGINALS[InfieMaterials.TEXTURED_INDEX].translucent)
+    // Out-of-order glTF material names still resolve to their exact original spec.
+    val tail = InfieMaterials.specFor("GLB_Tail", fallbackIndex = 0, totalCount = 4)
+    assertNotNull(tail)
+    assertTrue(tail!!.translucent)
+    val eyes = InfieMaterials.specFor("GLB_Eyes", fallbackIndex = 3, totalCount = 4)
+    assertNotNull(eyes)
+    assertFalse(eyes!!.translucent)
+    // Fallback by index works when mesh name is unavailable on a 4-material mesh.
+    assertEquals("GLB_Silver", InfieMaterials.specFor(null, fallbackIndex = 2, totalCount = 4)?.name)
+    assertNull(InfieMaterials.specFor("Unknown", fallbackIndex = 0, totalCount = 2))
     for (index in InfieMaterials.ORIGINALS.indices) {
       val original = InfieMaterials.ORIGINALS[index]
-      val faded = InfieMaterials.albedo(index, 0.25f)
+      val faded = InfieMaterials.albedo(original, 0.25f)
       assertEquals(0.25f, faded[3], 0f)
-      val restored = InfieMaterials.albedo(index, 1f)
+      val restored = InfieMaterials.albedo(original, 1f)
       assertEquals(listOf(original.r, original.g, original.b, 1f), restored.toList())
-      assertEquals(0f, InfieMaterials.albedo(index, -1f)[3], 0f)
+      assertEquals(0f, InfieMaterials.albedo(original, -1f)[3], 0f)
     }
   }
 

@@ -381,7 +381,10 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     context: { depth: 'home' },
     session,
     experience,
-    messages: [{ id: 1, role: 'user', text: 'Hello' }],
+    messages: [
+      { id: 1, role: 'assistant', text: "Hey it's nice to see you again, Null." },
+      { id: 2, role: 'user', text: 'Hello' },
+    ],
   };
   assert.deepEqual(parseHostSnapshot(JSON.stringify(snapshot)), snapshot);
   // Meet Infie is an experience beside the depth, never a depth itself.
@@ -391,6 +394,7 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     { version: 1, type: 'state.snapshot', context: { depth: 'home' }, messages: [] },
     { ...snapshot, extra: true },
     { ...snapshot, experience: { ...experience, mode: 'project' } },
+    { ...snapshot, experience: { ...experience, stepId: 'windows' } },
     { ...snapshot, experience: { ...experience, stepId: 'grab-window' } },
     { ...snapshot, experience: { ...experience, level: 2 } },
     { ...snapshot, experience: { ...experience, status: 'done' } },
@@ -430,7 +434,7 @@ test('spatial host message contract accepts only allowlisted panel messages and 
   );
   assert.equal(
     parseHostSnapshot(
-      JSON.stringify({ ...snapshot, messages: [{ id: 1, role: 'assistant', text: 'no' }] })
+      JSON.stringify({ ...snapshot, messages: [{ id: 1, role: 'system', text: 'no' }] })
     ),
     null
   );
@@ -481,7 +485,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // frame can map READY + lesson to the lesson layout before the replay entrance.
   assert.match(
     activity,
-    /if \(meetInfie\.startReplay\(\)\) \{\r?\n\s+session\.startReplayEntrance\(\)/
+    /if \(meetInfie\.startReplay\(\)\) \{\r?\n\s+chatState\.startTutorialStream\(\)\r?\n\s+session\.startReplayEntrance\(\)/
   );
   assert.doesNotMatch(activity, /lessonMode = true\r?\n\s+session\.startReplayEntrance/);
   // Lesson commands (Skip included) stay refused until Infie has landed.
@@ -500,31 +504,43 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode\)/);
   assert.doesNotMatch(activity, /enum class Layout\b/);
   assert.match(logic, /fun flies\(reducedMotion: Boolean\): Boolean = !reducedMotion/);
-  // A full 360-degree turn plus the 15 degrees to her landing spot, leftward.
+  // Far-away swirling approach joined C¹ continuously into a shortened full 360-degree orbit.
+  assert.match(logic, /const val ENTRANCE_START_DISTANCE_M = 5\.0f/);
   assert.match(logic, /val ORBIT_SWEEP_RAD = -2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
-  assert.match(logic, /const val ORBIT_S = 8\.2f/);
+  assert.match(logic, /const val ORBIT_S = 5\.8f/);
   assert.match(logic, /const val MIN_HEAD_CLEARANCE_M = /);
-  // Every sign-in starts the lesson; a stored finish or skip only makes it a replay.
+  // Every sign-in starts normal flow (replay = false); stored completion is never conflated with replay.
   assert.match(logic, /var mode: ExperienceMode = ExperienceMode\.MEET_INFIE\r?\n/);
-  assert.match(logic, /var replay: Boolean = initial\.status != MeetInfieStatus\.NONE\r?\n/);
+  assert.match(logic, /var replay: Boolean = false\r?\n/);
+  assert.doesNotMatch(logic, /var replay: Boolean = initial\.status != MeetInfieStatus\.NONE/);
   assert.doesNotMatch(logic, /else ExperienceMode\.HOME/);
   assert.match(
     logic,
     /fun startReplay\(\): Boolean \{\r?\n\s+if \(mode != ExperienceMode\.HOME\) return false/
   );
-  assert.doesNotMatch(logic, /StepGate\.RECENTER|"facing"|noteRecentered/);
+  assert.doesNotMatch(logic, /StepGate\.RECENTER|"facing"|noteRecentered|"windows"/);
   assert.doesNotMatch(activity, /noteRecentered/);
-  // The floating messages: a second mesh panel, no glass, a premultiplied blend so its
-  // page can fade in, the page told how it blends, A left to the host.
+  // Unified floating experience panel (Meet Infie and Home): premultiplied blend, no glass,
+  // render order strictly below ISDK cursors (0) at creation and across reshapes.
   assert.match(activity, /registrationId = R\.id\.spatial_host_messages/);
   assert.match(
     activity,
     /MESSAGES\("surface=messages&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
   );
   assert.match(logic, /const val MESSAGES_BLEND = "premultiplied"/);
+  assert.match(logic, /const val PANEL_MESH_RENDER_ORDER = -10/);
+  assert.match(logic, /const val INFIE_TRANSLUCENT_RENDER_ORDER = -20/);
   assert.match(activity, /"premultiplied" -> AlphaMode\.PREMULTIPLIED/);
   assert.match(activity, /includeGlass = false/);
   assert.match(activity, /alphaMode = MESSAGES_ALPHA_MODE/);
+  assert.match(activity, /withPanelRenderOrder\(options\)/);
+  assert.match(activity, /setRenderOrder\(order\)/);
+  assert.match(activity, /applyPanelRenderOrder\(sceneObject, "messages"\)/);
+  assert.match(activity, /applyPanelRenderOrder\(sceneObject, "main"\)/);
+  assert.match(
+    activity,
+    /HostLayout\.LESSON, HostLayout\.HOME -> messagesEntity\?\.let \{ it to messagesYaw \}/
+  );
   assert.match(activity, /messages_panel_config alphaMode=/);
   // Views are touched on the UI thread when a page is shown.
   assert.match(
@@ -538,20 +554,25 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // The real controller A: a rising edge on an active controller, debounced, lesson only.
   assert.match(activity, /controller\.isPressed\(ButtonBits\.ButtonA\)/);
   assert.match(activity, /controller\.type == ControllerType\.CONTROLLER/);
-  assert.match(
-    activity,
-    /continueGate\.accept\(pressed, nowSeconds, appliedLayout == HostLayout\.LESSON\)/
-  );
+  assert.match(activity, /val lessonShowing = appliedLayout == HostLayout\.LESSON && lessonMode/);
+  assert.match(activity, /continueGate\.accept\(pressed, nowSeconds, lessonShowing\)/);
+  assert.match(activity, /continueGate\.syncPressed\(isContinueButtonPressed\(\)\)/);
   assert.match(activity, /proxy\.postMessage\(PanelProtocol\.CONTINUE_INPUT\)/);
   // Not in the 0.15.0 jars.
   assert.doesNotMatch(activity, /isButtonJustPressed|getController\(/);
   assert.match(activity, /if \(!session\.isReady\(\) && command\.needsSignedIn\(\)\)/);
   assert.match(activity, /panel\.setComponent\(Visible\(false\)\)/);
-  assert.match(activity, /material\.setBlendMode\(BlendMode\.TRANSLUCENT\)/);
-  assert.match(
-    activity,
-    /InfieMaterials\.ORIGINALS\[index\]\.translucent\) BlendMode\.TRANSLUCENT else BlendMode\.OPAQUE/
-  );
+  // Infie GLB fade resolves materials by glTF name (never via .texture != null which is always null).
+  assert.match(activity, /mesh\?\.getMaterialName\(index\)/);
+  assert.match(activity, /InfieMaterials\.specFor\(name, index, rawMaterials\.size\)/);
+  assert.doesNotMatch(activity, /\.texture != null/);
+  assert.match(activity, /material\.setSortOrder\(SortOrder\.TRANSLUCENT\)/);
+  assert.match(activity, /material\.setSortOrder\(SortOrder\.OPAQUE\)/);
+  assert.match(activity, /material\.setDepthWrite\(DepthWrite\.DISABLE\)/);
+  assert.match(activity, /material\.setDepthWrite\(DepthWrite\.ENABLE\)/);
+  // Submit dismisses active IME/soft keyboard cleanly (OS still owns its keyboard dictation mic).
+  assert.match(activity, /is PanelCommand\.Submit ->[\s\S]*?hideSoftKeyboard\(\)/);
+  assert.match(activity, /webView\.endEditing\(\)/);
   assert.match(
     activity,
     /chatState\.snapshotJson\(meetInfie\.experienceJson\(reducedMotion\), session\.json\(\)\)/
@@ -662,20 +683,37 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   );
   assert.match(signInTs, /Accounts are created in the i2 desktop app\./);
   assert.match(signInTs, /Sign-in is checked on this headset only\./);
-  // The window lesson explains instead of pretending a grab happened.
-  assert.match(meetInfieTs, /isn't available yet/);
-  assert.match(
-    meetInfieTs,
-    /\{ id: "windows", gate: "none", activity: "none", interactive: false \}/
-  );
-  // The lesson opens with this exact line, not desktop B07.
+  // Window grabbing lesson is removed; exact new copy is present.
+  assert.doesNotMatch(meetInfieTs, /WINDOWS_LINE|"windows"|Grabbing and moving windows/);
   assert.match(
     meetInfieTs,
     /export const INTRO_LINE = "Hey it's nice to see you again, Null\.";\r?\n/
   );
+  assert.match(
+    meetInfieTs,
+    /I'm going to teach you how to use this VR experience and build projects in a whole new way\./
+  );
+  assert.match(
+    meetInfieTs,
+    /export const CHAT_SESSION_NOTICE = "Messages are kept for this session only\.";/
+  );
+  assert.match(meetInfieTs, /export const HOME_ARRIVED_LINE = "And now we're Home";/);
+  assert.match(
+    meetInfieTs,
+    /export const HOME_PROMPT_LINE = "Ask me anything, or open a project to get started\.";/
+  );
   assert.match(meetInfieTs, /case "intro":\r?\n\s+return \[INTRO_LINE\];/);
   assert.doesNotMatch(meetInfieTs, /B07_ORCHESTRATOR_LINE/);
   assert.doesNotMatch(meetInfieTs, /RECENTER_LINE|"facing"/);
+  // No on-screen Recenter, Skip tutorial, step counter, static Home greeting, or "Home" chrome.
+  assert.doesNotMatch(
+    panelTsx,
+    /Skip tutorial|Enter Home|Recenter|INFIE_HOME_GREETING|Meet Infie ·/
+  );
+  assert.match(panelTsx, /role="tooltip"/);
+  assert.match(panelTsx, /aria-describedby=\{tooltipId\}/);
+  assert.match(panelTsx, /data-dissolving=/);
+  assert.match(panelTsx, /data-morph-out=/);
   // The panel acts on the host's A like its visible Continue, never while typing.
   assert.match(panelTsx, /parseHostInput\(event\.data\)/);
   assert.match(panelTsx, /if \(isEditingText\(\)\) return;/);
@@ -701,6 +739,8 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(panelTsx, /data-focused=\{focused \? "true" : "false"\}/);
   assert.match(panelTsx, /DebugInstrumentPanel/);
   assert.match(panelTsx, /isDebugModeAllowed/);
+  // No RECORD_AUDIO or app-owned mic permission declared (dictation is OS-owned).
+  assert.doesNotMatch(manifest, /RECORD_AUDIO/);
 
   const shortCmake = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/short-cmake.gradle'),

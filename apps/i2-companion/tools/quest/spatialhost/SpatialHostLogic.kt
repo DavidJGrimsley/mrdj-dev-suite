@@ -50,13 +50,20 @@ internal object SpatialHostConfig {
    * positive toward the viewer's right.
    */
   const val INFIE_LAND_YAW_RAD = -0.2617994f // 15 degrees left of center
-  /** The floating messages start just right of Infie. */
-  const val MESSAGES_YAW_RAD = 0.2617994f // 15 degrees right
-  /** The full panel at the end is wider, so it sits a little further right. */
-  const val HOME_PANEL_YAW_RAD = 0.3839724f // 22 degrees right
-  /** The messages surface: transparent, so only the messages themselves show. */
-  const val MESSAGES_WIDTH_M = 0.52f
-  const val MESSAGES_HEIGHT_M = 0.42f
+  /** Unified floating surface slot for both Meet Infie and Home, right of Infie. */
+  const val EXPERIENCE_YAW_RAD = 0.3141593f // 18 degrees right
+  const val MESSAGES_YAW_RAD = EXPERIENCE_YAW_RAD
+  const val HOME_PANEL_YAW_RAD = EXPERIENCE_YAW_RAD
+  /** Unified floating surface: transparent, same size across tutorial and Home. */
+  const val MESSAGES_WIDTH_M = 0.58f
+  const val MESSAGES_HEIGHT_M = 0.54f
+  /**
+   * Render order offset within SortOrder.TRANSLUCENT so translucent mesh panels and
+   * glass rims always draw before IsdkDefaultCursorSystem cursors and lasers (order 0).
+   */
+  const val PANEL_MESH_RENDER_ORDER = -10
+  /** Translucent Infie materials (GLB_Tail and fade pass) draw before the cursor and panels. */
+  const val INFIE_TRANSLUCENT_RENDER_ORDER = -20
   /**
    * How the messages panel blends, as told to its page (`blend=` in the URL). The
    * activity maps it to the SDK alpha mode: "premultiplied" to AlphaMode.PREMULTIPLIED,
@@ -67,25 +74,30 @@ internal object SpatialHostConfig {
   const val MESSAGES_BLEND = "premultiplied"
 
   // Entrance after sign-in, in seconds of active (unpaused) time.
-  /** Infie fades in front and center first. */
-  const val INFIE_FADE_S = 0.8f
-  /** Then she swirls in front of the viewer and returns to the center. */
-  const val SWIRL_S = 1.8f
-  const val SWIRL_RADIUS_M = 0.12f
-  const val SWIRL_TURNS = 1.5f
+  /** Infie fades in smoothly from far away while beginning her swirling approach. */
+  const val ENTRANCE_START_DISTANCE_M = 5.0f
+  const val ENTRANCE_START_LIFT_M = 0.25f
+  const val INFIE_FADE_S = 1.0f
+  /** Duration of the far-away swirling approach into orbit entry (TUTORIAL). */
+  const val APPROACH_S = 2.4f
+  /** Replay glide from her landing spot to straight ahead, then front swirl into orbit. */
+  const val REPLAY_GLIDE_S = 0.6f
+  const val REPLAY_SWIRL_S = 1.4f
+  const val SWIRL_LIFT_M = 0.07f
   /**
-   * Then a full turn around the viewer and on to her landing spot (375 degrees). Long
-   * enough that her peak speed is no faster than the earlier 345-degree, 7.5 s orbit.
+   * Shortened magical full 360-degree turn around the viewer and on to her landing spot
+   * left of center (-375 degrees total), joined C¹ continuously from the swirling approach.
    */
-  const val ORBIT_S = 8.2f
-  const val ORBIT_RADIUS_M = 0.95f
+  const val ORBIT_S = 5.8f
+  const val ORBIT_ENTRY_SLOPE = 0.5f
+  const val ORBIT_RADIUS_M = 0.92f
   const val ORBIT_LIFT_M = 0.05f
   /** Never closer than this to the viewer's head, horizontally. */
   const val MIN_HEAD_CLEARANCE_M = 0.5f
   /** How far the orbit's center may follow a viewer who steps away. */
   const val ORBIT_CENTER_FOLLOW_MAX_M = 0.6f
-  /** A short settle after landing before the first message appears. */
-  const val LAND_SETTLE_S = 0.4f
+  /** A brief settle after landing before the first message appears. */
+  const val LAND_SETTLE_S = 0.2f
   /** Reduced motion: no fade or flight; this beat before the first message is kept. */
   const val REDUCED_ENTRANCE_S = 1.0f
   /**
@@ -355,7 +367,7 @@ internal class HostSession {
   fun tick(dtSeconds: Float, reducedMotion: Boolean, lessonSurfaceReady: Boolean): Boolean {
     if (stage != SessionStage.ENTRANCE) return false
     entranceSeconds += dtSeconds.coerceIn(0f, 0.1f)
-    val landed = InfieEntrance.duration(reducedMotion)
+    val landed = InfieEntrance.duration(reducedMotion, entranceKind)
     if (entranceSeconds < landed) return false
     if (!lessonSurfaceReady && entranceSeconds < landed + SpatialHostConfig.LESSON_SURFACE_WAIT_MAX_S) {
       waitingForLesson = true
@@ -369,7 +381,7 @@ internal class HostSession {
   @Synchronized
   fun isReady(): Boolean = stage == SessionStage.READY
 
-  /** Infie's opacity: hidden before sign-in, then a fade unless motion is reduced. A replay starts visible. */
+  /** Infie's opacity: hidden before sign-in, then a smoothstep fade unless motion is reduced. A replay starts visible. */
   @Synchronized
   fun infieOpacity(reducedMotion: Boolean): Float = when (stage) {
     SessionStage.SIGN_IN -> 0f
@@ -378,7 +390,8 @@ internal class HostSession {
       if (reducedMotion || entranceKind == EntranceKind.REPLAY) {
         1f
       } else {
-        (entranceSeconds / SpatialHostConfig.INFIE_FADE_S).coerceIn(0f, 1f)
+        val u = (entranceSeconds / SpatialHostConfig.INFIE_FADE_S).coerceIn(0f, 1f)
+        u * u * (3f - 2f * u)
       }
   }
 
@@ -402,21 +415,45 @@ internal class HostSession {
 internal enum class StepGate { NONE, TARGET }
 
 /**
- * Ordered Meet Infie lesson, mirrored by the panel's meetInfie.ts. Later window
- * lessons append here (or turn "windows" interactive) without renumbering.
- * There is no forced recenter step; Recenter stays available as a control.
+ * Ordered Meet Infie lesson, mirrored by the panel's meetInfie.ts.
+ * Back is only permitted before the live chat step ("teach" and "targeting").
  */
 internal object MeetInfieSteps {
   val GATES = linkedMapOf(
     "intro" to StepGate.NONE,
+    "teach" to StepGate.NONE,
     "targeting" to StepGate.TARGET,
     "chat" to StepGate.NONE,
-    "windows" to StepGate.NONE,
     "enter-home" to StepGate.NONE,
   )
   val IDS = GATES.keys.toList()
   val FIRST = IDS.first()
   val LAST = IDS.last()
+  val BACK_ALLOWED_IDS = setOf("teach", "targeting")
+  val CHAT_STEP_IDS = setOf("chat", "enter-home")
+}
+
+/** Authoritative Infie speech lines mirrored by meetInfie.ts. */
+internal object MeetInfieCopy {
+  const val INTRO_LINE = "Hey it's nice to see you again, Null."
+  const val TEACH_LINE = "I'm going to teach you how to use this VR experience and build projects in a whole new way."
+  const val TARGETING_LINE = "Point at the glowing button and select it. A controller ray, a pinch, or a tap all work."
+  const val CHAT_LINE = "Here you can talk with me about whatever you want, or use our conversation in a project."
+  const val FIRST_LEVEL_LINE =
+    "There's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now."
+  const val REPEAT_CLOSING_LINE =
+    "I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now."
+  const val HOME_ARRIVED_LINE = "And now we're Home"
+  const val HOME_PROMPT_LINE = "Ask me anything, or open a project to get started."
+
+  fun stepLine(stepId: String, status: MeetInfieStatus): String = when (stepId) {
+    "intro" -> INTRO_LINE
+    "teach" -> TEACH_LINE
+    "targeting" -> TARGETING_LINE
+    "chat" -> CHAT_LINE
+    "enter-home" -> if (status == MeetInfieStatus.COMPLETED) REPEAT_CLOSING_LINE else FIRST_LEVEL_LINE
+    else -> INTRO_LINE
+  }
 }
 
 internal enum class MeetInfieStatus(val wire: String) {
@@ -471,12 +508,11 @@ internal data class PersistedOnboarding(
 
 /**
  * Authoritative Meet Infie state. Mirrors desktop finishTutorial: only the first
- * completion awards level 1; skipping or leaving a replay never changes the level.
+ * completion awards level 1; leaving an explicit replay never changes the level.
  *
- * Every sign-in starts the lesson, whatever was stored: Home only follows the lesson's
- * own end (Enter Home) or the user's Skip/Exit. A stored finish or skip is kept and
- * makes the run a replay ("Exit tutorial") that awards nothing new, except a first
- * level when a skipped user finishes. Replay from Home runs it again the same way.
+ * Every sign-in runs the normal tutorial flow (replay = false), even when completion
+ * or a prior skip was stored. Explicit replay (replay = true) is entered only from
+ * [startReplay], which is the only state that exposes and accepts [skip] (Exit tutorial).
  */
 internal class MeetInfieState(
   initial: PersistedOnboarding,
@@ -488,7 +524,8 @@ internal class MeetInfieState(
     private set
   var stepId: String = MeetInfieSteps.FIRST
     private set
-  var replay: Boolean = initial.status != MeetInfieStatus.NONE
+  /** Distinct explicit-replay flag: false on every sign-in, true only after [startReplay]. */
+  var replay: Boolean = false
     private set
   var targeted: Boolean = false
     private set
@@ -508,8 +545,10 @@ internal class MeetInfieState(
     return true
   }
 
+  fun canGoBack(): Boolean = mode == ExperienceMode.MEET_INFIE && stepId in MeetInfieSteps.BACK_ALLOWED_IDS
+
   fun back(): Boolean {
-    if (mode != ExperienceMode.MEET_INFIE) return false
+    if (!canGoBack()) return false
     val index = MeetInfieSteps.IDS.indexOf(stepId)
     if (index <= 0) return false
     stepId = MeetInfieSteps.IDS[index - 1]
@@ -523,11 +562,11 @@ internal class MeetInfieState(
     return true
   }
 
-  /** Chat is open in Home and on the lesson's chat step only. */
-  fun acceptsChat(): Boolean = mode == ExperienceMode.HOME || stepId == "chat"
+  /** Chat opens on the chat step and remains open seamlessly through enter-home and Home. */
+  fun acceptsChat(): Boolean = mode == ExperienceMode.HOME || stepId in MeetInfieSteps.CHAT_STEP_IDS
 
   fun noteChatSent() {
-    if (mode == ExperienceMode.MEET_INFIE && stepId == "chat") chatted = true
+    if (mode == ExperienceMode.MEET_INFIE && stepId in MeetInfieSteps.CHAT_STEP_IDS) chatted = true
   }
 
   fun complete(): Boolean {
@@ -540,12 +579,9 @@ internal class MeetInfieState(
     return true
   }
 
+  /** Exits an explicitly replayed tutorial without altering persisted completion or level. */
   fun skip(): Boolean {
-    if (mode != ExperienceMode.MEET_INFIE) return false
-    if (persisted.status == MeetInfieStatus.NONE) {
-      persisted = persisted.copy(status = MeetInfieStatus.SKIPPED)
-      save(persisted)
-    }
+    if (mode != ExperienceMode.MEET_INFIE || !replay) return false
     goHome()
     return true
   }
@@ -632,20 +668,47 @@ internal class MeetInfieState(
   }
 }
 
+internal enum class ChatRole(val wire: String) {
+  USER("user"),
+  ASSISTANT("assistant"),
+}
+
 internal class BoundedChatState(
   private val maxCount: Int = SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT,
   private val maxSnapshotChars: Int = SpatialHostConfig.SNAPSHOT_MAX_CHARS,
 ) {
-  data class ChatLine(val id: Int, val text: String)
+  data class ChatLine(
+    val id: Int,
+    val role: ChatRole,
+    val text: String,
+    val tag: String? = null,
+  )
 
   private val messages = ArrayList<ChatLine>()
   private var nextMessageId = 1
 
   fun size(): Int = messages.size
 
-  fun appendMessage(text: String): Boolean {
+  fun lastMessage(): ChatLine? = messages.lastOrNull()
+
+  fun clear() {
+    messages.clear()
+  }
+
+  fun popTrailingTag(tag: String): Boolean {
+    val tail = messages.lastOrNull() ?: return false
+    if (tail.tag != tag) return false
+    messages.removeAt(messages.lastIndex)
+    return true
+  }
+
+  fun appendMessage(
+    text: String,
+    role: ChatRole = ChatRole.USER,
+    tag: String? = null,
+  ): Boolean {
     if (text.isBlank() || text.length > SpatialHostConfig.CHAT_TEXT_MAX_CHARS) return false
-    val candidate = ChatLine(nextMessageId, text)
+    val candidate = ChatLine(nextMessageId, role, text, tag)
     val removed = ArrayList<ChatLine>()
     while (messages.size >= maxCount && messages.isNotEmpty()) {
       removed.add(messages.removeAt(0))
@@ -665,6 +728,32 @@ internal class BoundedChatState(
     return true
   }
 
+  /** Seeds a fresh tutorial conversation with Infie's opening greeting. */
+  fun startTutorialStream() {
+    clear()
+    appendMessage(MeetInfieCopy.INTRO_LINE, ChatRole.ASSISTANT, tag = "step:intro")
+  }
+
+  /** Appends the assistant message for a lesson step when advancing forward. */
+  fun appendStepLine(stepId: String, status: MeetInfieStatus): Boolean {
+    val tag = "step:$stepId"
+    if (messages.lastOrNull()?.tag == tag) return true
+    return appendMessage(MeetInfieCopy.stepLine(stepId, status), ChatRole.ASSISTANT, tag = tag)
+  }
+
+  /** Appends the seamless Home transition messages after completing the tutorial. */
+  fun appendHomeArrival() {
+    appendMessage(MeetInfieCopy.HOME_ARRIVED_LINE, ChatRole.ASSISTANT, tag = "home:arrived")
+    appendMessage(MeetInfieCopy.HOME_PROMPT_LINE, ChatRole.ASSISTANT, tag = "home:prompt")
+  }
+
+  /** Quietly ensures the Home prompt is available when leaving an explicit replay early. */
+  fun ensureHomePromptAfterEarlyExit() {
+    if (messages.lastOrNull()?.text != MeetInfieCopy.HOME_PROMPT_LINE) {
+      appendMessage(MeetInfieCopy.HOME_PROMPT_LINE, ChatRole.ASSISTANT, tag = "home:prompt")
+    }
+  }
+
   /** Defaults to the largest session and experience objects so the cap holds for every state. */
   fun snapshotJson(
     experience: JSONObject = MeetInfieState.LARGEST_EXPERIENCE,
@@ -675,7 +764,7 @@ internal class BoundedChatState(
       encoded.put(
         JSONObject()
           .put("id", message.id)
-          .put("role", "user")
+          .put("role", message.role.wire)
           .put("text", message.text),
       )
     }
@@ -814,51 +903,61 @@ internal object StageLayout {
 }
 
 /**
- * Infie's entrance after sign-in, as a pure function of active time.
+ * Infie's entrance after sign-in, as a pure C¹-continuous function of active time.
  *
- * 1. Fade: she holds front and center while she fades in.
- * 2. Swirl: a small loop in front of the viewer's view that starts and ends at the center.
- * 3. Orbit: a full 360-degree turn around the viewer and on to her landing spot left of
- *    center (375 degrees in all). She goes leftward first (counterclockwise seen from
- *    above), passes behind the viewer, comes back in from their right, crosses straight
- *    ahead and eases to a stop 15 degrees left, with no reversal. The orbit is centered
- *    on the viewer: its center eases toward a viewer who has stepped away (up to a
- *    limit), and it never comes closer to their head than
- *    [SpatialHostConfig.MIN_HEAD_CLEARANCE_M].
- * 4. Settle, then the session is ready and the first message appears.
+ * For [EntranceKind.TUTORIAL]:
+ * 1. Far-away fade-in + swirling approach (`0 .. APPROACH_S`): Infie starts far ahead
+ *    ([SpatialHostConfig.ENTRANCE_START_DISTANCE_M]), fades in smoothly over
+ *    [SpatialHostConfig.INFIE_FADE_S] while accelerating closer along a graceful spiral,
+ *    and exits straight ahead with exact leftward tangential velocity matching the orbit.
+ * 2. Shortened full 360-degree orbit (`APPROACH_S .. LANDED_AT`): cubic Hermite sweep of
+ *    -375 degrees counterclockwise around the viewer, landing 15 degrees left of center,
+ *    keeping at least [SpatialHostConfig.MIN_HEAD_CLEARANCE_M] from their head.
+ * 3. Brief settle, then the session becomes ready and the first message appears.
  *
- * That is the [EntranceKind.TUTORIAL] entrance that every sign-in plays. A
- * [EntranceKind.REPLAY] runs the same flight, but Infie is already visible, so instead
- * of fading she glides from her spot to the center first.
+ * For [EntranceKind.REPLAY]: Infie is already visible at her landing spot; she glides
+ * smoothly to straight ahead, executes a front swirl matching the exact orbit entry
+ * tangent velocity, then runs the same shortened 360-degree orbit.
  *
- * Turning the head changes nothing: the path is fixed in the layout's frame. Reduced
- * motion skips the flight: she is at her landing spot from the first frame.
+ * Reduced motion skips the fade and flight: she stands at her landing spot immediately
+ * for [SpatialHostConfig.REDUCED_ENTRANCE_S].
  */
 internal object InfieEntrance {
   private const val PI_F = 3.1415927f
 
-  val SWIRL_START = SpatialHostConfig.INFIE_FADE_S
-  val ORBIT_START = SWIRL_START + SpatialHostConfig.SWIRL_S
-  val LANDED_AT = ORBIT_START + SpatialHostConfig.ORBIT_S
-
   /**
    * Counterclockwise seen from above (toward the viewer's left first): one full turn
    * plus the last 15 degrees to her landing spot left of center, -375 degrees in all.
-   * Going rightward could only land there after 345 or 705 degrees.
    */
   val ORBIT_SWEEP_RAD = -2f * PI_F + SpatialHostConfig.INFIE_LAND_YAW_RAD
 
-  fun duration(reducedMotion: Boolean): Float =
-    if (reducedMotion) SpatialHostConfig.REDUCED_ENTRANCE_S else LANDED_AT + SpatialHostConfig.LAND_SETTLE_S
+  /** Tangential speed magnitude (m/s) along -right at orbit entry (o = 0). */
+  val ORBIT_ENTRY_SPEED_MPS: Float =
+    SpatialHostConfig.WORKSPACE_DISTANCE_M * abs(ORBIT_SWEEP_RAD) *
+      SpatialHostConfig.ORBIT_ENTRY_SLOPE / SpatialHostConfig.ORBIT_S
 
-  /** True when the entrance flies the swirl and the orbit. */
+  fun orbitStart(kind: EntranceKind): Float = when (kind) {
+    EntranceKind.TUTORIAL -> SpatialHostConfig.APPROACH_S
+    EntranceKind.REPLAY -> SpatialHostConfig.REPLAY_GLIDE_S + SpatialHostConfig.REPLAY_SWIRL_S
+  }
+
+  fun landedAt(kind: EntranceKind): Float = orbitStart(kind) + SpatialHostConfig.ORBIT_S
+
+  /** Convenience aliases for the primary sign-in entrance timeline. */
+  val ORBIT_START = orbitStart(EntranceKind.TUTORIAL)
+  val LANDED_AT = landedAt(EntranceKind.TUTORIAL)
+
+  fun duration(reducedMotion: Boolean, kind: EntranceKind = EntranceKind.TUTORIAL): Float =
+    if (reducedMotion) SpatialHostConfig.REDUCED_ENTRANCE_S else landedAt(kind) + SpatialHostConfig.LAND_SETTLE_S
+
+  /** True when the entrance flies the approach/swirl and the orbit. */
   fun flies(reducedMotion: Boolean): Boolean = !reducedMotion
 
   fun phase(seconds: Float, reducedMotion: Boolean, kind: EntranceKind): String = when {
     reducedMotion -> "landed"
-    seconds >= LANDED_AT -> "landed"
-    seconds < SWIRL_START -> if (kind == EntranceKind.REPLAY) "glide" else "fade"
-    seconds < ORBIT_START -> "swirl"
+    seconds >= landedAt(kind) -> "landed"
+    kind == EntranceKind.REPLAY && seconds < SpatialHostConfig.REPLAY_GLIDE_S -> "glide"
+    seconds < orbitStart(kind) -> if (kind == EntranceKind.TUTORIAL && seconds < SpatialHostConfig.INFIE_FADE_S) "fade-approach" else "swirl"
     else -> "orbit"
   }
 
@@ -866,6 +965,13 @@ internal object InfieEntrance {
   fun ease(u: Float): Float {
     val t = u.coerceIn(0f, 1f)
     return 0.5f - 0.5f * cos(PI_F * t)
+  }
+
+  /** Cubic Hermite progress g(0)=0, g'(0)=k, g(1)=1, g'(1)=0 for C¹ orbit entry and gentle landing. */
+  fun orbitProgress(o: Float): Float {
+    val t = o.coerceIn(0f, 1f)
+    val k = SpatialHostConfig.ORBIT_ENTRY_SLOPE
+    return k * t + (3f - 2f * k) * t * t + (k - 2f) * t * t * t
   }
 
   /**
@@ -904,30 +1010,52 @@ internal object InfieEntrance {
     kind: EntranceKind,
   ): Vec3 {
     val a = anchor.position
-    if (seconds < SWIRL_START) {
-      if (kind != EntranceKind.REPLAY) return a
-      // A replay starts where she stands beside Home; she glides to the center first.
+    val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+    val right = StageLayout.viewerRight(anchor.forwardToViewer)
+    val orbitStartSec = orbitStart(kind)
+    val landedAtSec = landedAt(kind)
+
+    if (kind == EntranceKind.REPLAY && seconds < SpatialHostConfig.REPLAY_GLIDE_S) {
       val from = StageLayout.infieLanding(anchor).position
-      val g = ease(seconds / SWIRL_START)
+      val g = ease(seconds / SpatialHostConfig.REPLAY_GLIDE_S)
       return Vec3(from.x + (a.x - from.x) * g, from.y + (a.y - from.y) * g, from.z + (a.z - from.z) * g)
     }
-    if (seconds < ORBIT_START) {
-      val s = (seconds - SWIRL_START) / SpatialHostConfig.SWIRL_S
-      val angle = 2f * PI_F * SpatialHostConfig.SWIRL_TURNS * ease(s)
-      val radius = SpatialHostConfig.SWIRL_RADIUS_M * sin(PI_F * s)
-      val right = StageLayout.viewerRight(anchor.forwardToViewer)
-      val sideways = radius * sin(angle)
-      val up = radius * (1f - cos(angle)) * 0.5f
-      return Vec3(a.x + right.x * sideways, a.y + up, a.z + right.z * sideways)
+
+    if (seconds < orbitStartSec) {
+      val isTutorial = kind == EntranceKind.TUTORIAL
+      val phaseStart = if (isTutorial) 0f else SpatialHostConfig.REPLAY_GLIDE_S
+      val phaseDuration = if (isTutorial) SpatialHostConfig.APPROACH_S else SpatialHostConfig.REPLAY_SWIRL_S
+      val s = ((seconds - phaseStart) / phaseDuration).coerceIn(0f, 1f)
+      val e = ease(s)
+      val distance = if (isTutorial) {
+        SpatialHostConfig.WORKSPACE_DISTANCE_M +
+          (SpatialHostConfig.ENTRANCE_START_DISTANCE_M - SpatialHostConfig.WORKSPACE_DISTANCE_M) * (1f - e)
+      } else {
+        SpatialHostConfig.WORKSPACE_DISTANCE_M
+      }
+      // f(s) = s * sin(pi*s) * cos(2*pi*s): f(0)=0, f'(0)=0, f(1)=0, f'(1)=-pi -> exact C¹ match into -right orbit.
+      val swirlAmp = ORBIT_ENTRY_SPEED_MPS * phaseDuration / PI_F
+      val sideways = swirlAmp * s * sin(PI_F * s) * cos(2f * PI_F * s)
+      val startLift = if (isTutorial) SpatialHostConfig.ENTRANCE_START_LIFT_M * (1f - e) else 0f
+      val swirlLift = SpatialHostConfig.SWIRL_LIFT_M * sin(PI_F * s) * sin(2f * PI_F * s)
+      return Vec3(
+        nominal.x + ahead.x * distance + right.x * sideways,
+        a.y + startLift + swirlLift,
+        nominal.z + ahead.z * distance + right.z * sideways,
+      )
     }
-    if (seconds >= LANDED_AT) return StageLayout.infieLanding(anchor).position
-    val o = (seconds - ORBIT_START) / SpatialHostConfig.ORBIT_S
-    val e = ease(o)
-    val bulge = sin(PI_F * e)
+
+    if (seconds >= landedAtSec) return StageLayout.infieLanding(anchor).position
+
+    val o = ((seconds - orbitStartSec) / SpatialHostConfig.ORBIT_S).coerceIn(0f, 1f)
+    val prog = orbitProgress(o)
+    val sinPi = sin(PI_F * o)
+    // sin²(pi*o) has zero derivative at o=0 and o=1, preserving exact C¹ velocity continuity.
+    val bulge = sinPi * sinPi
     val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M +
       (SpatialHostConfig.ORBIT_RADIUS_M - SpatialHostConfig.WORKSPACE_DISTANCE_M) * bulge
-    val dir = StageLayout.direction(anchor, ORBIT_SWEEP_RAD * e)
-    val center = orbitCenter(nominal, liveViewer, sin(PI_F * o))
+    val dir = StageLayout.direction(anchor, ORBIT_SWEEP_RAD * prog)
+    val center = orbitCenter(nominal, liveViewer, bulge)
     return Vec3(
       center.x + dir.x * distance,
       a.y + SpatialHostConfig.ORBIT_LIFT_M * bulge,
@@ -964,15 +1092,24 @@ internal object InfieEntrance {
 
 /**
  * Decides when a controller A press continues the lesson: only while the lesson's
- * messages are showing, once per press, and not twice within the debounce window.
+ * messages are showing, once per rising press edge (never auto-repeating while held),
+ * and not twice within the debounce window.
  */
 internal class ContinueButtonGate(
   private val debounceSeconds: Float = SpatialHostConfig.CONTINUE_DEBOUNCE_S,
 ) {
   private var lastAccepted = Float.NEGATIVE_INFINITY
+  private var wasPressed = false
+
+  /** Seeds held state on layout/mode changes so holding A across a transition never fires immediately. */
+  fun syncPressed(pressed: Boolean) {
+    wasPressed = pressed
+  }
 
   fun accept(pressed: Boolean, nowSeconds: Float, lessonShowing: Boolean): Boolean {
-    if (!pressed || !lessonShowing) return false
+    val rising = pressed && !wasPressed
+    wasPressed = pressed
+    if (!rising || !lessonShowing) return false
     if (nowSeconds - lastAccepted < debounceSeconds) return false
     lastAccepted = nowSeconds
     return true
@@ -1018,26 +1155,41 @@ internal object InfiePlacementCalculator {
 }
 
 /**
- * infie-mist.glb's four materials in glTF order, used to fade her in and then put
- * each one back exactly. The fade runs only when the loaded object reports the same
- * four materials; otherwise she simply appears.
+ * infie-mist.glb's four named materials, used to fade her in smoothly and restore
+ * each one's native color, blend mode, sort order, and depth-write state at opacity 1.
+ * SceneObject.getMaterials() wraps native handles without populating `.texture`, so
+ * materials are resolved by glTF material name via SceneMesh.getMaterialName(index),
+ * falling back to glTF index order when names are unavailable on a 4-material mesh.
  */
 internal object InfieMaterials {
-  data class Original(val r: Float, val g: Float, val b: Float, val translucent: Boolean)
+  data class Original(
+    val name: String,
+    val r: Float,
+    val g: Float,
+    val b: Float,
+    val translucent: Boolean,
+  )
 
   val ORIGINALS = listOf(
-    Original(0.7f, 0.95f, 1f, translucent = false), // GLB_Eyes
-    Original(0.026f, 0.658f, 0.521f, translucent = false), // GLB_Core
-    Original(0.72f, 0.88f, 0.92f, translucent = false), // GLB_Silver
-    Original(0.026f, 0.658f, 0.521f, translucent = true), // GLB_Tail (alphaMode BLEND, textured)
+    Original("GLB_Eyes", 0.7f, 0.95f, 1f, translucent = false),
+    Original("GLB_Core", 0.026f, 0.658f, 0.521f, translucent = false),
+    Original("GLB_Silver", 0.72f, 0.88f, 0.92f, translucent = false),
+    Original("GLB_Tail", 0.026f, 0.658f, 0.521f, translucent = true),
   )
-  const val TEXTURED_INDEX = 3
+  private val BY_NAME = ORIGINALS.associateBy { it.name }
+
+  fun specFor(materialName: String?, fallbackIndex: Int, totalCount: Int): Original? {
+    if (!materialName.isNullOrEmpty()) {
+      BY_NAME[materialName]?.let { return it }
+    }
+    return if (totalCount == ORIGINALS.size) ORIGINALS.getOrNull(fallbackIndex) else null
+  }
 
   /** Opacity is applied as the albedo alpha; 1 restores the original color. */
-  fun albedo(index: Int, opacity: Float): FloatArray {
-    val original = ORIGINALS[index]
-    return floatArrayOf(original.r, original.g, original.b, opacity.coerceIn(0f, 1f))
-  }
+  fun albedo(spec: Original, opacity: Float): FloatArray =
+    floatArrayOf(spec.r, spec.g, spec.b, opacity.coerceIn(0f, 1f))
+
+  fun albedo(index: Int, opacity: Float): FloatArray = albedo(ORIGINALS[index], opacity)
 }
 
 internal class YawFollower(

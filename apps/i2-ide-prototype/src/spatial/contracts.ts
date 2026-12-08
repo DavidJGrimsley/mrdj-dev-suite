@@ -18,9 +18,9 @@ export type SessionState = { stage: SessionStage; rejected: boolean };
 
 /**
  * Meet Infie is an onboarding experience on the host, never a Depth. Its ordered
- * steps; later window lessons append without renumbering.
+ * steps; mirrored by MeetInfieSteps on the native host.
  */
-export const MEET_INFIE_STEP_IDS = ["intro", "targeting", "chat", "windows", "enter-home"] as const;
+export const MEET_INFIE_STEP_IDS = ["intro", "teach", "targeting", "chat", "enter-home"] as const;
 export type MeetInfieStepId = (typeof MEET_INFIE_STEP_IDS)[number];
 export type ExperienceMode = "meet-infie" | "home";
 export type MeetInfieStatus = "none" | "completed" | "skipped";
@@ -79,11 +79,12 @@ const BARE_MESSAGE_TYPES = [
 ] as const;
 type BareMessageType = (typeof BARE_MESSAGE_TYPES)[number];
 
-export type ChatMessage = { id: number; role: "user"; text: string };
+export type ChatRole = "user" | "assistant";
+export type ChatMessage = { id: number; role: ChatRole; text: string };
 
 /**
  * Host to panel input that is not state: the controller's A button. The messages
- * surface treats it exactly like its visible Continue (or Enter Home) button.
+ * surface treats it exactly like its visible Continue button during the lesson.
  */
 export type HostInput = { version: 1; type: "input.continue" };
 
@@ -191,9 +192,12 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
     for (const message of data.messages) {
       if (!isRecord(message) || Object.keys(message).length !== 3) return null;
       const id = message.id;
-      if (typeof id !== "number" || !Number.isSafeInteger(id) || message.role !== "user") return null;
+      const role = message.role;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || (role !== "user" && role !== "assistant")) {
+        return null;
+      }
       if (typeof message.text !== "string" || message.text.length > CHAT_TEXT_MAX_CHARS) return null;
-      messages.push({ id, role: "user", text: message.text });
+      messages.push({ id, role, text: message.text });
     }
     return { version: 1, type: "state.snapshot", context: { depth: "home" }, session, experience, messages };
   } catch {

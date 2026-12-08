@@ -1,8 +1,10 @@
-import { ArrowLeft, ArrowRight, Check, Infinity as InfinityIcon, Pause, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Infinity as InfinityIcon, Pause, RotateCcw, Sparkles, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -11,7 +13,6 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { HomeChatComposer } from "../app/home/HomeChatComposer";
-import { INFIE_HOME_GREETING } from "../app/home/homeCopy";
 import {
   CHAT_TEXT_MAX_CHARS,
   SIGN_IN_EMAIL_MAX_CHARS,
@@ -25,7 +26,19 @@ import {
   type PanelMessage,
   type SessionStage,
 } from "./contracts";
-import { MEET_INFIE_STEPS, displayLevel, gatePassed, messageStack, stepFor, stepIndex } from "./meetInfie";
+import {
+  CHAT_SESSION_NOTICE,
+  HOME_ARRIVED_LINE,
+  HOME_PROMPT_LINE,
+  MEET_INFIE_STEPS,
+  canGoBack,
+  displayLevel,
+  gatePassed,
+  messageStack,
+  showsComposer,
+  stepFor,
+  stepIndex,
+} from "./meetInfie";
 import {
   BACK_TO_SIGN_IN_LABEL,
   CREATE_ACCOUNT_LABEL,
@@ -61,20 +74,24 @@ function getQueryParam(name: string): string | null {
 }
 
 /**
- * One bundle, two pages. "main" is the full panel: sign-in, then Home after the lesson.
- * "messages" is the lesson's floating messages on a transparent page beside Infie.
+ * One bundle, two surfaces:
+ * - "main": Sign-In panel, front and center.
+ * - "messages": Unified floating surface for both Meet Infie and Home beside Infie.
  */
 type Surface = "main" | "messages";
 const SURFACE: Surface = getQueryParam("surface") === "messages" ? "messages" : "main";
-/**
- * The host says how the messages panel blends. Only "premultiplied" carries partial
- * alpha, so only then do the messages fade in; under a cut-out (masked) panel an
- * opacity fade would just pop, so they appear at once instead.
- */
 const BLEND_FADES = SURFACE === "messages" && getQueryParam("blend") === "premultiplied";
 
 /** Desktop RevealingInfieText's Normal speed. */
 const REVEAL_MS_PER_CHAR = 18;
+/** Maximum active messages shown in the rolling floating conversation stack. */
+const MAX_VISIBLE_MESSAGES = 3;
+/** Smooth height-collapse dissolve duration for a 4th-message eviction. */
+const DISSOLVE_MS = 240;
+/** Choreography timings for the seamless tutorial -> Home transition. */
+const HOME_LOGO_DELAY_MS = 320;
+const HOME_PROMPT_DELAY_MS = 700;
+const CONTINUE_MORPH_MS = 260;
 
 /**
  * A pointer click on Continue and a controller A that arrive together count once, so
@@ -82,6 +99,9 @@ const REVEAL_MS_PER_CHAR = 18;
  */
 const CONTINUE_GUARD_MS = 400;
 let lastContinueAt = Number.NEGATIVE_INFINITY;
+
+/** Prevents duplicate submit when IME compositionend and Enter/Send arrive together. */
+const SUBMIT_DEDUP_MS = 450;
 
 function isDebugModeAllowed(): boolean {
   return import.meta.env.DEV || getQueryParam("debugMode") === "1";
@@ -99,7 +119,6 @@ function systemPrefersReducedMotion(): boolean {
   }
 }
 
-/** Ends any edit before the lesson changes, so the headset keyboard never holds a stale field. */
 function blurActiveElement() {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 }
@@ -139,36 +158,90 @@ function DebugInstrumentPanel({
   );
 }
 
-function UserMessages({ messages }: { messages: ChatMessage[] }) {
+/**
+ * Accessible reduced-motion toggle (Sparkles / Pause) with custom hover and
+ * keyboard focus-visible tooltip. Never sticks open after a pointer click.
+ */
+function MotionControl({
+  reducedMotion,
+  disabled,
+  placement,
+  className,
+  onToggle,
+}: {
+  reducedMotion: boolean;
+  disabled: boolean;
+  placement: "above" | "below";
+  className?: string;
+  onToggle: () => void;
+}) {
+  const tooltipId = useId();
+  const [hovered, setHovered] = useState(false);
+  const [focusVisible, setFocusVisible] = useState(false);
+  const open = hovered || focusVisible;
+  const tooltipText = reducedMotion ? "Reduce motion: On" : "Reduce motion";
+
   return (
-    <>
-      {messages.map((message) => (
-        <div className="bubble user" key={message.id}>
-          {message.text}
-        </div>
-      ))}
-    </>
+    <span
+      className={className ? `motion-control ${className}` : "motion-control"}
+      data-tooltip-placement={placement}
+      data-tooltip-open={open ? "true" : "false"}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+    >
+      <button
+        type="button"
+        className="floating-quiet motion-button"
+        aria-label="Reduce motion"
+        aria-pressed={reducedMotion}
+        aria-describedby={tooltipId}
+        disabled={disabled}
+        onFocus={(event) => {
+          const isFocusVisible =
+            typeof event.currentTarget.matches === "function" && event.currentTarget.matches(":focus-visible");
+          setFocusVisible(isFocusVisible);
+        }}
+        onBlur={() => setFocusVisible(false)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            setHovered(false);
+            setFocusVisible(false);
+          }
+        }}
+        onClick={() => {
+          setFocusVisible(false);
+          onToggle();
+        }}
+      >
+        {reducedMotion ? <Pause size={15} aria-hidden="true" /> : <Sparkles size={15} aria-hidden="true" />}
+      </button>
+      <span id={tooltipId} role="tooltip" className="motion-tooltip" aria-hidden={!open}>
+        {tooltipText}
+      </span>
+    </span>
   );
 }
 
 /**
- * The app entrance: the desktop prototype's AuthScreen, compacted for the panel and
- * prefilled with the demo account. The host checks the account; this view only asks.
+ * Sign-in card on the main panel. Includes the real reduced-motion toggle before the
+ * intro starts; Quest system recenter handles repositioning natively.
  */
 function SignInView({
   connected,
   rejected,
   pending,
+  reducedMotion,
   notices,
   onSignIn,
-  onRecenter,
+  onToggleMotion,
 }: {
   connected: boolean;
   rejected: boolean;
   pending: boolean;
+  reducedMotion: boolean;
   notices: ReactNode;
   onSignIn: (email: string, password: string) => void;
-  onRecenter: () => void;
+  onToggleMotion: () => void;
 }) {
   const [view, setView] = useState<"sign-in" | "create-account">("sign-in");
   const [email, setEmail] = useState(DEMO_EMAIL);
@@ -192,9 +265,13 @@ function SignInView({
 
   return (
     <section className="auth" aria-label="Sign in">
-      <button type="button" className="recenter auth-recenter" onClick={onRecenter} disabled={!connected}>
-        Recenter
-      </button>
+      <MotionControl
+        reducedMotion={reducedMotion}
+        disabled={!connected}
+        placement="below"
+        className="auth-motion"
+        onToggle={onToggleMotion}
+      />
       <div className="auth-brand">
         <div className="auth-logo">
           <span className="auth-logo-mark" aria-hidden="true">
@@ -280,8 +357,8 @@ function SignInView({
 }
 
 /**
- * Reveals Infie's latest line character by character, like desktop RevealingInfieText.
- * Screen readers get the whole line at once; reduced motion shows it all immediately.
+ * Reveals Infie's latest message character by character while keeping full accessible
+ * text inside the parent aria-live="polite" log (single announcement, zero chatter).
  */
 function RevealingLine({
   text,
@@ -294,7 +371,12 @@ function RevealingLine({
   done: boolean;
   onDone: () => void;
 }) {
-  const [count, setCount] = useState(instant ? text.length : 0);
+  const [count, setCount] = useState(instant || done ? text.length : 0);
+
+  useEffect(() => {
+    setCount(instant || done ? text.length : 0);
+  }, [text, instant, done]);
+
   useEffect(() => {
     if (instant || done) {
       setCount(text.length);
@@ -308,12 +390,11 @@ function RevealingLine({
     const timer = window.setTimeout(() => setCount((current) => current + 1), REVEAL_MS_PER_CHAR);
     return () => window.clearTimeout(timer);
   }, [count, done, instant, onDone, text.length]);
+
   const shown = done ? text : text.slice(0, count);
   return (
     <>
-      <span className="sr-only" role="status" aria-live="polite">
-        {text}
-      </span>
+      <span className="sr-only">{text}</span>
       <span aria-hidden="true" data-revealed-text>
         {shown}
       </span>
@@ -330,12 +411,18 @@ function AButtonBadge() {
   );
 }
 
+type HomeTransitionPhase = "lesson" | "arrived" | "logo" | "ready";
+type ContinueMorphState = "visible" | "morphing" | "gone";
+
 /**
- * Meet Infie as independent floating messages beside the 3D Infie, like the desktop
- * prototype's onboarding stage: no enclosing card or panel, just the messages, the
- * step's control, and the lesson buttons. The host owns progress and gates.
+ * Unified floating experience for BOTH Meet Infie and Home on Surface.MESSAGES:
+ * - Same physical panel size, same persistent DOM container, same rolling 3-message stack.
+ * - Dissolves the oldest message smoothly when a 4th arrives (instant under reduced motion).
+ * - Persistent chat composer from the chat step onward into Home.
+ * - Single floating bottom control panel with no step counter, no on-screen recenter, no "Home" word.
+ * - Seamless arrival: "And now we're Home" -> i2 logo + Continue->Send morph -> prompt line.
  */
-function FloatingLesson({
+function FloatingExperience({
   experience,
   messages,
   composer,
@@ -344,7 +431,6 @@ function FloatingLesson({
   connected,
   continueInput,
   onCommand,
-  onRecenter,
   onToggleMotion,
 }: {
   experience: ExperienceState;
@@ -354,49 +440,221 @@ function FloatingLesson({
   reducedMotion: boolean;
   connected: boolean;
   continueInput: MutableRefObject<(() => void) | null>;
-  onCommand: (message: PanelMessage) => void;
-  onRecenter: () => void;
+  onCommand: (message: PanelMessage, blurBefore?: boolean) => void;
   onToggleMotion: () => void;
 }) {
+  const inLesson = experience.mode === "meet-infie";
   const step = stepFor(experience.stepId);
-  const index = stepIndex(experience.stepId);
-  const isLast = index === MEET_INFIE_STEPS.length - 1;
-  const canContinue = gatePassed(experience);
-  const [revealed, setRevealed] = useState(reducedMotion);
-  // Earlier lines that do not fit are dropped, oldest first, so no message is ever cut off.
-  const [dropped, setDropped] = useState(0);
-  const stackRef = useRef<HTMLDivElement>(null);
-  const fullStack = messageStack(experience, 2);
-  const historyCount = fullStack.filter((line) => !line.latest).length;
-  const stack = fullStack.slice(Math.min(dropped, historyCount));
-  const onRevealed = useCallback(() => setRevealed(true), []);
+  const isLastStep = stepIndex(experience.stepId) === MEET_INFIE_STEPS.length - 1;
+  const canContinue = inLesson && gatePassed(experience);
+  const showBack = canGoBack(experience);
+  const showExit = inLesson && experience.replay;
+  const composerVisible = showsComposer(experience);
   const level = displayLevel(experience);
-  const levelEarned = isLast && level > experience.level;
+  const levelEarned = inLesson && isLastStep && level > experience.level;
+
+  // Seamless tutorial -> Home choreography state.
+  // Detect a newly arrived Home prompt SYNCHRONOUSLY during render (never 1 frame late
+  // in useEffect) so the prompt never flashes into the DOM before staging.
+  const [releasedPromptIds, setReleasedPromptIds] = useState<Record<number, true>>({});
+  const [logoUnlockedForArrivedId, setLogoUnlockedForArrivedId] = useState<Record<number, true>>({});
+  const [continueMorph, setContinueMorph] = useState<ContinueMorphState>(() => (inLesson ? "visible" : "gone"));
+  const prevModeRef = useRef(experience.mode);
+
+  const stagedHomePair = useMemo(() => {
+    if (inLesson || reducedMotion) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant" && messages[i].text === HOME_ARRIVED_LINE) {
+        const arrivedId = messages[i].id;
+        const next = messages[i + 1];
+        const promptId =
+          next && next.role === "assistant" && next.text === HOME_PROMPT_LINE ? next.id : null;
+        const hasUserAfter = promptId !== null && messages.some((m) => m.id > promptId && m.role === "user");
+        return { arrivedId, promptId, hasUserAfter };
+      }
+    }
+    return null;
+  }, [inLesson, messages, reducedMotion]);
+
+  const stagedArrivedId = stagedHomePair?.arrivedId ?? null;
+  const stagedPromptId =
+    stagedHomePair &&
+    stagedHomePair.promptId !== null &&
+    !stagedHomePair.hasUserAfter &&
+    !releasedPromptIds[stagedHomePair.promptId]
+      ? stagedHomePair.promptId
+      : null;
+
+  const logoVisible =
+    !inLesson &&
+    (reducedMotion ||
+      stagedArrivedId === null ||
+      Boolean(stagedHomePair?.hasUserAfter) ||
+      Boolean(logoUnlockedForArrivedId[stagedArrivedId]));
+
+  const homePhase: HomeTransitionPhase = inLesson
+    ? "lesson"
+    : !logoVisible
+      ? "arrived"
+      : stagedPromptId !== null
+        ? "logo"
+        : "ready";
+
+  // Track which assistant message IDs have finished revealing so only newly appended Infie
+  // messages type out, never re-typing earlier bubbles.
+  const [revealedIds, setRevealedIds] = useState<Record<number, true>>({});
+  const markRevealed = useCallback((id: number) => {
+    setRevealedIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+
+  // Dissolving 4th message state (at most one exiting item at a time).
+  const [dissolving, setDissolving] = useState<ChatMessage | null>(null);
+  const dissolveTimerRef = useRef<number | null>(null);
+  const prevActiveIdsRef = useRef<number[]>([]);
+  const prevActiveMapRef = useRef<Map<number, ChatMessage>>(new Map());
+  const stackRef = useRef<HTMLDivElement>(null);
+
+  // Schedule the timed Home choreography: logo + Continue->Send morph at 320ms, prompt at 700ms.
+  useEffect(() => {
+    const prevMode = prevModeRef.current;
+    prevModeRef.current = experience.mode;
+
+    if (experience.mode === "meet-infie") {
+      setContinueMorph("visible");
+      return;
+    }
+
+    if (reducedMotion || stagedArrivedId === null || stagedHomePair?.hasUserAfter) {
+      setContinueMorph("gone");
+      return;
+    }
+
+    if (prevMode === "meet-infie" || !logoUnlockedForArrivedId[stagedArrivedId]) {
+      const arrivedId = stagedArrivedId;
+      const promptId = stagedHomePair?.promptId ?? null;
+      const logoTimer = window.setTimeout(() => {
+        setLogoUnlockedForArrivedId((prev) => (prev[arrivedId] ? prev : { ...prev, [arrivedId]: true }));
+        setContinueMorph("morphing");
+      }, HOME_LOGO_DELAY_MS);
+      const morphEndTimer = window.setTimeout(() => {
+        setContinueMorph("gone");
+      }, HOME_LOGO_DELAY_MS + CONTINUE_MORPH_MS);
+      const promptTimer =
+        promptId !== null
+          ? window.setTimeout(() => {
+              setReleasedPromptIds((prev) => (prev[promptId] ? prev : { ...prev, [promptId]: true }));
+            }, HOME_PROMPT_DELAY_MS)
+          : null;
+      return () => {
+        window.clearTimeout(logoTimer);
+        window.clearTimeout(morphEndTimer);
+        if (promptTimer !== null) window.clearTimeout(promptTimer);
+      };
+    }
+  }, [experience.mode, reducedMotion, stagedArrivedId, stagedHomePair?.hasUserAfter, stagedHomePair?.promptId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Authoritative unified chronological messages (fallback to stepLines only if a mock
+  // omits assistant messages entirely).
+  const chronological = useMemo<ChatMessage[]>(() => {
+    const hasAssistant = messages.some((m) => m.role === "assistant");
+    if (hasAssistant || !inLesson) {
+      return stagedPromptId === null ? messages : messages.filter((m) => m.id !== stagedPromptId);
+    }
+    const fallbackAssistant: ChatMessage[] = messageStack(experience, 2).map((line, i) => ({
+      id: -(i + 1),
+      role: "assistant",
+      text: line.text,
+    }));
+    return [...fallbackAssistant, ...messages];
+  }, [experience, inLesson, messages, stagedPromptId]);
+
+  const visibleMessages = useMemo(
+    () => chronological.slice(-MAX_VISIBLE_MESSAGES),
+    [chronological],
+  );
+
+  // Detect 4th-message eviction (when a new message pushes the oldest out of the 3-slot window).
+  useEffect(() => {
+    const prevIds = prevActiveIdsRef.current;
+    const prevMap = prevActiveMapRef.current;
+    const nextIds = visibleMessages.map((m) => m.id);
+    const nextSet = new Set(nextIds);
+    const prevMax = prevIds.length > 0 ? prevIds[prevIds.length - 1] : Number.NEGATIVE_INFINITY;
+    const nextMax = nextIds.length > 0 ? nextIds[nextIds.length - 1] : Number.NEGATIVE_INFINITY;
+    const grewForward = nextMax > prevMax && prevIds.length >= MAX_VISIBLE_MESSAGES;
+
+    if (grewForward) {
+      const evictedId = prevIds.find((id) => !nextSet.has(id));
+      const evicted = evictedId !== undefined ? prevMap.get(evictedId) ?? null : null;
+      if (dissolveTimerRef.current !== null) {
+        window.clearTimeout(dissolveTimerRef.current);
+        dissolveTimerRef.current = null;
+      }
+      if (evicted && !reducedMotion) {
+        setDissolving(evicted);
+        dissolveTimerRef.current = window.setTimeout(() => {
+          setDissolving(null);
+          dissolveTimerRef.current = null;
+        }, DISSOLVE_MS);
+      } else {
+        setDissolving(null);
+      }
+    } else if (nextIds.length < prevIds.length) {
+      // Back navigation or Replay reset: drop any dissolving ghost immediately.
+      if (dissolveTimerRef.current !== null) {
+        window.clearTimeout(dissolveTimerRef.current);
+        dissolveTimerRef.current = null;
+      }
+      setDissolving(null);
+    }
+
+    prevActiveIdsRef.current = nextIds;
+    const nextMap = new Map<number, ChatMessage>();
+    visibleMessages.forEach((m) => nextMap.set(m.id, m));
+    prevActiveMapRef.current = nextMap;
+  }, [visibleMessages, reducedMotion]);
+
+  useEffect(() => {
+    return () => {
+      if (dissolveTimerRef.current !== null) window.clearTimeout(dissolveTimerRef.current);
+    };
+  }, []);
+
+  const latestMessage = visibleMessages.length > 0 ? visibleMessages[visibleMessages.length - 1] : null;
+  const latestAssistantId = latestMessage?.role === "assistant" ? latestMessage.id : null;
+  const latestRevealed =
+    latestAssistantId === null || reducedMotion || Boolean(revealedIds[latestAssistantId]);
 
   const continueLesson = useCallback(() => {
+    if (!inLesson) return;
     const now = performance.now();
     if (now - lastContinueAt < CONTINUE_GUARD_MS) return;
     lastContinueAt = now;
-    onCommand(isLast ? { version: 1, type: "onboarding.complete" } : { version: 1, type: "onboarding.next" });
-  }, [isLast, onCommand]);
+    // Keep input focus intact when stepping across chat -> enter-home -> Home.
+    const preserveInput = showsComposer(experience);
+    onCommand(
+      isLastStep ? { version: 1, type: "onboarding.complete" } : { version: 1, type: "onboarding.next" },
+      !preserveInput,
+    );
+  }, [experience, inLesson, isLastStep, onCommand]);
 
+  // Keep the latest message pinned to the bottom of the stack with zero clipping.
   useLayoutEffect(() => {
     const el = stackRef.current;
     if (!el) return;
-    if (el.scrollHeight > el.clientHeight + 1 && dropped < historyCount) {
-      setDropped((count) => count + 1);
+    el.scrollTop = el.scrollHeight;
+  }, [visibleMessages, dissolving, latestRevealed, step.activity]);
+
+  // Controller A: only active during the lesson; finishes reveal first, then acts like Continue.
+  useEffect(() => {
+    if (!inLesson) {
+      continueInput.current = null;
       return;
     }
-    // Newest content sits at the bottom, next to the buttons.
-    el.scrollTop = el.scrollHeight;
-  });
-
-  // The controller's A: finish the text first, then act exactly like the visible button.
-  useEffect(() => {
     continueInput.current = () => {
       if (isEditingText()) return;
-      if (!revealed) {
-        setRevealed(true);
+      if (latestAssistantId !== null && !latestRevealed) {
+        markRevealed(latestAssistantId);
         return;
       }
       if (canContinue) continueLesson();
@@ -404,109 +662,179 @@ function FloatingLesson({
     return () => {
       continueInput.current = null;
     };
-  }, [canContinue, continueInput, continueLesson, revealed]);
+  }, [canContinue, continueInput, continueLesson, inLesson, latestAssistantId, latestRevealed, markRevealed]);
+
+  const showContinueSlot = inLesson || (!reducedMotion && stagedArrivedId !== null && !stagedHomePair?.hasUserAfter && continueMorph !== "gone");
+  const showTargetButton = inLesson && step.activity === "target" && latestRevealed;
+  const showLevelPill = (inLesson && isLastStep && level > 0) || (logoVisible && level > 0);
+  const completed = experience.status === "completed";
+
+  // Unified keyed list: dissolving oldest message keeps its exact React key & DOM node
+  // (never re-inserting surviving siblings into the aria-live="polite" log!).
+  const renderList = useMemo(
+    () => [
+      ...(dissolving && !visibleMessages.some((m) => m.id === dissolving.id)
+        ? [{ msg: dissolving, exiting: true }]
+        : []),
+      ...visibleMessages.map((msg) => ({ msg, exiting: false })),
+    ],
+    [dissolving, visibleMessages],
+  );
 
   return (
-    <section className="floating-lesson" aria-label="Meet Infie" data-step={step.id}>
-      <div className="floating-meta">
-        <span className="floating-step">
-          Meet Infie · {index + 1} of {MEET_INFIE_STEPS.length}
-        </span>
-        <ol className="lesson-progress" aria-hidden="true">
-          {MEET_INFIE_STEPS.map((item, i) => (
-            <li key={item.id} data-state={i < index ? "done" : i === index ? "current" : "next"} />
-          ))}
-        </ol>
-        {isLast && (
-          <span className="level-pill" data-earned={levelEarned ? "true" : "false"}>
-            Lvl. {level}
-          </span>
-        )}
-        <button
-          type="button"
-          className="floating-quiet floating-icon"
-          aria-label="Reduce motion"
-          title="Reduce motion"
-          aria-pressed={experience.reducedMotion}
-          onClick={onToggleMotion}
-        >
-          {experience.reducedMotion ? <Pause size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
-        </button>
-        <button type="button" className="floating-quiet" onClick={onRecenter} disabled={!connected}>
-          Recenter
-        </button>
-      </div>
-      <div className="floating-stack" ref={stackRef}>
-        {stack.map((line) => (
-          <div
-            key={line.id}
-            className="floating-message"
-            data-slot={line.latest ? "infie-message" : "infie-message-history"}
-            onClick={line.latest && !revealed ? onRevealed : undefined}
-          >
-            {line.latest ? (
-              <RevealingLine text={line.text} instant={reducedMotion} done={revealed} onDone={onRevealed} />
-            ) : (
-              line.text
-            )}
-          </div>
-        ))}
-        {revealed && step.activity === "target" && (
+    <section
+      className="floating-lesson"
+      aria-label={inLesson ? "Meet Infie" : "Conversation with Infie"}
+      data-mode={experience.mode}
+      data-step={inLesson ? step.id : "active"}
+      data-home-phase={homePhase}
+    >
+      <div
+        className="floating-stack"
+        ref={stackRef}
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions"
+      >
+        {renderList.map(({ msg, exiting }) => {
+          const isLatest = !exiting && latestMessage?.id === msg.id;
+          const isAssistant = msg.role === "assistant";
+          const isDone = exiting || !isAssistant || !isLatest || reducedMotion || Boolean(revealedIds[msg.id]);
+          const slot = isAssistant
+            ? isLatest
+              ? "infie-message"
+              : "infie-message-history"
+            : "user-message";
+          return (
+            <div
+              key={msg.id}
+              className="floating-message-slot"
+              data-dissolving={exiting ? "true" : undefined}
+              data-message-id={msg.id}
+              aria-hidden={exiting ? true : undefined}
+            >
+              <div className="floating-message-slot-inner">
+                <div
+                  className={
+                    isAssistant
+                      ? "floating-message"
+                      : "floating-message floating-message--user"
+                  }
+                  data-slot={slot}
+                  data-message-id={msg.id}
+                  onClick={isAssistant && isLatest && !isDone ? () => markRevealed(msg.id) : undefined}
+                >
+                  {isAssistant && isLatest ? (
+                    <RevealingLine
+                      text={msg.text}
+                      instant={reducedMotion}
+                      done={isDone}
+                      onDone={() => markRevealed(msg.id)}
+                    />
+                  ) : (
+                    msg.text
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        {showTargetButton && (
           <button
             type="button"
             className="lesson-target"
             data-selected={experience.gates.target ? "true" : "false"}
             aria-pressed={experience.gates.target}
-            onClick={() => onCommand({ version: 1, type: "onboarding.target" })}
+            onClick={() => onCommand({ version: 1, type: "onboarding.target" }, true)}
           >
-            {experience.gates.target ? <Check size={18} aria-hidden="true" /> : <Sparkles size={18} aria-hidden="true" />}
+            {experience.gates.target ? (
+              <Check size={18} aria-hidden="true" />
+            ) : (
+              <Sparkles size={18} aria-hidden="true" />
+            )}
             <span>{experience.gates.target ? "Selected" : "Select me"}</span>
           </button>
         )}
-        {revealed && step.activity === "chat" && (
-          <>
-            {messages.slice(-2).map((message) => (
-              <div className="floating-message floating-message--user" key={message.id}>
-                {message.text}
-              </div>
-            ))}
-            {composer}
-          </>
-        )}
-        {notices}
       </div>
-      <footer className="floating-nav">
-        {index > 0 && (
-          <button type="button" className="floating-button" onClick={() => onCommand({ version: 1, type: "onboarding.back" })}>
-            <ArrowLeft size={13} aria-hidden="true" />
-            Back
-          </button>
-        )}
-        <button
-          type="button"
-          className="floating-button floating-button--quiet"
-          onClick={() => onCommand({ version: 1, type: "onboarding.skip" })}
-        >
-          <X size={13} aria-hidden="true" />
-          {experience.replay ? "Exit tutorial" : "Skip tutorial"}
-        </button>
-        {revealed && (
-          <button
-            type="button"
-            className="floating-button floating-button--continue"
-            disabled={!canContinue}
-            aria-describedby="floating-a-hint"
-            onClick={continueLesson}
-          >
-            <AButtonBadge />
-            {isLast ? "Enter Home" : "Continue"}
-            <ArrowRight size={13} aria-hidden="true" />
-          </button>
-        )}
-        <span id="floating-a-hint" className="sr-only">
-          Or press A on the right controller.
-        </span>
-      </footer>
+
+      <div className="floating-dock">
+        {notices}
+        {composerVisible && <div className="floating-composer-wrap">{composer}</div>}
+        <footer className="floating-controls" aria-label="Controls">
+          <div className="floating-controls-left">
+            {logoVisible && (
+              <div className="brand-pill floating-brand" aria-label="i2" data-logo-visible="true">
+                <span className="brand-glyph" aria-hidden="true">
+                  <InfinityIcon size={15} strokeWidth={2.5} />
+                </span>
+                <span className="brand-wordmark">i2</span>
+              </div>
+            )}
+            {showBack && (
+              <button
+                type="button"
+                className="floating-button"
+                onClick={() => onCommand({ version: 1, type: "onboarding.back" }, true)}
+              >
+                <ArrowLeft size={13} aria-hidden="true" />
+                Back
+              </button>
+            )}
+            {showExit && (
+              <button
+                type="button"
+                className="floating-button floating-button--quiet"
+                onClick={() => onCommand({ version: 1, type: "onboarding.skip" }, true)}
+              >
+                <X size={13} aria-hidden="true" />
+                Exit tutorial
+              </button>
+            )}
+            {showLevelPill && (
+              <span className="level-pill" data-earned={levelEarned ? "true" : "false"}>
+                Lvl. {level}
+              </span>
+            )}
+            {logoVisible && (
+              <button
+                type="button"
+                className="floating-button floating-button--quiet"
+                onClick={() => onCommand({ version: 1, type: "onboarding.replay" }, true)}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                {completed ? "Replay Meet Infie" : "Meet Infie"}
+              </button>
+            )}
+          </div>
+          <div className="floating-controls-right">
+            <MotionControl
+              reducedMotion={experience.reducedMotion}
+              disabled={!connected}
+              placement="above"
+              onToggle={onToggleMotion}
+            />
+            {showContinueSlot && (
+              <button
+                type="button"
+                className="floating-button floating-button--continue"
+                data-morph-out={continueMorph === "morphing" ? "true" : "false"}
+                disabled={!canContinue || !latestRevealed || continueMorph === "morphing"}
+                tabIndex={continueMorph === "morphing" ? -1 : 0}
+                aria-hidden={continueMorph === "morphing" ? true : undefined}
+                aria-describedby="floating-a-hint"
+                onClick={continueLesson}
+              >
+                <AButtonBadge />
+                Continue
+                <ArrowRight size={13} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <span id="floating-a-hint" className="sr-only">
+            Or press A on the right controller.
+          </span>
+        </footer>
+      </div>
     </section>
   );
 }
@@ -522,26 +850,22 @@ function SpatialPanel() {
   const [lastSnapshotAt, setLastSnapshotAt] = useState<number | null>(null);
   const [rejectedSnapshots, setRejectedSnapshots] = useState(0);
   const [signInPending, setSignInPending] = useState(false);
-  // Set once, when the lesson ends and Home appears with motion allowed.
-  const [reveal, setReveal] = useState(false);
-  // The messages surface: set once each time the lesson starts showing (after Infie lands).
+  // The unified floating surface fades in once when Infie lands after sign-in or Replay.
   const [lessonReveal, setLessonReveal] = useState(false);
-  const end = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  // Set by the floating lesson; called for each controller A press the host forwards.
   const continueInput = useRef<(() => void) | null>(null);
-  const lastMode = useRef<string | null>(null);
+  const lastSubmittedRef = useRef<{ text: string; at: number }>({ text: "", at: Number.NEGATIVE_INFINITY });
   const received = useRef(false);
   const lastStage = useRef<SessionStage | null>(null);
+  const lastMode = useRef<string | null>(null);
+  const lastStepId = useRef<string | null>(null);
   received.current = state !== null;
 
-  // Until the host says otherwise the app is at its entrance: sign-in.
   const stage: SessionStage = state?.session.stage ?? "sign-in";
   const signedIn = stage !== "sign-in";
-  const experience = signedIn ? (state?.experience ?? null) : null;
-  const inLesson = experience?.mode === "meet-infie";
+  const experience = state?.experience ?? null;
+  const activeExperience = signedIn ? experience : null;
   const reducedMotion = state ? state.experience.reducedMotion : systemPrefersReducedMotion();
-  const stepKey = experience ? `${stage}:${experience.mode}:${experience.stepId}` : stage;
 
   useEffect(() => {
     const onFocus = () => setFocused(true);
@@ -578,38 +902,36 @@ function SpatialPanel() {
       }
       const snapshot = parseHostSnapshot(event.data);
       if (snapshot) {
-        const previous = lastStage.current;
+        const previousStage = lastStage.current;
         const previousMode = lastMode.current;
+        const previousStep = lastStepId.current;
         lastStage.current = snapshot.session.stage;
         lastMode.current = snapshot.experience.mode;
-        // The full panel fades in once when Home appears, which only happens when the
-        // lesson ends (Enter Home, or Skip/Exit). Sign-in always leads to the lesson.
-        if (
-          SURFACE === "main" &&
-          snapshot.session.stage === "ready" &&
-          snapshot.experience.mode === "home" &&
-          previous === "ready" &&
-          previousMode === "meet-infie" &&
-          !snapshot.experience.reducedMotion
-        ) {
-          setReveal(true);
-        } else if (snapshot.experience.reducedMotion) {
-          // Reduced motion removes the fade, so it never ends on its own; drop it here
-          // or turning motion back on would replay it and briefly hide Home.
-          setReveal(false);
-        }
-        // The floating messages fade in each time the lesson starts showing: when Infie
-        // lands after sign-in or Replay, or when a late page first sees the lesson. Step
-        // changes keep showing, so they never fade again.
+        lastStepId.current = snapshot.experience.stepId;
+
         if (SURFACE === "messages") {
-          const showing = snapshot.session.stage === "ready" && snapshot.experience.mode === "meet-infie";
-          const wasShowing = previous === "ready" && previousMode === "meet-infie";
+          const showing = snapshot.session.stage === "ready";
+          const wasShowing = previousStage === "ready";
           if (showing && !wasShowing && BLEND_FADES && !snapshot.experience.reducedMotion) {
             setLessonReveal(true);
           } else if (!showing || snapshot.experience.reducedMotion) {
             setLessonReveal(false);
           }
         }
+
+        // Only blur active input when leaving an editable phase (never across chat -> enter-home -> home).
+        const wasEditable =
+          previousStage === "ready" &&
+          (previousMode === "home" || previousStep === "chat" || previousStep === "enter-home");
+        const nowEditable =
+          snapshot.session.stage === "ready" &&
+          (snapshot.experience.mode === "home" ||
+            snapshot.experience.stepId === "chat" ||
+            snapshot.experience.stepId === "enter-home");
+        if (wasEditable && !nowEditable) {
+          blurActiveElement();
+        }
+
         setSignInPending(false);
         setState(snapshot);
         setLastSnapshotAt(Date.now());
@@ -630,16 +952,7 @@ function SpatialPanel() {
     };
   }, []);
 
-  // A step or mode change from the host also ends any edit in progress.
-  useEffect(() => {
-    blurActiveElement();
-  }, [stepKey]);
-
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest" });
-  }, [state]);
-
-  const send = (message: PanelMessage): boolean => {
+  const send = useCallback((message: PanelMessage): boolean => {
     const bridge = window.i2Host;
     if (!bridge) {
       setError(true);
@@ -650,15 +963,25 @@ function SpatialPanel() {
       setValidationNotice("Unable to send message right now.");
     }
     return sent;
-  };
+  }, []);
 
-  const sendLessonCommand = (message: PanelMessage) => {
-    blurActiveElement();
-    send(message);
-  };
+  const sendExperienceCommand = useCallback(
+    (message: PanelMessage, blurBefore = false) => {
+      if (blurBefore) blurActiveElement();
+      send(message);
+    },
+    [send],
+  );
 
-  const level = experience ? displayLevel(experience) : null;
-  const completed = experience?.status === "completed";
+  const toggleReducedMotion = useCallback(() => {
+    send({
+      version: 1,
+      type: "prefs.reducedMotion",
+      value: reducedMotion ? "motion" : "reduce",
+    });
+  }, [reducedMotion, send]);
+
+  const sendPromoted = activeExperience?.mode === "home";
 
   const composer = (
     <HomeChatComposer
@@ -670,21 +993,33 @@ function SpatialPanel() {
       disabled={!state}
       maxLength={CHAT_TEXT_MAX_CHARS}
       inputRef={inputRef}
-      onSend={() => {
-        const text = draft.trim();
+      sendPromoted={sendPromoted}
+      onSend={(liveValue) => {
+        // Read live DOM value synchronously before blur so active IME dictation never drops words.
+        const raw = typeof liveValue === "string" ? liveValue : inputRef.current?.value ?? draft;
+        const text = raw.trim();
         if (!text || !state) return;
         if (text.length > CHAT_TEXT_MAX_CHARS) {
           setValidationNotice(`Message must be ${CHAT_TEXT_MAX_CHARS} characters or fewer.`);
           return;
         }
+        const now = performance.now();
+        if (lastSubmittedRef.current.text === text && now - lastSubmittedRef.current.at < SUBMIT_DEDUP_MS) {
+          return;
+        }
+        lastSubmittedRef.current = { text, at: now };
         if (send({ version: 1, type: "chat.submit", text })) {
           setDraft("");
+          if (inputRef.current) inputRef.current.value = "";
           setValidationNotice(null);
           inputRef.current?.blur();
+          blurActiveElement();
         }
       }}
     />
   );
+
+  const showSessionNotice = activeExperience !== null && showsComposer(activeExperience) && !validationNotice;
 
   const notices = (
     <>
@@ -693,9 +1028,7 @@ function SpatialPanel() {
           {error ? "Unable to connect. Please reopen the app." : "Connecting…"}
         </p>
       )}
-      {experience && !validationNotice && (SURFACE === "messages" ? experience.stepId === "chat" : !inLesson) && (
-        <p className="notice">Messages are kept for this session. Infie is not connected yet.</p>
-      )}
+      {showSessionNotice && <p className="notice">{CHAT_SESSION_NOTICE}</p>}
       {validationNotice && (
         <p role="alert" className="notice notice--error">
           {validationNotice}
@@ -715,43 +1048,38 @@ function SpatialPanel() {
   );
 
   if (SURFACE === "messages") {
-    // Nothing is drawn until the lesson is showing; the host keeps this page hidden till then.
-    const lessonShowing = stage === "ready" && experience !== null && inLesson;
+    const experienceShowing = stage === "ready" && activeExperience !== null;
     return (
       <main
         className="floating-surface"
         data-reduced-motion={reducedMotion ? "true" : "false"}
-        data-experience={experience?.mode ?? "pending"}
+        data-experience={activeExperience?.mode ?? "pending"}
         data-stage={stage}
         data-blend={BLEND_FADES ? "premultiplied" : "masked"}
         data-reveal={lessonReveal ? "true" : "false"}
         onFocusCapture={() => setFocused(true)}
         onAnimationEnd={(event) => {
-          // The fade runs once per arrival; clear it so a later style change cannot restart it.
-          if (event.target === event.currentTarget && event.animationName === "lesson-reveal") setLessonReveal(false);
+          if (event.target === event.currentTarget && event.animationName === "lesson-reveal") {
+            setLessonReveal(false);
+          }
         }}
       >
-        {/* A page that never reaches the host says so, instead of leaving an empty scene. */}
         {!state && error && (
           <p role="alert" className="notice notice--error">
             Unable to connect. Please reopen the app.
           </p>
         )}
-        {lessonShowing && experience && (
-          <FloatingLesson
-            key={stepKey}
-            experience={experience}
+        {experienceShowing && activeExperience && (
+          <FloatingExperience
+            experience={activeExperience}
             messages={state?.messages ?? []}
             composer={composer}
             notices={notices}
             reducedMotion={reducedMotion}
             connected={state !== null}
             continueInput={continueInput}
-            onCommand={sendLessonCommand}
-            onRecenter={() => send({ version: 1, type: "layout.recenter" })}
-            onToggleMotion={() =>
-              send({ version: 1, type: "prefs.reducedMotion", value: experience.reducedMotion ? "motion" : "reduce" })
-            }
+            onCommand={sendExperienceCommand}
+            onToggleMotion={toggleReducedMotion}
           />
         )}
       </main>
@@ -763,89 +1091,25 @@ function SpatialPanel() {
       className="spatial-panel"
       data-focused={focused ? "true" : "false"}
       data-reduced-motion={reducedMotion ? "true" : "false"}
-      data-experience={experience?.mode ?? "pending"}
+      data-experience={activeExperience?.mode ?? "pending"}
       data-stage={stage}
-      data-reveal={reveal ? "true" : "false"}
       aria-busy={!state && !error}
       onFocusCapture={() => setFocused(true)}
-      onAnimationEnd={(event) => {
-        // The fade runs once; clear it so a later style change cannot restart it.
-        if (event.target === event.currentTarget && event.animationName === "panel-reveal") setReveal(false);
-      }}
     >
       {!signedIn ? (
         <SignInView
           connected={state !== null}
           rejected={state?.session.rejected ?? false}
           pending={signInPending}
+          reducedMotion={reducedMotion}
           notices={notices}
           onSignIn={(email, password) => {
             if (send({ version: 1, type: "auth.signIn", email, password })) setSignInPending(true);
           }}
-          onRecenter={() => send({ version: 1, type: "layout.recenter" })}
+          onToggleMotion={toggleReducedMotion}
         />
       ) : (
-        <>
-          <header>
-            <div className="brand-pill" aria-label="i2">
-              <span className="brand-glyph" aria-hidden="true">
-                <InfinityIcon size={16} strokeWidth={2.5} />
-              </span>
-              <span className="brand-wordmark">i2</span>
-            </div>
-            <span className="depth">{inLesson ? "Meet Infie" : "Home"}</span>
-            <div className="header-actions">
-              {level !== null && <span className="level-pill">Lvl. {level}</span>}
-              {experience && !inLesson && (
-                <button
-                  type="button"
-                  className="header-button"
-                  onClick={() => sendLessonCommand({ version: 1, type: "onboarding.replay" })}
-                >
-                  {completed ? "Replay Meet Infie" : "Meet Infie"}
-                </button>
-              )}
-              {experience && (
-                <button
-                  type="button"
-                  className="header-button header-button--icon"
-                  aria-label="Reduce motion"
-                  title="Reduce motion"
-                  aria-pressed={experience.reducedMotion}
-                  onClick={() =>
-                    send({ version: 1, type: "prefs.reducedMotion", value: experience.reducedMotion ? "motion" : "reduce" })
-                  }
-                >
-                  {experience.reducedMotion ? <Pause size={15} aria-hidden="true" /> : <Sparkles size={15} aria-hidden="true" />}
-                </button>
-              )}
-              <button
-                type="button"
-                className="recenter"
-                onClick={() => send({ version: 1, type: "layout.recenter" })}
-                disabled={!state}
-              >
-                Recenter
-              </button>
-            </div>
-          </header>
-          {experience && inLesson ? (
-            // The lesson shows as floating messages beside Infie; this panel is hidden meanwhile.
-            <section className="conversation" aria-label="Meet Infie">
-              <p className="notice lesson-elsewhere">Meet Infie is showing beside Infie.</p>
-            </section>
-          ) : (
-            <section className="conversation" aria-label="Conversation with Infie">
-              <div className="messages" aria-live="polite">
-                <div className="bubble assistant">{INFIE_HOME_GREETING}</div>
-                <UserMessages messages={state?.messages ?? []} />
-                <div ref={end} />
-              </div>
-              {notices}
-              {composer}
-            </section>
-          )}
-        </>
+        <section className="surface-inactive" aria-hidden="true" />
       )}
     </main>
   );

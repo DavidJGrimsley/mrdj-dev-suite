@@ -35,6 +35,7 @@ import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.Query
 import com.meta.spatial.core.SpatialFeature
+import com.meta.spatial.core.SpatialSDKExperimentalAPI
 import com.meta.spatial.core.SystemBase
 import com.meta.spatial.core.SystemDependencies
 import com.meta.spatial.core.SystemDependencyConfig
@@ -45,9 +46,12 @@ import com.meta.spatial.isdk.IsdkSystem
 import com.meta.spatial.runtime.AlphaMode
 import com.meta.spatial.runtime.BlendMode
 import com.meta.spatial.runtime.ButtonBits
+import com.meta.spatial.runtime.DepthWrite
 import com.meta.spatial.runtime.PanelConfigOptions
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SceneMaterial
+import com.meta.spatial.runtime.SceneObject
+import com.meta.spatial.runtime.SortOrder
 import com.meta.spatial.toolkit.Animated
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.AvatarSystem
@@ -92,22 +96,23 @@ import java.util.concurrent.atomic.AtomicBoolean
  * +Z away from the head for panels.
  *
  * The app opens on a sign-in panel, front and center. The demo account is checked
- * here and kept only for this activity's life. After sign-in, a large 3D Infie fades
- * in where the panel was, swirls in front of the viewer, circles them a full turn and
- * lands left of center. This runs on every sign-in, even when the lesson was finished
- * or skipped before (then it is a replay that awards nothing new). Then the lesson's
- * floating messages fade in on her right. They are a second mesh panel with no glass
- * frame whose page is transparent, blended as premultiplied alpha
- * ([SpatialHostConfig.MESSAGES_BLEND]) so only the messages themselves are drawn and
- * their page can fade them in. Home (the full panel) appears on her right only after
- * the lesson ends with Enter Home, or when the user chooses Skip/Exit tutorial.
+ * here and kept only for this activity's life. After sign-in, a 3D Infie fades in
+ * from far away, comes closer while swirling, flows continuously into a full 360-degree
+ * orbit around the viewer and lands left of center. This runs on every sign-in as normal
+ * flow (replay = false; stored completion only prevents awarding level 1 twice). Then the
+ * unified floating experience surface appears on her right — a transparent mesh panel
+ * with no glass frame blended as premultiplied alpha ([SpatialHostConfig.MESSAGES_BLEND])
+ * ordered below ISDK cursors via [SpatialHostConfig.PANEL_MESH_RENDER_ORDER] so the
+ * controller ray dot stays cleanly in front of all bubbles and buttons. Tutorial and Home
+ * share this exact surface, size, rolling 3-message history, and bottom control panel.
  *
- * The right controller's A button continues the lesson: the messages panel drops A
- * from its click buttons, and the host forwards each A press to that page instead.
+ * The right controller's A button continues the lesson: the unified floating panel drops
+ * A from its click buttons, and the host forwards each rising A press while the lesson
+ * is active. System Meta-button recenter ([onRecenter]) repositions panels and Infie.
  *
  * Meet Infie is an onboarding experience on this host, not a depth. Infie is her
- * own entity, never hittable, while the panels' HTML carries her speech and the
- * lesson controls. Completion is stored here.
+ * own entity, never hittable, while the floating surface carries her speech and controls.
+ * Completion is stored here.
  */
 class SpatialHostActivity : AppSystemActivity() {
 
@@ -131,29 +136,75 @@ class SpatialHostActivity : AppSystemActivity() {
 
   /** The two pages of the shared panel bundle. */
   private enum class Surface(val query: String, val background: Int) {
-    /** Sign-in, and the full panel after the lesson. */
+    /** Sign-in card, front and center. */
     MAIN("", PANEL_BACKGROUND),
-    /** The lesson's floating messages, on a transparent page that knows how it is blended. */
+    /** Unified floating experience surface for both Meet Infie and Home. */
     MESSAGES("surface=messages&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
   }
 
   private class SurfaceViews {
     var container: FrameLayout? = null
-    var webView: WebView? = null
+    var webView: PanelWebView? = null
     var listenerAttached = false
     /** Read on the system thread to know whether the page can receive the lesson. */
     @Volatile var replyProxy: JavaScriptReplyProxy? = null
   }
 
+  private data class ResolvedInfieMaterial(
+    val material: SceneMaterial,
+    val spec: InfieMaterials.Original,
+  )
+
   /**
-   * The messages panel: no glass frame and a blended alpha mode, so transparent pixels
-   * show nothing and the page's partial alpha (its fade-in) blends. Android WebView
-   * output is premultiplied, hence PREMULTIPLIED. A is left out of its click buttons
+   * Wraps the default quad mesh creator so translucent panel materials (and Sign-In's
+   * additive glass rim) get [SpatialHostConfig.PANEL_MESH_RENDER_ORDER] at creation and
+   * across any reshape, guaranteeing ISDK cursors and lasers (order 0) draw on top.
+   */
+  @OptIn(SpatialSDKExperimentalAPI::class)
+  private fun withPanelRenderOrder(
+    options: PanelConfigOptions,
+    order: Int = SpatialHostConfig.PANEL_MESH_RENDER_ORDER,
+  ): PanelConfigOptions {
+    val baseCreator = options.generateSceneMeshCreator()
+    options.sceneMeshCreator = { texture ->
+      baseCreator(this, texture).also { mesh ->
+        mesh.materials?.forEach { it.setRenderOrder(order) }
+      }
+    }
+    return options
+  }
+
+  @OptIn(SpatialSDKExperimentalAPI::class)
+  private fun applyPanelRenderOrder(
+    sceneObject: SceneObject,
+    surfaceName: String,
+    order: Int = SpatialHostConfig.PANEL_MESH_RENDER_ORDER,
+  ) {
+    var count = 0
+    sceneObject.mesh?.materials?.forEach { material ->
+      material.setRenderOrder(order)
+      count += 1
+    }
+    val objectMaterials = sceneObject.materials
+    if (count == 0 && objectMaterials != null) {
+      objectMaterials.forEach { material ->
+        material.setRenderOrder(order)
+        count += 1
+      }
+    }
+    Log.i(TAG, "panel_render_order surface=$surfaceName materials=$count order=$order")
+  }
+
+  /**
+   * The unified floating experience panel (Meet Infie and Home): no glass frame and a
+   * blended alpha mode, so transparent pixels show nothing and the page's partial alpha
+   * blends smoothly. Render order is set below ISDK's cursor (0) so the controller ray
+   * dot always draws cleanly over text bubbles and buttons. A is left out of clickButtons
    * because A continues the lesson.
    */
-  private object FloatingMessagesPanelSettings : PanelSettings {
+  private inner class FloatingMessagesPanelSettings : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
-      return UIPanelSettings(
+      val options = UIPanelSettings(
         shape = QuadShapeOptions(
           width = SpatialHostConfig.MESSAGES_WIDTH_M,
           height = SpatialHostConfig.MESSAGES_HEIGHT_M,
@@ -171,6 +222,29 @@ class SpatialHostActivity : AppSystemActivity() {
         includeGlass = false
         alphaMode = MESSAGES_ALPHA_MODE
       }
+      return withPanelRenderOrder(options)
+    }
+  }
+
+  /** Sign-in panel: opaque card with glass rim ordered below ISDK cursors. */
+  private inner class SignInPanelSettings : PanelSettings {
+    override fun toPanelConfigOptions(): PanelConfigOptions {
+      val options = UIPanelSettings(
+        shape = QuadShapeOptions(
+          width = SpatialHostConfig.PANEL_WIDTH_M,
+          height = SpatialHostConfig.PANEL_HEIGHT_M,
+        ),
+        display = DpPerMeterDisplayOptions(
+          dpPerMeter = SpatialHostConfig.PANEL_DP_PER_M,
+          resolutionScale = SpatialHostConfig.PANEL_RESOLUTION_SCALE,
+        ),
+        // The compositor quad was invisible even while its WebView was drawing.
+        // Render the WebView texture in the same eye buffer as the controller ray.
+        rendering = UIPanelRenderOptions(renderMode = PanelRenderMode.Mesh()),
+        style = PanelStyleOptions(com.meta.spatial.toolkit.R.style.SpatialSDKTransparentTheme),
+        input = PanelInputOptions(),
+      ).toPanelConfigOptions()
+      return withPanelRenderOrder(options)
     }
   }
 
@@ -196,8 +270,10 @@ class SpatialHostActivity : AppSystemActivity() {
   /** The layout last applied to the entities, on the system thread. */
   @Volatile private var appliedLayout: HostLayout? = null
   private var infieMaterialsUsable: Boolean? = null
+  private var infieMaterialsConfigured = false
   private var infieMaterialsTouched = false
   private var infieAppliedOpacity = -1f
+  private var infieAwaitingFadeMaterials = false
   @Volatile private var sceneReady = false
   private val surfaces = EnumMap<Surface, SurfaceViews>(Surface::class.java).apply {
     Surface.entries.forEach { put(it, SurfaceViews()) }
@@ -290,28 +366,13 @@ class SpatialHostActivity : AppSystemActivity() {
       ViewPanelRegistration(
         registrationId = R.id.spatial_host_panel,
         dynamicViewCreator = { _, context -> createPanelView(context, Surface.MAIN) },
-        settingsCreator = {
-          UIPanelSettings(
-            shape = QuadShapeOptions(
-              width = SpatialHostConfig.PANEL_WIDTH_M,
-              height = SpatialHostConfig.PANEL_HEIGHT_M,
-            ),
-            display = DpPerMeterDisplayOptions(
-              dpPerMeter = SpatialHostConfig.PANEL_DP_PER_M,
-              resolutionScale = SpatialHostConfig.PANEL_RESOLUTION_SCALE,
-            ),
-            // The compositor quad was invisible even while its WebView was drawing.
-            // Render the WebView texture in the same eye buffer as the controller ray.
-            rendering = UIPanelRenderOptions(renderMode = PanelRenderMode.Mesh()),
-            style = PanelStyleOptions(com.meta.spatial.toolkit.R.style.SpatialSDKTransparentTheme),
-            input = PanelInputOptions(),
-          )
-        },
+        settingsCreator = { SignInPanelSettings() },
         panelSetupWithRootView = { rootView, sceneObject, _ ->
           rootView.setBackgroundColor(PANEL_BACKGROUND)
           sceneObject.display?.presentation?.window?.setBackgroundDrawable(
             ColorDrawable(PANEL_BACKGROUND),
           )
+          applyPanelRenderOrder(sceneObject, "main")
           Log.i(
             TAG,
             "panel_setup_complete surface=main mode=mesh hasLayer=${sceneObject.layer != null} " +
@@ -322,12 +383,13 @@ class SpatialHostActivity : AppSystemActivity() {
       ViewPanelRegistration(
         registrationId = R.id.spatial_host_messages,
         dynamicViewCreator = { _, context -> createPanelView(context, Surface.MESSAGES) },
-        settingsCreator = { FloatingMessagesPanelSettings },
+        settingsCreator = { FloatingMessagesPanelSettings() },
         panelSetupWithRootView = { rootView, sceneObject, _ ->
           rootView.setBackgroundColor(Color.TRANSPARENT)
           sceneObject.display?.presentation?.window?.setBackgroundDrawable(
             ColorDrawable(Color.TRANSPARENT),
           )
+          applyPanelRenderOrder(sceneObject, "messages")
           Log.i(
             TAG,
             "panel_setup_complete surface=messages mode=mesh hasLayer=${sceneObject.layer != null} " +
@@ -337,7 +399,7 @@ class SpatialHostActivity : AppSystemActivity() {
           Log.i(
             TAG,
             "messages_panel_config alphaMode=${MESSAGES_ALPHA_MODE.name} includeGlass=false " +
-              "blend=${SpatialHostConfig.MESSAGES_BLEND}",
+              "blend=${SpatialHostConfig.MESSAGES_BLEND} renderOrder=${SpatialHostConfig.PANEL_MESH_RENDER_ORDER}",
           )
         },
       ),
@@ -432,7 +494,7 @@ class SpatialHostActivity : AppSystemActivity() {
     dead.filterNotNull().forEach { webView -> webView.destroy() }
   }
 
-  private fun eachWebView(action: (WebView) -> Unit) {
+  private fun eachWebView(action: (PanelWebView) -> Unit) {
     surfaces.values.forEach { views -> views.webView?.let(action) }
   }
 
@@ -774,9 +836,10 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       is PanelCommand.SignIn -> {
         // Never log what was typed.
-        // Every sign-in runs the tutorial: its entrance, then the lesson. A stored finish
-        // or skip only makes it a replay; it never sends the user to Home.
+        // Every sign-in runs the normal tutorial flow (replay = false): entrance, then lesson.
+        // Stored completion only prevents awarding level 1 a second time.
         if (session.signIn(command.email, command.password)) {
+          chatState.startTutorialStream()
           hideSoftKeyboard()
           Log.i(
             TAG,
@@ -791,11 +854,14 @@ class SpatialHostActivity : AppSystemActivity() {
       is PanelCommand.Submit -> {
         if (!meetInfie.acceptsChat()) {
           Log.w(TAG, "rejected_chat_outside_lesson_step")
-        } else if (!chatState.appendMessage(command.text)) {
+        } else if (!chatState.appendMessage(command.text, ChatRole.USER)) {
           Log.e(TAG, "snapshot_too_large")
         } else {
           meetInfie.noteChatSent()
         }
+        // Release active IME/soft keyboard session on Send (strongest supported signal for
+        // Quest system keyboard dictation; OS still owns its overlay microphone).
+        hideSoftKeyboard()
         publishSnapshot()
       }
       PanelCommand.Recenter -> {
@@ -803,11 +869,17 @@ class SpatialHostActivity : AppSystemActivity() {
         recenterRequested.set(true)
         publishSnapshot()
       }
-      PanelCommand.OnboardingNext, PanelCommand.OnboardingBack -> {
-        val leavingChat = meetInfie.stepId == "chat"
-        val moved = if (command == PanelCommand.OnboardingNext) meetInfie.next() else meetInfie.back()
-        if (moved) {
-          if (leavingChat) hideSoftKeyboard()
+      PanelCommand.OnboardingNext -> {
+        if (meetInfie.next()) {
+          chatState.appendStepLine(meetInfie.stepId, meetInfie.persisted.status)
+          Log.i(TAG, "meet_infie_step step=${meetInfie.stepId}")
+        }
+        publishSnapshot()
+      }
+      PanelCommand.OnboardingBack -> {
+        val leavingStep = meetInfie.stepId
+        if (meetInfie.back()) {
+          chatState.popTrailingTag("step:$leavingStep")
           Log.i(TAG, "meet_infie_step step=${meetInfie.stepId}")
         }
         publishSnapshot()
@@ -818,21 +890,23 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       PanelCommand.OnboardingComplete -> {
         if (meetInfie.complete()) {
-          hideSoftKeyboard()
+          chatState.appendHomeArrival()
           Log.i(TAG, "meet_infie_completed level=${meetInfie.persisted.level}")
         }
         publishSnapshot()
       }
       PanelCommand.OnboardingSkip -> {
         if (meetInfie.skip()) {
+          chatState.ensureHomePromptAfterEarlyExit()
           hideSoftKeyboard()
           Log.i(TAG, "meet_infie_left status=${meetInfie.persisted.status.wire}")
         }
         publishSnapshot()
       }
       PanelCommand.OnboardingReplay -> {
-        // Replay is the whole tutorial again: its entrance flight, then the lesson.
+        // Explicit replay runs the tutorial again (replay = true) with Exit tutorial enabled.
         if (meetInfie.startReplay()) {
+          chatState.startTutorialStream()
           session.startReplayEntrance()
           hideSoftKeyboard()
           Log.i(TAG, "meet_infie_replay entrance=${session.entranceKind.name} stage=${session.stage.wire}")
@@ -872,6 +946,7 @@ class SpatialHostActivity : AppSystemActivity() {
 
   private fun hideSoftKeyboard() {
     eachWebView { webView ->
+      webView.endEditing()
       val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
       imm?.hideSoftInputFromWindow(webView.windowToken, 0)
     }
@@ -902,14 +977,13 @@ class SpatialHostActivity : AppSystemActivity() {
 
   private fun desiredLayout(): HostLayout = HostLayout.of(session.stage, lessonMode)
 
-  /** The main panel's spot for a layout: sign-in on the anchor, Home on Infie's right. */
-  private fun mainPlacement(anchor: PanelPlacement, layout: HostLayout?): PanelPlacement =
-    if (layout == null || layout == HostLayout.SIGN_IN) anchor else StageLayout.homePanel(anchor)
+  /** The main panel is used exclusively for Sign-In, front and center on the anchor. */
+  private fun mainPlacement(anchor: PanelPlacement, layout: HostLayout?): PanelPlacement = anchor
 
-  /** The panel the viewer can see in this layout, if any. */
+  /** The panel the viewer can see in this layout, if any. Both LESSON and HOME share messagesEntity. */
   private fun visiblePanel(layout: HostLayout?): Pair<Entity, YawFollower>? = when (layout) {
     HostLayout.ENTRANCE -> null
-    HostLayout.LESSON -> messagesEntity?.let { it to messagesYaw }
+    HostLayout.LESSON, HostLayout.HOME -> messagesEntity?.let { it to messagesYaw }
     else -> panelEntity?.let { it to mainYaw }
   }
 
@@ -944,7 +1018,11 @@ class SpatialHostActivity : AppSystemActivity() {
     mainYaw.reset()
     messagesYaw.reset()
     hasPlaced = true
-    val shown = if (layout == HostLayout.LESSON) messages.getComponent<Transform>().transform else mainPose
+    val shown = if (layout == HostLayout.LESSON || layout == HostLayout.HOME) {
+      messages.getComponent<Transform>().transform
+    } else {
+      mainPose
+    }
     val panelFront = shown.q * PANEL_FRONT_AXIS
     val forwardLength = YawFollower.horizontalLength(panelFront.x, panelFront.z)
     val toViewerX = viewer.t.x - shown.t.x
@@ -1064,13 +1142,18 @@ class SpatialHostActivity : AppSystemActivity() {
       }
     }
     appliedLayout = layout
-    val anchor = stageAnchor
-    panel.setComponent(Transform(panelPose(mainPlacement(anchor, layout))))
-    messages.setComponent(Transform(panelPose(StageLayout.messages(anchor))))
-    mainYaw.reset()
-    messagesYaw.reset()
+    continueGate.syncPressed(isContinueButtonPressed())
+    val seamlessHome = previous == HostLayout.LESSON && layout == HostLayout.HOME
+    if (!seamlessHome) {
+      val anchor = stageAnchor
+      panel.setComponent(Transform(panelPose(mainPlacement(anchor, layout))))
+      messages.setComponent(Transform(panelPose(StageLayout.messages(anchor))))
+      mainYaw.reset()
+      messagesYaw.reset()
+    }
     when (layout) {
       HostLayout.SIGN_IN -> {
+        infieAwaitingFadeMaterials = false
         infie.setComponent(Visible(false))
         messages.setComponent(Visible(false))
         panel.setComponent(Visible(true))
@@ -1079,12 +1162,25 @@ class SpatialHostActivity : AppSystemActivity() {
         lastPhase = null
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(false))
-        // Start fully transparent before she becomes visible, so she never flashes in.
-        applyInfieOpacity(session.infieOpacity(reducedMotion))
-        infie.setComponent(Visible(true))
-        Log.i(TAG, "entrance_infie_shown kind=${session.entranceKind.name} reduced=$reducedMotion")
+        val startOpacity = session.infieOpacity(reducedMotion)
+        val needsFade = !reducedMotion && session.entranceKind == EntranceKind.TUTORIAL && startOpacity < 1f
+        val applied = applyInfieOpacity(startOpacity)
+        if (!needsFade || applied || infieMaterialsUsable == false) {
+          infieAwaitingFadeMaterials = false
+          infie.setComponent(Visible(true))
+        } else {
+          // Wait for GLB materials to finish resolving before showing Infie so frame 0 never pops opaque.
+          infieAwaitingFadeMaterials = true
+          infie.setComponent(Visible(false))
+        }
+        Log.i(
+          TAG,
+          "entrance_infie_shown kind=${session.entranceKind.name} reduced=$reducedMotion " +
+            "awaitingFade=$infieAwaitingFadeMaterials",
+        )
       }
       HostLayout.LESSON -> {
+        infieAwaitingFadeMaterials = false
         applyInfieOpacity(1f)
         infie.setComponent(Visible(true))
         panel.setComponent(Visible(false))
@@ -1092,14 +1188,15 @@ class SpatialHostActivity : AppSystemActivity() {
         invalidateSurface(Surface.MESSAGES)
       }
       HostLayout.HOME -> {
+        infieAwaitingFadeMaterials = false
         applyInfieOpacity(1f)
         infie.setComponent(Visible(true))
-        messages.setComponent(Visible(false))
-        panel.setComponent(Visible(true))
-        invalidateSurface(Surface.MAIN)
+        panel.setComponent(Visible(false))
+        messages.setComponent(Visible(true))
+        if (!seamlessHome) invalidateSurface(Surface.MESSAGES)
       }
     }
-    Log.i(TAG, "layout_applied from=$previous to=$layout")
+    Log.i(TAG, "layout_applied from=$previous to=$layout seamless=$seamlessHome")
   }
 
   /** Asks a page that was just shown for a fresh frame. Views belong to the UI thread. */
@@ -1112,47 +1209,73 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   /**
-   * Fades Infie by her materials' albedo alpha. Only runs when the loaded model has
-   * infie-mist.glb's four materials, and puts each back to its own color and blend
-   * mode at full opacity. Anything else shows her at full opacity.
+   * Fades Infie by her materials' albedo alpha, matching materials by glTF name via
+   * SceneMesh.getMaterialName(index). Restores each material's native SortOrder,
+   * BlendMode, DepthWrite, and renderOrder at full opacity, while keeping translucent
+   * materials (GLB_Tail and any fade pass) ordered below ISDK cursors (0).
    */
-  private fun applyInfieOpacity(opacity: Float) {
-    if (opacity == infieAppliedOpacity) return
-    if (opacity >= 1f && !infieMaterialsTouched) {
+  @OptIn(SpatialSDKExperimentalAPI::class)
+  private fun applyInfieOpacity(opacity: Float): Boolean {
+    if (opacity == infieAppliedOpacity && infieMaterialsConfigured) return true
+    val materials = infieMaterials() ?: return false
+    if (opacity >= 1f && !infieMaterialsTouched && infieMaterialsConfigured) {
       infieAppliedOpacity = 1f
-      return
+      return true
     }
-    val materials = infieMaterials() ?: return
-    for (index in materials.indices) {
-      val albedo = InfieMaterials.albedo(index, opacity)
-      val material = materials[index]
+    for ((material, spec) in materials) {
+      val albedo = InfieMaterials.albedo(spec, opacity)
       if (opacity < 1f) {
+        material.setSortOrder(SortOrder.TRANSLUCENT)
         material.setBlendMode(BlendMode.TRANSLUCENT)
+        material.setDepthWrite(DepthWrite.DISABLE)
+        material.setRenderOrder(SpatialHostConfig.INFIE_TRANSLUCENT_RENDER_ORDER)
+      } else if (spec.translucent) {
+        material.setSortOrder(SortOrder.TRANSLUCENT)
+        material.setBlendMode(BlendMode.TRANSLUCENT)
+        material.setDepthWrite(DepthWrite.DISABLE)
+        material.setRenderOrder(SpatialHostConfig.INFIE_TRANSLUCENT_RENDER_ORDER)
       } else {
-        material.setBlendMode(
-          if (InfieMaterials.ORIGINALS[index].translucent) BlendMode.TRANSLUCENT else BlendMode.OPAQUE,
-        )
+        material.setSortOrder(SortOrder.OPAQUE)
+        material.setBlendMode(BlendMode.OPAQUE)
+        material.setDepthWrite(DepthWrite.ENABLE)
+        material.setRenderOrder(0)
       }
       material.setAlbedoColor(Color.valueOf(albedo[0], albedo[1], albedo[2], albedo[3]))
     }
+    infieMaterialsConfigured = true
     infieMaterialsTouched = opacity < 1f
     infieAppliedOpacity = opacity
+    return true
   }
 
-  /** Infie's per-object materials once loaded, or null when the fade cannot apply. */
-  private fun infieMaterials(): List<SceneMaterial>? {
+  /** Infie's per-object materials resolved by glTF material name once loaded, or null if unavailable. */
+  private fun infieMaterials(): List<ResolvedInfieMaterial>? {
     if (infieMaterialsUsable == false) return null
     val infie = infieEntity ?: return null
     val future = systemManager.findSystem<SceneObjectSystem>().getSceneObject(infie) ?: return null
     if (!future.isDone || future.isCompletedExceptionally) return null
-    val materials = future.getNow(null)?.materials ?: return null
-    val usable = materials.size == InfieMaterials.ORIGINALS.size &&
-      materials[InfieMaterials.TEXTURED_INDEX].texture != null
+    val sceneObject = future.getNow(null) ?: return null
+    val mesh = sceneObject.mesh
+    val meshMaterials = mesh?.materials?.asList()
+    val rawMaterials = if (!meshMaterials.isNullOrEmpty()) meshMaterials else sceneObject.materials ?: return null
+    val resolved = ArrayList<ResolvedInfieMaterial>(rawMaterials.size)
+    val names = ArrayList<String>(rawMaterials.size)
+    for (index in rawMaterials.indices) {
+      val name = try {
+        mesh?.getMaterialName(index)
+      } catch (_: Throwable) {
+        null
+      }
+      names.add(name ?: "#$index")
+      val spec = InfieMaterials.specFor(name, index, rawMaterials.size) ?: continue
+      resolved.add(ResolvedInfieMaterial(rawMaterials[index], spec))
+    }
+    val usable = resolved.size == rawMaterials.size && resolved.isNotEmpty()
     if (infieMaterialsUsable == null) {
       infieMaterialsUsable = usable
-      Log.i(TAG, "infie_fade_materials count=${materials.size} usable=$usable")
+      Log.i(TAG, "infie_fade_materials count=${rawMaterials.size} names=${names.joinToString(",")} usable=$usable")
     }
-    return if (usable) materials else null
+    return if (usable) resolved else null
   }
 
   private fun updateInfie(viewer: Pose, tracked: Boolean, now: Long) {
@@ -1166,7 +1289,12 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     val layout = appliedLayout
     if (layout == null || layout == HostLayout.SIGN_IN) return
-    applyInfieOpacity(session.infieOpacity(reduced))
+    val targetOpacity = session.infieOpacity(reduced)
+    val applied = applyInfieOpacity(targetOpacity)
+    if (infieAwaitingFadeMaterials && (applied || infieMaterialsUsable == false || targetOpacity >= 1f)) {
+      infieAwaitingFadeMaterials = false
+      infie.setComponent(Visible(true))
+    }
     val live = if (tracked) Vec3(viewer.t.x, viewer.t.y, viewer.t.z) else null
     val anchor = stageAnchor
     val stand = if (layout == HostLayout.ENTRANCE) {
@@ -1184,20 +1312,25 @@ class SpatialHostActivity : AppSystemActivity() {
     infie.setComponent(Transform(infiePose(stand)))
   }
 
-  /** Forwards a fresh A press on an active controller while the lesson's messages show. */
-  private fun pollContinueButton() {
-    var pressed = false
+  private fun isContinueButtonPressed(): Boolean {
     for (entity in Query.where { has(Controller.id) }.eval()) {
       val controller = entity.getComponent<Controller>()
       if (controller.isActive &&
         controller.type == ControllerType.CONTROLLER &&
         controller.isPressed(ButtonBits.ButtonA)
       ) {
-        pressed = true
+        return true
       }
     }
+    return false
+  }
+
+  /** Forwards a fresh rising A press on an active controller while the lesson is showing. */
+  private fun pollContinueButton() {
+    val pressed = isContinueButtonPressed()
     val nowSeconds = (SystemClock.uptimeMillis() - inputClockOrigin) / 1000f
-    if (continueGate.accept(pressed, nowSeconds, appliedLayout == HostLayout.LESSON)) {
+    val lessonShowing = appliedLayout == HostLayout.LESSON && lessonMode
+    if (continueGate.accept(pressed, nowSeconds, lessonShowing)) {
       runOnUiThread { postContinueInput() }
     }
   }
@@ -1312,6 +1445,12 @@ class SpatialHostActivity : AppSystemActivity() {
     override fun onResume() {
       paused = false
       super.onResume()
+    }
+
+    /** Explicitly ends active IME editing so system keyboard dismissal releases focus cleanly. */
+    fun endEditing() {
+      editing = false
+      releaseHeldFocusLoss()
     }
 
     private fun releaseHeldFocusLoss() {
