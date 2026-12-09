@@ -676,12 +676,23 @@ class SpatialHostLogicTest {
     repeat(SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT + 5) {
       assertTrue(chat.appendMessage("\u0000".repeat(SpatialHostConfig.CHAT_TEXT_MAX_CHARS)))
     }
-    val raw = chat.snapshotJson(state.experienceJson(reducedMotion = true), HostSession().json())
+    val nav = DepthNavigator()
+    val raw = chat.snapshotJson(
+      state.experienceJson(reducedMotion = true),
+      HostSession().json(),
+      nav.contextJson(),
+      nav.transitionJson(),
+    )
     assertTrue(raw.length <= SpatialHostConfig.SNAPSHOT_MAX_CHARS)
     val json = JSONObject(raw)
-    assertEquals(setOf("version", "type", "context", "session", "experience", "messages"), json.keyNames())
+    assertEquals(setOf("version", "type", "context", "transition", "session", "experience", "messages"), json.keyNames())
     assertEquals("""{"stage":"sign-in","rejected":false}""", json.getJSONObject("session").toString())
     assertEquals("""{"depth":"home"}""", json.getJSONObject("context").toString())
+    val transition = json.getJSONObject("transition")
+    assertEquals(setOf("active", "from", "to", "calm"), transition.keyNames())
+    assertFalse(transition.getBoolean("active"))
+    assertEquals("home", transition.getString("from"))
+    assertEquals("home", transition.getString("to"))
     val experience = json.getJSONObject("experience")
     assertEquals(
       setOf("mode", "stepId", "status", "level", "replay", "reducedMotion", "gates"),
@@ -1893,6 +1904,156 @@ class SpatialHostLogicTest {
     assertEquals(0f, InfiePlacementCalculator.bob(0f, reducedMotion = false), 0f)
     val peak = InfiePlacementCalculator.bob(SpatialHostConfig.INFIE_BOB_PERIOD_S / 4f, reducedMotion = false)
     assertEquals(SpatialHostConfig.INFIE_BOB_AMPLITUDE_M, peak, 1e-5f)
+  }
+
+  @Test
+  fun depthProtocolAndHomeDepthLayoutSeparateChatLeftProjectsRightAndInfieHighCenter() {
+    assertEquals(
+      PanelCommand.OpenProject("pet"),
+      PanelProtocol.parseCommand("""{"version":1,"type":"depth.openProject","projectId":"pet"}"""),
+    )
+    assertEquals(
+      PanelCommand.OpenProject("nothotdog"),
+      PanelProtocol.parseCommand("""{"version":1,"type":"depth.openProject","projectId":"nothotdog"}"""),
+    )
+    assertEquals(
+      PanelCommand.ReturnHome,
+      PanelProtocol.parseCommand("""{"version":1,"type":"depth.home"}"""),
+    )
+    for (bad in listOf(
+      """{"version":1,"type":"depth.openProject","projectId":"other"}""",
+      """{"version":1,"type":"depth.openProject"}""",
+      """{"version":1,"type":"depth.openProject","projectId":"pet","extra":1}""",
+      """{"version":1,"type":"depth.home","projectId":"pet"}""",
+    )) {
+      assertNull("must reject $bad", PanelProtocol.parseCommand(bad))
+    }
+
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, SpatialHostConfig.WORKSPACE_DISTANCE_M), HorizontalDir(0f, -1f))
+    val viewer = StageLayout.nominalViewer(anchor)
+    val right = StageLayout.viewerRight(anchor.forwardToViewer)
+    val homeMsg = StageLayout.homeMessages(anchor)
+    val homePrj = StageLayout.homeProjects(anchor)
+    val homeInfie = StageLayout.homeInfie(anchor)
+    val controls = StageLayout.controls(anchor)
+
+    // Chat sits left, Projects sit right, Infie sits centered and strictly above both side panels.
+    val msgRightDot = (homeMsg.position.x - viewer.x) * right.x + (homeMsg.position.z - viewer.z) * right.z
+    val prjRightDot = (homePrj.position.x - viewer.x) * right.x + (homePrj.position.z - viewer.z) * right.z
+    val infieRightDot = (homeInfie.position.x - viewer.x) * right.x + (homeInfie.position.z - viewer.z) * right.z
+    assertTrue("chat must be left of center ($msgRightDot)", msgRightDot < -0.25f)
+    assertTrue("projects must be right of center ($prjRightDot)", prjRightDot > 0.25f)
+    assertEquals("Infie must be centered horizontally", 0f, infieRightDot, 1e-4f)
+
+    // Angular gap between left chat right edge and right projects left edge is positive.
+    val msgHalfYaw = atan2(SpatialHostConfig.MESSAGES_WIDTH_M / 2f, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+    val prjHalfYaw = atan2(SpatialHostConfig.PROJECTS_WIDTH_M / 2f, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+    val centerGapDeg = ((SpatialHostConfig.HOME_PROJECTS_YAW_RAD - prjHalfYaw) -
+      (SpatialHostConfig.HOME_MESSAGES_YAW_RAD + msgHalfYaw)) * 180f / PI.toFloat()
+    assertTrue("center gap between chat and projects ($centerGapDeg deg) must be >= 4 deg", centerGapDeg >= 4f)
+
+    // Infie's lowest point stays above the tops of both 0.46 m side panels.
+    val infieBottomY = homeInfie.position.y - 1.717f * SpatialHostConfig.INFIE_SCALE
+    val panelTopY = anchor.position.y + SpatialHostConfig.PROJECTS_HEIGHT_M * 0.5f
+    assertTrue("Infie bottom $infieBottomY must clear side panel tops $panelTopY", infieBottomY > panelTopY)
+
+    // Control Panel stays below Home panels with comfortable eye-line angular clearance.
+    val panelBottomY = anchor.position.y - SpatialHostConfig.PROJECTS_HEIGHT_M * 0.5f
+    val panelBottomElev = atan2(panelBottomY - viewer.y, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+    val ctrlTop = controls.surfacePoint(0.5f, 1f)
+    val ctrlTopRadial = YawFollower.horizontalLength(ctrlTop.x - viewer.x, ctrlTop.z - viewer.z)
+    val ctrlTopElev = atan2(ctrlTop.y - viewer.y, ctrlTopRadial)
+    assertTrue("controls must stay >= 3 deg below Home panels", (panelBottomElev - ctrlTopElev) * 180f / PI.toFloat() >= 3f)
+  }
+
+  @Test
+  fun depthNavigatorHandlesMotionPassBehindCalmFadeDuplicatesPauseAndRecenter() {
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, SpatialHostConfig.WORKSPACE_DISTANCE_M), HorizontalDir(0f, -1f))
+    val viewer = StageLayout.nominalViewer(anchor)
+    val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+
+    // 1. Motion mode: Home elements pass behind viewer while Project card approaches from distance.
+    val nav = DepthNavigator()
+    assertEquals(HostLayout.HOME, HostLayout.of(SessionStage.READY, lessonMode = false, depth = nav.depth))
+    assertFalse(nav.openProject("invalid", reducedMotion = false))
+    assertTrue(nav.openProject("pet", reducedMotion = false))
+    assertEquals(DepthMode.PROJECT, nav.depth)
+    assertEquals("pet", nav.projectId)
+    assertTrue(nav.active)
+    assertFalse(nav.calm)
+    // Duplicate inputs during active transition are rejected.
+    assertFalse(nav.openProject("nothotdog", reducedMotion = false))
+    assertFalse(nav.returnHome(reducedMotion = false))
+
+    val startFrame = nav.frame(anchor, viewer)!!
+    assertTrue(startFrame.homeVisible)
+    assertFalse(startFrame.projectVisible)
+    assertEquals(1f, startFrame.infieOpacity, 1e-4f)
+
+    // Advance 0.30 s: Home panels have moved backward toward/behind the viewer & Infie is fading; card is approaching.
+    assertFalse(nav.tick(0.1f))
+    assertFalse(nav.tick(0.1f))
+    assertFalse(nav.tick(0.1f))
+    val midFrame = nav.frame(anchor, viewer)!!
+    assertTrue(midFrame.homeVisible)
+    assertTrue(midFrame.projectVisible)
+    assertTrue(midFrame.infieOpacity in 0.05f..0.95f)
+    val homeMsgAhead = (StageLayout.homeMessages(anchor).position.x - viewer.x) * ahead.x +
+      (StageLayout.homeMessages(anchor).position.z - viewer.z) * ahead.z
+    val midMsgAhead = (midFrame.messagesPlacement.position.x - viewer.x) * ahead.x +
+      (midFrame.messagesPlacement.position.z - viewer.z) * ahead.z
+    assertTrue("Home chat must move backward past viewer", midMsgAhead < homeMsgAhead - 0.5f)
+    val midCardDist = (midFrame.projectPlacement.position.x - viewer.x) * ahead.x +
+      (midFrame.projectPlacement.position.z - viewer.z) * ahead.z
+    assertTrue("Project card must approach from beyond workspace distance ($midCardDist)", midCardDist > SpatialHostConfig.WORKSPACE_DISTANCE_M + 0.5f)
+
+    // Pause (dt = 0) freezes transition time; recentering mid-transition aligns frame to new heading.
+    val elapsedBeforePause = nav.elapsedSeconds
+    assertFalse(nav.tick(0f))
+    assertEquals(elapsedBeforePause, nav.elapsedSeconds, 0f)
+    val turnedAnchor = PanelPlacement(Vec3(2f, 1.31f, -1f), HorizontalDir(-1f, 0f))
+    val turnedViewer = StageLayout.nominalViewer(turnedAnchor)
+    val turnedFrame = nav.frame(turnedAnchor, turnedViewer)!!
+    val turnedAhead = HorizontalDir(-turnedAnchor.forwardToViewer.x, -turnedAnchor.forwardToViewer.z)
+    val turnedCardAhead = (turnedFrame.projectPlacement.position.x - turnedViewer.x) * turnedAhead.x +
+      (turnedFrame.projectPlacement.position.z - turnedViewer.z) * turnedAhead.z
+    assertEquals(midCardDist, turnedCardAhead, 1e-3f)
+
+    // Finish motion transition: settles cleanly at Project depth with projectId preserved.
+    var settled = false
+    repeat(20) { if (nav.tick(0.05f)) settled = true }
+    assertTrue(settled)
+    assertFalse(nav.active)
+    assertEquals("pet", nav.projectId)
+    assertEquals(HostLayout.PROJECT, HostLayout.of(SessionStage.READY, lessonMode = false, depth = nav.depth))
+    // Re-selecting already-open project is a no-op.
+    assertFalse(nav.openProject("pet", reducedMotion = false))
+
+    // 2. Calm mode: simple fade with ZERO 3D translation.
+    assertTrue(nav.returnHome(reducedMotion = true))
+    assertTrue(nav.calm)
+    repeat(10) { nav.tick(0.05f) }
+    assertFalse(nav.active)
+    assertEquals(DepthMode.HOME, nav.depth)
+
+    assertTrue(nav.openProject("nothotdog", reducedMotion = true))
+    assertTrue(nav.calm)
+    assertEquals("nothotdog", nav.projectId)
+    val calmEarly = nav.frame(anchor, viewer)!!
+    assertVec(StageLayout.homeMessages(anchor).position, calmEarly.messagesPlacement.position)
+    assertVec(StageLayout.homeProjects(anchor).position, calmEarly.projectsPlacement.position)
+    assertVec(StageLayout.projectCard(anchor).position, calmEarly.projectPlacement.position)
+    assertTrue(calmEarly.homeVisible)
+    assertFalse(calmEarly.projectVisible)
+    nav.tick(0.1f)
+    nav.tick(0.1f)
+    val calmLate = nav.frame(anchor, viewer)!!
+    assertFalse(calmLate.homeVisible)
+    assertTrue(calmLate.projectVisible)
+    assertVec(StageLayout.projectCard(anchor).position, calmLate.projectPlacement.position)
+    assertTrue(nav.tick(0.1f) || nav.tick(0.1f))
+    assertFalse(nav.active)
+    assertEquals("nothotdog", nav.projectId)
   }
 
   private fun assertVec(expected: Vec3, actual: Vec3) {

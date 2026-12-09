@@ -141,14 +141,18 @@ class SpatialHostActivity : AppSystemActivity() {
         "</body></html>"
   }
 
-  /** The three pages of the shared panel bundle. */
+  /** The five pages of the shared panel bundle. */
   private enum class Surface(val query: String, val background: Int) {
     /** Sign-in card, front and center. */
     MAIN("", PANEL_BACKGROUND),
-    /** Floating conversation & composer surface beside Infie for both Meet Infie and Home. */
+    /** Floating conversation & composer surface (right of Infie in Meet Infie, left in Home). */
     MESSAGES("surface=messages&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
-    /** Independent centered, low-FOV, tap-friendly control bar. */
+    /** Home Depth right-side Active Projects and New Project panel. */
+    PROJECTS("surface=projects&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
+    /** Independent centered, low-FOV, tap-friendly Control Panel. */
     CONTROLS("surface=controls&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
+    /** Single approaching Project depth landing card. */
+    PROJECT("surface=project&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
   }
 
   private class SurfaceViews {
@@ -284,6 +288,56 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
+  /** Home Depth right-side projects panel on the same proven flat-quad input path. */
+  private inner class FloatingProjectsPanelSettings : PanelSettings {
+    override fun toPanelConfigOptions(): PanelConfigOptions {
+      val options = UIPanelSettings(
+        shape = QuadShapeOptions(
+          width = SpatialHostConfig.PROJECTS_WIDTH_M,
+          height = SpatialHostConfig.PROJECTS_HEIGHT_M,
+        ),
+        display = DpPerMeterDisplayOptions(
+          dpPerMeter = SpatialHostConfig.PROJECTS_DP_PER_M,
+          resolutionScale = SpatialHostConfig.PANEL_RESOLUTION_SCALE,
+        ),
+        rendering = UIPanelRenderOptions(renderMode = PanelRenderMode.Mesh()),
+        style = PanelStyleOptions(com.meta.spatial.toolkit.R.style.SpatialSDKTransparentTheme),
+        input = PanelInputOptions(
+          clickButtons = PanelConfigOptions.DEFAULT_CLICK_BUTTONS and ButtonBits.ButtonA.inv(),
+        ),
+      ).toPanelConfigOptions().apply {
+        includeGlass = false
+        alphaMode = MESSAGES_ALPHA_MODE
+      }
+      return withPanelRenderOrder(options)
+    }
+  }
+
+  /** Single approaching Project depth landing card on the same proven flat-quad input path. */
+  private inner class FloatingProjectCardPanelSettings : PanelSettings {
+    override fun toPanelConfigOptions(): PanelConfigOptions {
+      val options = UIPanelSettings(
+        shape = QuadShapeOptions(
+          width = SpatialHostConfig.PROJECT_CARD_WIDTH_M,
+          height = SpatialHostConfig.PROJECT_CARD_HEIGHT_M,
+        ),
+        display = DpPerMeterDisplayOptions(
+          dpPerMeter = SpatialHostConfig.PANEL_DP_PER_M,
+          resolutionScale = SpatialHostConfig.PANEL_RESOLUTION_SCALE,
+        ),
+        rendering = UIPanelRenderOptions(renderMode = PanelRenderMode.Mesh()),
+        style = PanelStyleOptions(com.meta.spatial.toolkit.R.style.SpatialSDKTransparentTheme),
+        input = PanelInputOptions(
+          clickButtons = PanelConfigOptions.DEFAULT_CLICK_BUTTONS and ButtonBits.ButtonA.inv(),
+        ),
+      ).toPanelConfigOptions().apply {
+        includeGlass = false
+        alphaMode = MESSAGES_ALPHA_MODE
+      }
+      return withPanelRenderOrder(options)
+    }
+  }
+
   /** Sign-in panel: opaque card with glass rim ordered below ISDK cursors. */
   private inner class SignInPanelSettings : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
@@ -308,12 +362,16 @@ class SpatialHostActivity : AppSystemActivity() {
 
   @Volatile private var panelEntity: Entity? = null
   @Volatile private var messagesEntity: Entity? = null
+  @Volatile private var projectsEntity: Entity? = null
   @Volatile private var controlsEntity: Entity? = null
+  @Volatile private var projectEntity: Entity? = null
   @Volatile private var infieEntity: Entity? = null
   private var controlsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
+  private var projectsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
   @Volatile private var reducedMotion = false
   private var infieAnimationReduced: Boolean? = null
   private var infieIdleSeconds = 0f
+  private var homeSettleSeconds = SpatialHostConfig.HOME_SETTLE_GLIDE_S
   private val placementEpoch = AtomicLong(0L)
   private val anchorMotionLock = Any()
   private var pendingInfieMotionFrame: InfieMotionFrame? = null
@@ -328,6 +386,7 @@ class SpatialHostActivity : AppSystemActivity() {
   private val mistIdentity = FloatArray(20) { if (it % 4 == 0) 1f else 0f }
   private lateinit var meetInfie: MeetInfieState
   private val session = HostSession()
+  private val depthNav = DepthNavigator()
   /** Mirrors meetInfie.mode for the system thread; written on the UI thread. */
   @Volatile private var lessonMode = true
   /** Latest assistant message ID whose typewriter reveal completed on [Surface.MESSAGES]. */
@@ -359,6 +418,8 @@ class SpatialHostActivity : AppSystemActivity() {
   private val continueTapRequested = AtomicBoolean(false)
   private val mainYaw = YawFollower()
   private val messagesYaw = YawFollower()
+  private val projectsYaw = YawFollower()
+  private val projectYaw = YawFollower()
   private val continueGate = ContinueButtonGate()
   /** The A debounce counts from here, so its Float seconds stay precise however long the device has been up. */
   private val inputClockOrigin = SystemClock.uptimeMillis()
@@ -485,6 +546,23 @@ class SpatialHostActivity : AppSystemActivity() {
         },
       ),
       ViewPanelRegistration(
+        registrationId = R.id.spatial_host_projects,
+        dynamicViewCreator = { _, context -> createPanelView(context, Surface.PROJECTS) },
+        settingsCreator = { FloatingProjectsPanelSettings() },
+        panelSetupWithRootView = { rootView, sceneObject, _ ->
+          rootView.setBackgroundColor(Color.TRANSPARENT)
+          sceneObject.display?.presentation?.window?.setBackgroundDrawable(
+            ColorDrawable(Color.TRANSPARENT),
+          )
+          applyPanelRenderOrder(sceneObject, "projects")
+          Log.i(
+            TAG,
+            "panel_setup_complete surface=projects mode=mesh shape=quad hasLayer=${sceneObject.layer != null} " +
+              "hasDisplay=${sceneObject.display != null}",
+          )
+        },
+      ),
+      ViewPanelRegistration(
         registrationId = R.id.spatial_host_controls,
         dynamicViewCreator = { _, context -> createPanelView(context, Surface.CONTROLS) },
         settingsCreator = { FloatingControlsPanelSettings() },
@@ -505,6 +583,23 @@ class SpatialHostActivity : AppSystemActivity() {
               "width=${SpatialHostConfig.CONTROLS_WIDTH_M} " +
               "height=${SpatialHostConfig.CONTROLS_HEIGHT_M} pitchRad=${SpatialHostConfig.CONTROLS_PITCH_RAD} " +
               "dpPerMeter=${SpatialHostConfig.CONTROLS_DP_PER_M} renderOrder=${SpatialHostConfig.PANEL_MESH_RENDER_ORDER}",
+          )
+        },
+      ),
+      ViewPanelRegistration(
+        registrationId = R.id.spatial_host_project,
+        dynamicViewCreator = { _, context -> createPanelView(context, Surface.PROJECT) },
+        settingsCreator = { FloatingProjectCardPanelSettings() },
+        panelSetupWithRootView = { rootView, sceneObject, _ ->
+          rootView.setBackgroundColor(Color.TRANSPARENT)
+          sceneObject.display?.presentation?.window?.setBackgroundDrawable(
+            ColorDrawable(Color.TRANSPARENT),
+          )
+          applyPanelRenderOrder(sceneObject, "project")
+          Log.i(
+            TAG,
+            "panel_setup_complete surface=project mode=mesh shape=quad hasLayer=${sceneObject.layer != null} " +
+              "hasDisplay=${sceneObject.display != null}",
           )
         },
       ),
@@ -563,6 +658,13 @@ class SpatialHostActivity : AppSystemActivity() {
       Transform(panelPose(StageLayout.messages(anchor))),
       Visible(false),
     )
+    // Home Depth right-side Active Projects and New Project panel; hidden until Home.
+    val projects = Entity.create(
+      Panel(R.id.spatial_host_projects),
+      Transform(panelPose(StageLayout.homeProjects(anchor))),
+      Visible(false),
+    )
+    projectsEntity = projects
     // Independent centered, low-FOV, tap-friendly flat control bar; hidden until Infie lands.
     val controls = Entity.create(
       Panel(R.id.spatial_host_controls),
@@ -570,6 +672,12 @@ class SpatialHostActivity : AppSystemActivity() {
       Visible(false),
     )
     controlsEntity = controls
+    // Single Project depth landing card; hidden until a project is opened.
+    projectEntity = Entity.create(
+      Panel(R.id.spatial_host_project),
+      Transform(panelPose(StageLayout.projectCard(anchor))),
+      Visible(false),
+    )
     systemManager.tryFindSystem<IsdkSystem>()?.let { interaction ->
       // No collision priority override: the bar must never capture rays or pokes aimed at
       // the messages panel. On Select (never Hover, protecting active dictation), dismiss an
@@ -585,18 +693,12 @@ class SpatialHostActivity : AppSystemActivity() {
           )
         }
         if (event.type == PointerEventType.Select.id) {
-          val messagesEditing = surfaces.getValue(Surface.MESSAGES).webView?.isEditingText() == true
-          val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-          val immAccepting = imm?.isAcceptingText() == true
-          if (messagesEditing || immAccepting) {
-            if (BuildConfig.DEBUG) {
-              Log.i(
-                TAG,
-                "controls_select_dismissed_ime messagesEditing=$messagesEditing immAccepting=$immAccepting",
-              )
-            }
-            runOnUiThread { hideSoftKeyboard() }
-          }
+          dismissMessagesImeOnCrossPanelSelect("controls")
+        }
+      }
+      projectsObserverHandle = interaction.registerInteractableObserver(projects) { event ->
+        if (event.type == PointerEventType.Select.id) {
+          dismissMessagesImeOnCrossPanelSelect("projects")
         }
       }
     }
@@ -624,6 +726,10 @@ class SpatialHostActivity : AppSystemActivity() {
       systemManager.tryFindSystem<IsdkSystem>()?.unregisterInteractableObserver(handle)
     }
     controlsObserverHandle = null
+    projectsObserverHandle?.let { handle ->
+      systemManager.tryFindSystem<IsdkSystem>()?.unregisterInteractableObserver(handle)
+    }
+    projectsObserverHandle = null
     val dead = surfaces.map { (surface, views) ->
       views.replyProxy = null
       val webView = views.webView
@@ -638,6 +744,21 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     super.onDestroy()
     dead.filterNotNull().forEach { webView -> webView.destroy() }
+  }
+
+  private fun dismissMessagesImeOnCrossPanelSelect(source: String) {
+    val messagesEditing = surfaces.getValue(Surface.MESSAGES).webView?.isEditingText() == true
+    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    val immAccepting = imm?.isAcceptingText() == true
+    if (messagesEditing || immAccepting) {
+      if (BuildConfig.DEBUG) {
+        Log.i(
+          TAG,
+          "${source}_select_dismissed_ime messagesEditing=$messagesEditing immAccepting=$immAccepting",
+        )
+      }
+      runOnUiThread { hideSoftKeyboard() }
+    }
   }
 
   private fun eachWebView(action: (PanelWebView) -> Unit) {
@@ -996,6 +1117,7 @@ class SpatialHostActivity : AppSystemActivity() {
         // Stored completion only prevents awarding level 1 a second time.
         if (session.signIn(command.email, command.password)) {
           revealedMessageId = 0
+          depthNav.resetToHome()
           chatState.startTutorialStream()
           hideSoftKeyboard()
           Log.i(
@@ -1009,7 +1131,7 @@ class SpatialHostActivity : AppSystemActivity() {
         publishSnapshot()
       }
       is PanelCommand.Submit -> {
-        if (!meetInfie.acceptsChat()) {
+        if (!meetInfie.acceptsChat() || depthNav.active || depthNav.depth != DepthMode.HOME) {
           Log.w(TAG, "rejected_chat_outside_lesson_step")
         } else if (!chatState.appendMessage(command.text, ChatRole.USER)) {
           Log.e(TAG, "snapshot_too_large")
@@ -1076,19 +1198,43 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       PanelCommand.OnboardingReplay -> {
         // Explicit replay runs the tutorial again (replay = true) with Exit tutorial enabled.
-        if (meetInfie.startReplay()) {
-          revealedMessageId = 0
-          chatState.startTutorialStream()
-          session.startReplayEntrance()
-          mistResetSample.set(true)
-          hideSoftKeyboard()
-          Log.i(TAG, "meet_infie_replay entrance=${session.entranceKind.name} stage=${session.stage.wire}")
+        if (!depthNav.active && depthNav.depth == DepthMode.HOME) {
+          if (meetInfie.startReplay()) {
+            revealedMessageId = 0
+            chatState.startTutorialStream()
+            session.startReplayEntrance()
+            mistResetSample.set(true)
+            depthNav.resetToHome()
+            hideSoftKeyboard()
+            Log.i(TAG, "meet_infie_replay entrance=${session.entranceKind.name} stage=${session.stage.wire}")
+          }
         }
         publishSnapshot()
       }
       is PanelCommand.ReducedMotion -> {
         meetInfie.setMotion(command.preference)
         refreshReducedMotion()
+        depthNav.syncReducedMotion(reducedMotion)
+        publishSnapshot()
+      }
+      is PanelCommand.OpenProject -> {
+        if (meetInfie.mode == ExperienceMode.HOME && depthNav.openProject(command.projectId, reducedMotion)) {
+          hideSoftKeyboard()
+          mistResetSample.set(true)
+          invalidateSurface(Surface.PROJECT)
+          Log.i(TAG, "depth_open_project projectId=${command.projectId} calm=${depthNav.calm}")
+        }
+        publishSnapshot()
+      }
+      PanelCommand.ReturnHome -> {
+        if (meetInfie.mode == ExperienceMode.HOME && depthNav.returnHome(reducedMotion)) {
+          hideSoftKeyboard()
+          mistResetSample.set(true)
+          invalidateSurface(Surface.MESSAGES)
+          invalidateSurface(Surface.PROJECTS)
+          invalidateSurface(Surface.CONTROLS)
+          Log.i(TAG, "depth_return_home calm=${depthNav.calm}")
+        }
         publishSnapshot()
       }
     }
@@ -1138,7 +1284,12 @@ class SpatialHostActivity : AppSystemActivity() {
   /** Sends the same state to all pages. Runs on the UI thread. */
   private fun publishSnapshot() {
     lessonMode = meetInfie.mode == ExperienceMode.MEET_INFIE
-    val payload = chatState.snapshotJson(meetInfie.experienceJson(reducedMotion), session.json())
+    val payload = chatState.snapshotJson(
+      meetInfie.experienceJson(reducedMotion),
+      session.json(),
+      depthNav.contextJson(),
+      depthNav.transitionJson(),
+    )
     if (payload.length > SpatialHostConfig.SNAPSHOT_MAX_CHARS) {
       Log.e(TAG, "snapshot_too_large")
       return
@@ -1166,16 +1317,21 @@ class SpatialHostActivity : AppSystemActivity() {
     return pose.t.y > SpatialHostConfig.MIN_TRACKED_EYE_HEIGHT_M
   }
 
-  private fun desiredLayout(): HostLayout = HostLayout.of(session.stage, lessonMode)
+  private fun desiredLayout(): HostLayout = HostLayout.of(session.stage, lessonMode, depthNav.depth)
 
   /** The main panel is used exclusively for Sign-In, front and center on the anchor. */
   private fun mainPlacement(anchor: PanelPlacement, layout: HostLayout?): PanelPlacement = anchor
 
-  /** The panel the viewer can see in this layout, if any. Both LESSON and HOME share messagesEntity. */
-  private fun visiblePanel(layout: HostLayout?): Pair<Entity, YawFollower>? = when (layout) {
-    HostLayout.ENTRANCE -> null
-    HostLayout.LESSON, HostLayout.HOME -> messagesEntity?.let { it to messagesYaw }
-    else -> panelEntity?.let { it to mainYaw }
+  /** Visible reading panels that gently yaw toward the viewer when walking around the room. */
+  private fun visiblePanels(layout: HostLayout?): List<Pair<Entity, YawFollower>> = when (layout) {
+    HostLayout.ENTRANCE -> emptyList()
+    HostLayout.LESSON -> listOfNotNull(messagesEntity?.let { it to messagesYaw })
+    HostLayout.HOME -> listOfNotNull(
+      messagesEntity?.let { it to messagesYaw },
+      projectsEntity?.let { it to projectsYaw },
+    )
+    HostLayout.PROJECT -> listOfNotNull(projectEntity?.let { it to projectYaw })
+    else -> listOfNotNull(panelEntity?.let { it to mainYaw })
   }
 
   @Synchronized
@@ -1200,26 +1356,38 @@ class SpatialHostActivity : AppSystemActivity() {
     loggedUntrackedPose = false
     val panel = panelEntity ?: return false
     val messages = messagesEntity ?: return false
+    val projects = projectsEntity ?: return false
     val controls = controlsEntity ?: return false
+    val project = projectEntity ?: return false
     if (!panel.hasComponent<Transform>() || !messages.hasComponent<Transform>() ||
-      !controls.hasComponent<Transform>()
+      !projects.hasComponent<Transform>() || !controls.hasComponent<Transform>() ||
+      !project.hasComponent<Transform>()
     ) {
       return false
     }
     setStageAnchor(placement)
     val layout = appliedLayout
     val mainPose = panelPose(mainPlacement(placement, layout))
+    val messagesPlacement = if (layout == HostLayout.HOME) {
+      StageLayout.homeMessages(placement)
+    } else {
+      StageLayout.messages(placement)
+    }
     val controlsPlacement = StageLayout.controls(placement)
     panel.setComponent(Transform(mainPose))
-    messages.setComponent(Transform(panelPose(StageLayout.messages(placement))))
+    messages.setComponent(Transform(panelPose(messagesPlacement)))
+    projects.setComponent(Transform(panelPose(StageLayout.homeProjects(placement))))
     controls.setComponent(Transform(tiltedPanelPose(controlsPlacement)))
+    project.setComponent(Transform(panelPose(StageLayout.projectCard(placement))))
     mainYaw.reset()
     messagesYaw.reset()
+    projectsYaw.reset()
+    projectYaw.reset()
     hasPlaced = true
-    val shown = if (layout == HostLayout.LESSON || layout == HostLayout.HOME) {
-      messages.getComponent<Transform>().transform
-    } else {
-      mainPose
+    val shown = when (layout) {
+      HostLayout.LESSON, HostLayout.HOME -> messages.getComponent<Transform>().transform
+      HostLayout.PROJECT -> project.getComponent<Transform>().transform
+      else -> mainPose
     }
     val panelFront = shown.q * PANEL_FRONT_AXIS
     val forwardLength = YawFollower.horizontalLength(panelFront.x, panelFront.z)
@@ -1332,14 +1500,32 @@ class SpatialHostActivity : AppSystemActivity() {
         Log.i(TAG, "entrance_phase $phase")
       }
     }
+    if (depthNav.tick(dtSeconds)) {
+      mistResetSample.set(true)
+      val anchor = stageAnchor
+      messagesEntity?.setComponent(Transform(panelPose(StageLayout.homeMessages(anchor))))
+      projectsEntity?.setComponent(Transform(panelPose(StageLayout.homeProjects(anchor))))
+      controlsEntity?.setComponent(Transform(tiltedPanelPose(StageLayout.controls(anchor))))
+      projectEntity?.setComponent(Transform(panelPose(StageLayout.projectCard(anchor))))
+      messagesYaw.reset()
+      projectsYaw.reset()
+      projectYaw.reset()
+      val settledLayout = desiredLayout()
+      appliedLayout = null
+      Log.i(TAG, "depth_transition_complete to=$settledLayout projectId=${depthNav.projectId ?: "none"}")
+      runOnUiThread { publishSnapshot() }
+    }
     val layout = desiredLayout()
     if (layout == appliedLayout) return
     val panel = panelEntity ?: return
     val messages = messagesEntity ?: return
+    val projects = projectsEntity ?: return
     val controls = controlsEntity ?: return
+    val project = projectEntity ?: return
     val infie = infieEntity ?: return
     if (!panel.hasComponent<Transform>() || !messages.hasComponent<Transform>() ||
-      !controls.hasComponent<Transform>() || !infie.hasComponent<Transform>()
+      !projects.hasComponent<Transform>() || !controls.hasComponent<Transform>() ||
+      !project.hasComponent<Transform>() || !infie.hasComponent<Transform>()
     ) {
       return
     }
@@ -1356,13 +1542,37 @@ class SpatialHostActivity : AppSystemActivity() {
     continueTapRequested.set(false)
     continueGate.syncPressed(isContinueButtonPressed())
     val seamlessHome = previous == HostLayout.LESSON && layout == HostLayout.HOME
-    if (!seamlessHome) {
-      val anchor = stageAnchor
-      panel.setComponent(Transform(panelPose(mainPlacement(anchor, layout))))
-      messages.setComponent(Transform(panelPose(StageLayout.messages(anchor))))
+    val anchor = stageAnchor
+    if (seamlessHome) {
+      homeSettleSeconds = if (reducedMotion) SpatialHostConfig.HOME_SETTLE_GLIDE_S else 0f
+      if (reducedMotion) {
+        messages.setComponent(Transform(panelPose(StageLayout.homeMessages(anchor))))
+      }
+      projects.setComponent(Transform(panelPose(StageLayout.homeProjects(anchor))))
       controls.setComponent(Transform(tiltedPanelPose(StageLayout.controls(anchor))))
+      messagesYaw.reset()
+      projectsYaw.reset()
+    } else if (!depthNav.active) {
+      homeSettleSeconds = SpatialHostConfig.HOME_SETTLE_GLIDE_S
+      panel.setComponent(Transform(panelPose(mainPlacement(anchor, layout))))
+      val messagesPlacement = if (layout == HostLayout.HOME) {
+        StageLayout.homeMessages(anchor)
+      } else {
+        StageLayout.messages(anchor)
+      }
+      messages.setComponent(Transform(panelPose(messagesPlacement)))
+      projects.setComponent(Transform(panelPose(StageLayout.homeProjects(anchor))))
+      controls.setComponent(Transform(tiltedPanelPose(StageLayout.controls(anchor))))
+      project.setComponent(Transform(panelPose(StageLayout.projectCard(anchor))))
       mainYaw.reset()
       messagesYaw.reset()
+      projectsYaw.reset()
+      projectYaw.reset()
+    }
+    if (depthNav.active) {
+      panel.setComponent(Visible(false))
+      Log.i(TAG, "layout_transition_active from=$previous to=$layout calm=${depthNav.calm}")
+      return
     }
     when (layout) {
       HostLayout.SIGN_IN -> {
@@ -1371,14 +1581,18 @@ class SpatialHostActivity : AppSystemActivity() {
         setInfieScale(SpatialHostConfig.INFIE_SCALE)
         infie.setComponent(Visible(false))
         messages.setComponent(Visible(false))
+        projects.setComponent(Visible(false))
         controls.setComponent(Visible(false))
+        project.setComponent(Visible(false))
         panel.setComponent(Visible(true))
       }
       HostLayout.ENTRANCE -> {
         lastPhase = null
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(false))
+        projects.setComponent(Visible(false))
         controls.setComponent(Visible(false))
+        project.setComponent(Visible(false))
         val startOpacity = session.infieOpacity(reducedMotion)
         val needsFade = !reducedMotion && session.entranceKind == EntranceKind.TUTORIAL && startOpacity < 1f
         val applied = applyInfieOpacity(startOpacity)
@@ -1413,7 +1627,9 @@ class SpatialHostActivity : AppSystemActivity() {
         infie.setComponent(Visible(true))
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(true))
+        projects.setComponent(Visible(false))
         controls.setComponent(Visible(true))
+        project.setComponent(Visible(false))
         invalidateSurface(Surface.MESSAGES)
         invalidateSurface(Surface.CONTROLS)
       }
@@ -1424,11 +1640,26 @@ class SpatialHostActivity : AppSystemActivity() {
         infie.setComponent(Visible(true))
         panel.setComponent(Visible(false))
         messages.setComponent(Visible(true))
+        projects.setComponent(Visible(true))
         controls.setComponent(Visible(true))
+        project.setComponent(Visible(false))
+        invalidateSurface(Surface.PROJECTS)
         if (!seamlessHome) {
           invalidateSurface(Surface.MESSAGES)
           invalidateSurface(Surface.CONTROLS)
         }
+      }
+      HostLayout.PROJECT -> {
+        infieAwaitingFadeMaterials = false
+        applyInfieOpacity(1f)
+        setInfieScale(SpatialHostConfig.INFIE_SCALE)
+        infie.setComponent(Visible(false))
+        panel.setComponent(Visible(false))
+        messages.setComponent(Visible(false))
+        projects.setComponent(Visible(false))
+        controls.setComponent(Visible(false))
+        project.setComponent(Visible(true))
+        invalidateSurface(Surface.PROJECT)
       }
     }
     Log.i(TAG, "layout_applied from=$previous to=$layout seamless=$seamlessHome")
@@ -1578,6 +1809,33 @@ class SpatialHostActivity : AppSystemActivity() {
       pendingInfieMotionFrame = null
       return
     }
+    if (depthNav.active) {
+      val live = if (tracked) Vec3(viewer.t.x, viewer.t.y, viewer.t.z) else null
+      val (anchor, epoch) = synchronized(anchorMotionLock) { stageAnchor to placementEpoch.get() }
+      val frame = depthNav.frame(anchor, live) ?: return
+      val applied = applyInfieOpacity(frame.infieOpacity)
+      if (!applied && infieMaterialsUsable == false) {
+        setInfieScale(InfieMaterials.fallbackScale(frame.infieOpacity, fallbackFadeActive = true))
+      } else {
+        setInfieScale(SpatialHostConfig.INFIE_SCALE)
+      }
+      infie.setComponent(Visible(frame.homeVisible && frame.infieOpacity > 0.001f))
+      val pose = infiePose(frame.infieStand)
+      infie.setComponent(Transform(pose))
+      pendingInfieMotionFrame = if (frame.homeVisible) {
+        InfieMotionFrame(
+          Pose(pose.t.copy(), pose.q.copy()), infieAppliedScale, dtSeconds,
+          InfieMistMotion.Frame(epoch, anchor.forwardToViewer, tracked),
+        )
+      } else {
+        null
+      }
+      return
+    }
+    if (layout == HostLayout.PROJECT) {
+      pendingInfieMotionFrame = null
+      return
+    }
     val targetOpacity = session.infieOpacity(reduced)
     val applied = applyInfieOpacity(targetOpacity)
     val inTutorialFade = layout == HostLayout.ENTRANCE && !reduced && session.entranceKind == EntranceKind.TUTORIAL
@@ -1609,6 +1867,20 @@ class SpatialHostActivity : AppSystemActivity() {
     val stand = if (layout == HostLayout.ENTRANCE) {
       infieIdleSeconds = 0f
       InfieEntrance.stand(session.entranceSeconds, reduced, anchor, live, session.entranceKind)
+    } else if (layout == HostLayout.HOME) {
+      val slot = if (homeSettleSeconds < SpatialHostConfig.HOME_SETTLE_GLIDE_S && !reduced) {
+        StageLayout.lerpInfieToHome(anchor, homeSettleSeconds / SpatialHostConfig.HOME_SETTLE_GLIDE_S)
+      } else {
+        StageLayout.homeInfie(anchor)
+      }
+      val elapsed = infieIdleSeconds
+      infieIdleSeconds = if (reduced) 0f else infieIdleSeconds + dtSeconds
+      InfiePlacementCalculator.stand(
+        anchor = slot.position,
+        front = slot.forwardToViewer,
+        bobMeters = InfiePlacementCalculator.bob(elapsed, reduced),
+        viewerPos = live,
+      )
     } else {
       val landing = StageLayout.infieLanding(anchor)
       val elapsed = infieIdleSeconds
@@ -1836,7 +2108,8 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     val state =
       "panelSurface=${surfaceSize(panelEntity)} messagesSurface=${surfaceSize(messagesEntity)} " +
-        "controlsSurface=${surfaceSize(controlsEntity)} " +
+        "projectsSurface=${surfaceSize(projectsEntity)} controlsSurface=${surfaceSize(controlsEntity)} " +
+        "projectSurface=${surfaceSize(projectEntity)} " +
         "interactionSdk=${interaction?.active} cursorPresent=${cursor != null} " +
         "devices=[$devices] models=[$models]"
     if (state != lastModelState) {
@@ -1920,24 +2193,68 @@ class SpatialHostActivity : AppSystemActivity() {
     if (recenterRequested.get()) {
       if (placeInFrontOfViewer("recenter")) {
         recenterRequested.set(false)
+        if (!depthNav.active) return
+      } else {
+        return
       }
-      return
     }
     if (!hasPlaced) {
       placeInFrontOfViewer("initial")
       return
     }
-    // Nothing to keep in view while Infie flies; a pending recovery waits for her landing.
-    val (shown, follower) = visiblePanel(appliedLayout) ?: return
-    if (!shown.hasComponent<Transform>()) return
-    val pose = shown.getComponent<Transform>().transform
     val viewer = scene.getViewerPose()
-    if (viewerIsTracked(viewer) && recoverRequested.getAndSet(false)) {
-      // Measure recovery from the centered stageAnchor (0 deg) so glancing left toward Infie
-      // (-15 deg) never falsely triggers out-of-view recovery.
+    val tracked = viewerIsTracked(viewer)
+    if (tracked && recoverRequested.getAndSet(false) && appliedLayout != HostLayout.ENTRANCE) {
+      // Measure recovery from the centered stageAnchor (0 deg) so glancing left or right
+      // never falsely triggers out-of-view recovery.
       if (recoverPanelIfOutOfView(stageAnchor.position, viewer)) return
     }
-    val next = if (viewerIsTracked(viewer)) yawTowardViewer(pose, viewer, follower, dt) else null
-    if (next != null) shown.setComponent(Transform(Pose(pose.t, next)))
+    if (depthNav.active) {
+      val live = if (tracked) Vec3(viewer.t.x, viewer.t.y, viewer.t.z) else null
+      val frame = depthNav.frame(stageAnchor, live) ?: return
+      messagesEntity?.let {
+        it.setComponent(Transform(panelPose(frame.messagesPlacement)))
+        it.setComponent(Visible(frame.homeVisible))
+      }
+      projectsEntity?.let {
+        it.setComponent(Transform(panelPose(frame.projectsPlacement)))
+        it.setComponent(Visible(frame.homeVisible))
+      }
+      controlsEntity?.let {
+        it.setComponent(Transform(tiltedPanelPose(frame.controlsPlacement)))
+        it.setComponent(Visible(frame.homeVisible))
+      }
+      projectEntity?.let {
+        it.setComponent(Transform(panelPose(frame.projectPlacement)))
+        it.setComponent(Visible(frame.projectVisible))
+      }
+      return
+    }
+    if (appliedLayout == HostLayout.HOME && homeSettleSeconds < SpatialHostConfig.HOME_SETTLE_GLIDE_S) {
+      homeSettleSeconds = if (reducedMotion) {
+        SpatialHostConfig.HOME_SETTLE_GLIDE_S
+      } else {
+        (homeSettleSeconds + dt.coerceIn(0f, 0.1f)).coerceAtMost(SpatialHostConfig.HOME_SETTLE_GLIDE_S)
+      }
+      val t = homeSettleSeconds / SpatialHostConfig.HOME_SETTLE_GLIDE_S
+      val slot = StageLayout.lerpSlot(
+        stageAnchor,
+        SpatialHostConfig.MESSAGES_YAW_RAD,
+        SpatialHostConfig.HOME_MESSAGES_YAW_RAD,
+        t,
+      )
+      messagesEntity?.setComponent(Transform(panelPose(slot)))
+      messagesYaw.reset()
+      return
+    }
+    // Nothing to keep in view while Infie flies; a pending recovery waits for her landing.
+    val panels = visiblePanels(appliedLayout)
+    if (panels.isEmpty()) return
+    for ((shown, follower) in panels) {
+      if (!shown.hasComponent<Transform>()) continue
+      val pose = shown.getComponent<Transform>().transform
+      val next = if (tracked) yawTowardViewer(pose, viewer, follower, dt) else null
+      if (next != null) shown.setComponent(Transform(Pose(pose.t, next)))
+    }
   }
 }

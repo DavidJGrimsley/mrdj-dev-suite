@@ -287,9 +287,11 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
       'utf8'
     );
     assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
-    // The lesson's floating messages are a second panel and the curved control bar is a third.
+    // Floating messages, Home projects, centered controls, and Project depth landing card.
     assert.equal(idsXml.split('name="spatial_host_messages"').length, 2);
+    assert.equal(idsXml.split('name="spatial_host_projects"').length, 2);
     assert.equal(idsXml.split('name="spatial_host_controls"').length, 2);
+    assert.equal(idsXml.split('name="spatial_host_project"').length, 2);
     assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
 
     const mainApp = fs.readFileSync(path.join(mainJava, 'MainApplication.kt'), 'utf8');
@@ -514,10 +516,12 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     gates: { target: false, chat: false },
   };
   const session = { stage: 'ready', rejected: false };
+  const transition = { active: false, from: 'home', to: 'home', calm: false };
   const snapshot = {
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    transition,
     session,
     experience,
     messages: [
@@ -526,10 +530,39 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     ],
   };
   assert.deepEqual(parseHostSnapshot(JSON.stringify(snapshot)), snapshot);
+  // Quest Home Depth carries valid project IDs ("pet" | "nothotdog") and transition state.
+  const projectSnapshot = {
+    ...snapshot,
+    context: { depth: 'project', projectId: 'pet' },
+    transition: { active: true, from: 'home', to: 'project', calm: false },
+  };
+  assert.deepEqual(parseHostSnapshot(JSON.stringify(projectSnapshot)), projectSnapshot);
+  assert.deepEqual(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'pet' })),
+    { version: 1, type: 'depth.openProject', projectId: 'pet' }
+  );
+  assert.deepEqual(
+    parsePanelMessage(
+      JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'nothotdog' })
+    ),
+    { version: 1, type: 'depth.openProject', projectId: 'nothotdog' }
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'bad' })),
+    null
+  );
+  assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.home' })), {
+    version: 1,
+    type: 'depth.home',
+  });
   // Meet Infie is an experience beside the depth, never a depth itself.
   for (const bad of [
     { ...snapshot, context: { depth: 'onboarding' } },
     { ...snapshot, context: { depth: 'meet-infie' } },
+    { ...snapshot, context: { depth: 'project', projectId: 'unknown' } },
+    { ...snapshot, context: { depth: 'session', projectId: 'pet', sessionId: 's1' } },
+    { ...snapshot, transition: undefined },
+    { ...snapshot, transition: { active: true, from: 'home', to: 'session', calm: false } },
     { version: 1, type: 'state.snapshot', context: { depth: 'home' }, messages: [] },
     { ...snapshot, extra: true },
     { ...snapshot, experience: { ...experience, mode: 'project' } },
@@ -552,12 +585,6 @@ test('spatial host message contract accepts only allowlisted panel messages and 
   ]) {
     assert.equal(parseHostSnapshot(JSON.stringify(bad)), null);
   }
-  assert.equal(
-    parseHostSnapshot(
-      JSON.stringify({ ...snapshot, context: { depth: 'project', projectId: 'pet' } })
-    ),
-    null
-  );
   assert.equal(
     parseHostSnapshot(
       JSON.stringify({
@@ -662,7 +689,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     activity,
     /InfieEntrance\.stand\(session\.entranceSeconds, reduced, anchor, live, session\.entranceKind\)/
   );
-  assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode\)/);
+  assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode, depthNav\.depth\)/);
   assert.doesNotMatch(activity, /enum class Layout\b/);
   assert.match(logic, /fun flies\(reducedMotion: Boolean\): Boolean = !reducedMotion/);
   // Tutorial: one long continuous corkscrew spiral from a tiny distant glint into a full turn
@@ -701,14 +728,24 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // Floating messages panel + independent centered curved control bar: premultiplied blend,
   // no glass/backplate, render order strictly inside Meta SDK -3..+3 and below ISDK cursors (0).
   assert.match(activity, /registrationId = R\.id\.spatial_host_messages/);
+  assert.match(activity, /registrationId = R\.id\.spatial_host_projects/);
   assert.match(activity, /registrationId = R\.id\.spatial_host_controls/);
+  assert.match(activity, /registrationId = R\.id\.spatial_host_project/);
   assert.match(
     activity,
     /MESSAGES\("surface=messages&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
   );
   assert.match(
     activity,
+    /PROJECTS\("surface=projects&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
+  );
+  assert.match(
+    activity,
     /CONTROLS\("surface=controls&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
+  );
+  assert.match(
+    activity,
+    /PROJECT\("surface=project&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
   );
   assert.match(logic, /const val MESSAGES_BLEND = "premultiplied"/);
   assert.match(logic, /const val PANEL_MESH_RENDER_ORDER = -1\b/);
@@ -728,11 +765,14 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /withPanelRenderOrder\(options\)/);
   assert.match(activity, /setRenderOrder\(/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "messages"\)/);
+  assert.match(activity, /applyPanelRenderOrder\(sceneObject, "projects"\)/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "controls"\)/);
+  assert.match(activity, /applyPanelRenderOrder\(sceneObject, "project"\)/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "main"\)/);
+  assert.match(activity, /HostLayout\.HOME -> listOfNotNull\(/);
   assert.match(
     activity,
-    /HostLayout\.LESSON, HostLayout\.HOME -> messagesEntity\?\.let \{ it to messagesYaw \}/
+    /HostLayout\.PROJECT -> listOfNotNull\(projectEntity\?\.let \{ it to projectYaw \}\)/
   );
   assert.match(activity, /messages_panel_config alphaMode=/);
   assert.match(activity, /controls_panel_config alphaMode=/);
@@ -776,7 +816,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /webView\.endEditing\(\)/);
   assert.match(
     activity,
-    /chatState\.snapshotJson\(meetInfie\.experienceJson\(reducedMotion\), session\.json\(\)\)/
+    /chatState\.snapshotJson\(\s*meetInfie\.experienceJson\(reducedMotion\),\s*session\.json\(\),\s*depthNav\.contextJson\(\),\s*depthNav\.transitionJson\(\),\s*\)/
   );
   // Typed sign-in values are never logged.
   assert.doesNotMatch(activity, /Log\.[a-z]\([^)]*command\.(email|password)/);
@@ -859,6 +899,10 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     path.join(process.cwd(), '../i2-ide-prototype/src/spatial/panel.css'),
     'utf8'
   );
+  const homeDataTs = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/homeData.ts'),
+    'utf8'
+  );
   for (const forbidden of [
     'Spatial Home Proof',
     'Meta Spatial SDK',
@@ -871,6 +915,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     assert.equal(panelTsx.includes(forbidden), false);
     assert.equal(panelCss.includes(forbidden), false);
     assert.equal(meetInfieTs.includes(forbidden), false);
+    assert.equal(homeDataTs.includes(forbidden), false);
   }
   // The sign-in panel reuses the prototype and companion demo account; it is not a real credential.
   assert.equal(DEMO_EMAIL, DEMO_AUTH_EMAIL);
@@ -924,10 +969,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // Home never fades in straight after the entrance: sign-in always leads to the lesson.
   assert.doesNotMatch(panelTsx, /previous === "entrance"/);
   // The floating surfaces fade in once per arrival, only when the host says the panel blends.
-  assert.match(
-    panelTsx,
-    /\(SURFACE === "messages" \|\| SURFACE === "controls"\) && getQueryParam\("blend"\) === "premultiplied"/
-  );
+  assert.match(panelTsx, /SURFACE !== "main" && getQueryParam\("blend"\) === "premultiplied"/);
   assert.match(panelTsx, /FloatingControlsBar/);
   assert.match(panelTsx, /onboarding\.continue/);
   assert.match(panelTsx, /onboarding\.revealed/);
@@ -980,11 +1022,12 @@ test('Home control bar presses route through the proven flat panel input path to
   };
   const controls = classBody('FloatingControlsPanelSettings');
   const messages = classBody('FloatingMessagesPanelSettings');
+  const projects = classBody('FloatingProjectsPanelSettings');
+  const projectCard = classBody('FloatingProjectCardPanelSettings');
 
-  // 1. Physical input routing: the control bar is a flat quad configured exactly like the
-  // messages panel, whose controller-ray and direct hand-poke presses reach its WebView on
-  // device. A cylinder shape, custom mesh creator, or collision priority override fails here.
-  for (const body of [controls, messages]) {
+  // 1. Physical input routing: all floating panels are flat quads configured identically on the
+  // device-proven panel input path. A cylinder shape, custom mesh creator, or collision priority override fails here.
+  for (const body of [controls, messages, projects, projectCard]) {
     assert.match(body, /shape = QuadShapeOptions\(/);
     assert.match(body, /renderMode = PanelRenderMode\.Mesh\(\)/);
     assert.match(
@@ -1032,7 +1075,7 @@ test('Home control bar presses route through the proven flat panel input path to
   );
   assert.match(
     activity,
-    /is PanelCommand\.ReducedMotion -> \{\n\s+meetInfie\.setMotion\(command\.preference\)\n\s+refreshReducedMotion\(\)\n\s+publishSnapshot\(\)/
+    /is PanelCommand\.ReducedMotion -> \{\r?\n\s+meetInfie\.setMotion\(command\.preference\)\r?\n\s+refreshReducedMotion\(\)\r?\n\s+depthNav\.syncReducedMotion\(reducedMotion\)\r?\n\s+publishSnapshot\(\)/
   );
   assert.match(activity, /is PanelCommand\.ReducedMotion,\n\s+-> false/);
   const replayBlock = activity.slice(

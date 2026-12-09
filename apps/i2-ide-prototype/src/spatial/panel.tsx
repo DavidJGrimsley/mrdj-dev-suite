@@ -1,4 +1,21 @@
-import { ArrowLeft, ArrowRight, Check, Infinity as InfinityIcon, Pause, RotateCcw, Sparkles, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bell,
+  Check,
+  ChevronDown,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  Infinity as InfinityIcon,
+  Package,
+  Pause,
+  RotateCcw,
+  Settings,
+  Sparkles,
+  X,
+  Zap,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -22,11 +39,27 @@ import {
   parseHostSnapshot,
   parsePanelMessage,
   type ChatMessage,
+  type DepthTransitionState,
   type ExperienceState,
+  type HomeProjectId,
   type HostSnapshot,
+  type LiveDepthContext,
   type PanelMessage,
   type SessionStage,
 } from "./contracts";
+import {
+  FRAMEWORK_PICKER_ITEMS,
+  FRAMEWORK_SHORT_LABELS,
+  HEADER_STATUS_COPY,
+  HOME_PROJECTS,
+  IMPORT_PROJECT_AVAILABILITY,
+  SUPPORT_FRAMEWORK_AVAILABILITY,
+  generateAvailabilityMessage,
+  homeProjectById,
+  projectDepthHeading,
+  type HeaderActionId,
+  type ProjectFrameworkId,
+} from "./homeData";
 import {
   CHAT_SESSION_NOTICE,
   HOME_ARRIVED_LINE,
@@ -75,20 +108,23 @@ function getQueryParam(name: string): string | null {
 }
 
 /**
- * One bundle, three surfaces:
+ * One bundle, five surfaces:
  * - "main": Sign-In panel, front and center.
- * - "messages": Floating conversation & composer surface beside Infie for Meet Infie and Home.
- * - "controls": Independent centered, low-FOV, subtly curved tap-friendly control bar.
+ * - "messages": Floating conversation & composer surface (right of Infie in Meet Infie, left in Home).
+ * - "projects": Floating Active Projects & New Project surface on the right in Home.
+ * - "controls": Independent centered, low-FOV tap-friendly Control Panel below.
+ * - "project": Single approaching Project depth landing card.
  */
-type Surface = "main" | "messages" | "controls";
+type Surface = "main" | "messages" | "projects" | "controls" | "project";
 const SURFACE: Surface = (() => {
   const value = getQueryParam("surface");
   if (value === "messages") return "messages";
+  if (value === "projects") return "projects";
   if (value === "controls") return "controls";
+  if (value === "project") return "project";
   return "main";
 })();
-const BLEND_FADES =
-  (SURFACE === "messages" || SURFACE === "controls") && getQueryParam("blend") === "premultiplied";
+const BLEND_FADES = SURFACE !== "main" && getQueryParam("blend") === "premultiplied";
 
 /** Desktop RevealingInfieText's Normal speed. */
 const REVEAL_MS_PER_CHAR = 18;
@@ -801,26 +837,315 @@ function FloatingExperience({
   );
 }
 
+const IDLE_TRANSITION: DepthTransitionState = {
+  active: false,
+  from: "home",
+  to: "home",
+  calm: false,
+};
+
+type SurfaceTransitionRole = "idle" | "exiting" | "entering";
+
+function surfaceTransitionRole(
+  surface: "home" | "project",
+  transition: DepthTransitionState,
+): SurfaceTransitionRole {
+  if (!transition.active || transition.from === transition.to) return "idle";
+  if (transition.from === surface) return "exiting";
+  if (transition.to === surface) return "entering";
+  return "idle";
+}
+
 /**
- * Independent centered, low-FOV, subtly curved tap-friendly control bar (`?surface=controls`).
- * Sized at 1 CSS px = 1.0 mm (560 x 94 px on a 0.56 x 0.094 m cylinder) so every button
- * provides a generous direct hand-poke target (>= 58 mm tall) with clear tactile feedback.
+ * Home right-side surface (`?surface=projects`): desktop-inspired Active Projects cards
+ * (Pet Show and Tell, Not Hotdog) plus Generate New Project with framework picker and
+ * Import Project availability feedback (never mutating Active Projects).
+ */
+function HomeProjectsSurface({
+  transitioning,
+  onOpenProject,
+}: {
+  transitioning: boolean;
+  onOpenProject: (projectId: HomeProjectId) => void;
+}) {
+  const [framework, setFramework] = useState<ProjectFrameworkId>("generic");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [availabilityNotice, setAvailabilityNotice] = useState<string | null>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!transitioning) return;
+    setPickerOpen(false);
+  }, [transitioning]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPickerOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickerOpen]);
+
+  return (
+    <section className="home-projects-panel" aria-label="Active Projects">
+      <div className="home-projects-header">
+        <span className="home-projects-heading">Active Projects</span>
+      </div>
+
+      <div className="home-projects-grid" role="list">
+        {HOME_PROJECTS.map((project) => (
+          <button
+            key={project.id}
+            type="button"
+            role="listitem"
+            className="project-card"
+            data-project-id={project.id}
+            disabled={transitioning}
+            onClick={() => {
+              if (transitioning) return;
+              setPickerOpen(false);
+              onOpenProject(project.id);
+            }}
+          >
+            <div className="project-card-top">
+              <span className="project-card-icon" aria-hidden="true">
+                <Folder size={18} />
+              </span>
+              {project.active && (
+                <span className="project-card-active">
+                  <span className="project-card-active-dot" aria-hidden="true" />
+                  <span>Active</span>
+                </span>
+              )}
+            </div>
+            <span className="project-card-title">{project.name}</span>
+            <span className="project-card-desc">{project.desc}</span>
+            <div className="project-card-meta">
+              <span className="project-card-meta-item">
+                <Package size={12} aria-hidden="true" />
+                <span>{project.framework}</span>
+              </span>
+              <span className="project-card-meta-item">
+                <GitBranch size={12} aria-hidden="true" />
+                <span>
+                  {project.sessions} session{project.sessions === 1 ? "" : "s"}
+                </span>
+              </span>
+              <span className="project-card-meta-ago">{project.ago}</span>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {availabilityNotice && (
+        <div className="projects-availability" role="status" aria-live="polite">
+          <span className="projects-availability-text">{availabilityNotice}</span>
+          <button
+            type="button"
+            className="projects-availability-dismiss"
+            aria-label="Dismiss notice"
+            onClick={() => setAvailabilityNotice(null)}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <div className="new-project-row" ref={pickerRef}>
+        <div className="generate-split">
+          <button
+            type="button"
+            className="generate-primary"
+            disabled={transitioning}
+            onClick={() => {
+              setPickerOpen(false);
+              setAvailabilityNotice(generateAvailabilityMessage(framework));
+            }}
+          >
+            <Zap size={16} aria-hidden="true" />
+            {framework === "generic" ? (
+              <span>Generate New Project</span>
+            ) : (
+              <span>
+                Generate new <strong className="generate-framework-name">{FRAMEWORK_SHORT_LABELS[framework]}</strong>{" "}
+                Project
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="generate-picker-toggle"
+            aria-label="Choose project framework"
+            aria-expanded={pickerOpen}
+            aria-haspopup="menu"
+            disabled={transitioning}
+            onClick={() => setPickerOpen((open) => !open)}
+          >
+            <ChevronDown
+              size={16}
+              aria-hidden="true"
+              className={pickerOpen ? "generate-chevron generate-chevron--open" : "generate-chevron"}
+            />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="import-project-button"
+          disabled={transitioning}
+          onClick={() => {
+            setPickerOpen(false);
+            setAvailabilityNotice(IMPORT_PROJECT_AVAILABILITY);
+          }}
+        >
+          <FolderOpen size={16} aria-hidden="true" />
+          <span>Import Project</span>
+        </button>
+
+        {pickerOpen && (
+          <div className="framework-picker" role="menu" aria-label="Project framework">
+            {FRAMEWORK_PICKER_ITEMS.map((item, idx) => {
+              if (item.kind === "separator") {
+                return (
+                  <div key={`sep-${idx}`} className="framework-picker-sep" role="separator">
+                    {item.label ? <span className="framework-picker-group">{item.label}</span> : null}
+                  </div>
+                );
+              }
+              if (item.kind === "action") {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    className="framework-picker-item framework-picker-item--action"
+                    onClick={() => {
+                      setPickerOpen(false);
+                      setAvailabilityNotice(SUPPORT_FRAMEWORK_AVAILABILITY);
+                    }}
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              }
+              const selected = framework === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  data-framework-id={item.id}
+                  className={
+                    selected ? "framework-picker-item framework-picker-item--selected" : "framework-picker-item"
+                  }
+                  onClick={() => {
+                    setFramework(item.id);
+                    setPickerOpen(false);
+                  }}
+                >
+                  <span className={selected ? "framework-dot framework-dot--selected" : "framework-dot"} />
+                  <span className="framework-label">{item.label}</span>
+                  {item.note && <span className="framework-note">{item.note}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Single approaching Project depth landing card (`?surface=project`).
+ * Carries the stable project ID and renders the exact approved landing copy without
+ * implementing full Project depth workspace tools.
+ */
+function ProjectDepthLandingCard({
+  projectId,
+  transitioning,
+  connected,
+  onBackToHome,
+}: {
+  projectId: HomeProjectId;
+  transitioning: boolean;
+  connected: boolean;
+  onBackToHome: () => void;
+}) {
+  const project = homeProjectById(projectId);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const wasTransitioningRef = useRef(transitioning);
+
+  useEffect(() => {
+    const justSettled = wasTransitioningRef.current && !transitioning;
+    wasTransitioningRef.current = transitioning;
+    if (justSettled) {
+      backRef.current?.focus({ preventScroll: true });
+    }
+  }, [transitioning]);
+
+  return (
+    <section
+      className="project-landing-card"
+      aria-label={projectDepthHeading(project.id)}
+      data-project-id={project.id}
+    >
+      <h1 className="project-landing-title">{projectDepthHeading(project.id)}</h1>
+
+      <div className="project-landing-actions">
+        <button
+          ref={backRef}
+          type="button"
+          className="project-landing-back"
+          disabled={!connected || transitioning}
+          onClick={onBackToHome}
+        >
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span>Back to Home</span>
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Independent centered, low-FOV tap-friendly Control Panel (`?surface=controls`).
+ * - During Meet Infie: preserves the focused lesson bar (Back / Exit / Lvl / Motion / Continue).
+ * - In Home Depth: hosts all seven desktop Header actions (Project, Session, Learn, Widgets,
+ *   Games, Notifications, Settings) plus i2 brand pill, Motion/Calm, and Lvl. 1, with an
+ *   inline upper tray for Project routing, Learn (Replay Meet Infie), Settings, and statuses.
  */
 function FloatingControlsBar({
   experience,
   messages,
   reducedMotion,
   connected,
+  transitioning,
   revealedIds,
   onCommand,
+  onOpenProject,
   onToggleMotion,
 }: {
   experience: ExperienceState;
   messages: ChatMessage[];
   reducedMotion: boolean;
   connected: boolean;
+  transitioning: boolean;
   revealedIds: Record<number, true>;
   onCommand: (message: PanelMessage, blurBefore?: boolean) => void;
+  onOpenProject: (projectId: HomeProjectId) => void;
   onToggleMotion: () => void;
 }) {
   const inLesson = experience.mode === "meet-infie";
@@ -837,6 +1162,21 @@ function FloatingControlsBar({
     messages,
     reducedMotion,
   );
+  const [openTray, setOpenTray] = useState<HeaderActionId | null>(null);
+
+  useEffect(() => {
+    if (inLesson || transitioning) setOpenTray(null);
+  }, [inLesson, transitioning]);
+
+  useEffect(() => {
+    if (!openTray) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenTray(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openTray]);
+
   const showLevelPill = (inLesson && isLastStep && level > 0) || (logoVisible && level > 0);
   const hasLeft = logoVisible || showBack || showExit || showLevelPill;
   const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
@@ -844,97 +1184,311 @@ function FloatingControlsBar({
   const latestRevealed =
     latestAssistantId === null || reducedMotion || Boolean(revealedIds[latestAssistantId]);
   const motionLabel = reducedMotion ? "Enable motion" : "Reduce motion";
+  const toggleTray = (action: HeaderActionId) => {
+    if (transitioning) return;
+    setOpenTray((current) => (current === action ? null : action));
+  };
 
   return (
-    <nav
-      className="controls-dock"
-      aria-label="Controls"
-      data-mode={experience.mode}
-      data-step={inLesson ? step.id : "active"}
-      data-home-phase={homePhase}
-      data-has-left={hasLeft ? "true" : "false"}
-    >
-      {hasLeft && (
-        <div className="controls-dock-left">
-          {logoVisible && (
-            <div className="brand-pill floating-brand controls-brand" aria-label="i2" data-logo-visible="true">
-              <span className="brand-glyph" aria-hidden="true">
-                <InfinityIcon size={18} strokeWidth={2.5} />
-              </span>
-              <span className="brand-wordmark">i2</span>
+    <div className="controls-shell">
+      {!inLesson && logoVisible && openTray && (
+        <div
+          className="controls-tray"
+          role={openTray === "project" ? "menu" : "region"}
+          aria-label={
+            openTray === "project"
+              ? "Projects"
+              : openTray === "learn"
+                ? "Learn"
+                : openTray === "settings"
+                  ? "Settings"
+                  : HEADER_STATUS_COPY[openTray].title
+          }
+          data-tray={openTray}
+        >
+          {openTray === "project" && (
+            <div className="controls-tray-projects">
+              <span className="controls-tray-label">Projects</span>
+              {HOME_PROJECTS.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  role="menuitem"
+                  className="controls-tray-action"
+                  data-project-id={project.id}
+                  disabled={!connected || transitioning}
+                  onClick={() => {
+                    setOpenTray(null);
+                    onOpenProject(project.id);
+                  }}
+                >
+                  <Folder size={15} aria-hidden="true" />
+                  <span>{project.name}</span>
+                  <span className="controls-tray-meta">{project.framework}</span>
+                </button>
+              ))}
             </div>
           )}
-          {showBack && (
-            <button
-              type="button"
-              className="controls-button"
-              onClick={() => onCommand({ version: 1, type: "onboarding.back" })}
-            >
-              <ArrowLeft size={17} aria-hidden="true" />
-              <span>Back</span>
-            </button>
+
+          {openTray === "learn" && (
+            <div className="controls-tray-row">
+              <button
+                type="button"
+                className="controls-tray-action controls-tray-action--accent"
+                disabled={!connected || transitioning}
+                onClick={() => {
+                  setOpenTray(null);
+                  onCommand({ version: 1, type: "onboarding.replay" });
+                }}
+              >
+                <RotateCcw size={15} aria-hidden="true" />
+                <span>{completed ? "Replay Meet Infie" : "Meet Infie"}</span>
+              </button>
+              <span className="controls-tray-status">More tutorials arrive in a later Quest update.</span>
+            </div>
           )}
-          {showExit && (
-            <button
-              type="button"
-              className="controls-button controls-button--quiet"
-              onClick={() => onCommand({ version: 1, type: "onboarding.skip" })}
-            >
-              <X size={17} aria-hidden="true" />
-              <span>Exit tutorial</span>
-            </button>
+
+          {openTray === "settings" && (
+            <div className="controls-tray-row">
+              <button
+                type="button"
+                className="controls-tray-action"
+                aria-pressed={reducedMotion}
+                disabled={!connected || transitioning}
+                onClick={onToggleMotion}
+              >
+                {reducedMotion ? <Pause size={15} aria-hidden="true" /> : <Sparkles size={15} aria-hidden="true" />}
+                <span>{reducedMotion ? "Calm mode: On" : "Calm mode: Off"}</span>
+              </button>
+              <span className="controls-tray-status">
+                Motion preference saves on this headset. Other settings live in the desktop app.
+              </span>
+            </div>
           )}
-          {showLevelPill && (
-            <span className="level-pill controls-level" data-earned={levelEarned ? "true" : "false"}>
-              Lvl. {level}
-            </span>
+
+          {openTray !== "project" && openTray !== "learn" && openTray !== "settings" && (
+            <div className="controls-tray-row" role="status">
+              <span className="controls-tray-label">{HEADER_STATUS_COPY[openTray].title}</span>
+              <span className="controls-tray-status">{HEADER_STATUS_COPY[openTray].body}</span>
+            </div>
           )}
-          {logoVisible && (
-            <button
-              type="button"
-              className="controls-button controls-button--quiet"
-              onClick={() => onCommand({ version: 1, type: "onboarding.replay" })}
-            >
-              <RotateCcw size={17} aria-hidden="true" />
-              <span>{completed ? "Replay Meet Infie" : "Meet Infie"}</span>
-            </button>
-          )}
+
+          <button
+            type="button"
+            className="controls-tray-close"
+            aria-label="Close panel"
+            onClick={() => setOpenTray(null)}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
         </div>
       )}
 
-      <div className="controls-dock-right">
-        <button
-          type="button"
-          className="controls-button controls-motion"
-          aria-label={motionLabel}
-          aria-pressed={reducedMotion}
-          disabled={!connected}
-          onClick={onToggleMotion}
-        >
-          {reducedMotion ? <Pause size={17} aria-hidden="true" /> : <Sparkles size={17} aria-hidden="true" />}
-          <span>{reducedMotion ? "Calm" : "Motion"}</span>
-        </button>
-        {showContinueSlot && (
-          <button
-            type="button"
-            className="controls-button floating-button--continue"
-            data-morph-out={continueMorph === "morphing" ? "true" : "false"}
-            disabled={!canContinue || !latestRevealed || continueMorph === "morphing"}
-            tabIndex={continueMorph === "morphing" ? -1 : 0}
-            aria-hidden={continueMorph === "morphing" ? true : undefined}
-            aria-describedby="controls-a-hint"
-            onClick={() => onCommand({ version: 1, type: "onboarding.continue" })}
-          >
-            <AButtonBadge />
-            <span>Continue</span>
-            <ArrowRight size={17} aria-hidden="true" />
-          </button>
+      <nav
+        className="controls-dock"
+        aria-label="Controls"
+        data-mode={experience.mode}
+        data-step={inLesson ? step.id : "active"}
+        data-home-phase={homePhase}
+        data-has-left={hasLeft ? "true" : "false"}
+      >
+        {!inLesson && logoVisible ? (
+          <>
+            <div className="controls-dock-left">
+              <div className="brand-pill floating-brand controls-brand" aria-label="i2" data-logo-visible="true">
+                <span className="brand-glyph" aria-hidden="true">
+                  <InfinityIcon size={18} strokeWidth={2.5} />
+                </span>
+                <span className="brand-wordmark">i2</span>
+              </div>
+              <button
+                type="button"
+                className="controls-button controls-header-pill"
+                aria-expanded={openTray === "project"}
+                aria-haspopup="menu"
+                data-header-action="project"
+                data-active={openTray === "project" ? "true" : "false"}
+                disabled={!connected || transitioning}
+                onClick={() => toggleTray("project")}
+              >
+                <span>Project</span>
+              </button>
+              <button
+                type="button"
+                className="controls-button controls-header-pill"
+                aria-expanded={openTray === "session"}
+                data-header-action="session"
+                data-active={openTray === "session" ? "true" : "false"}
+                disabled={!connected || transitioning}
+                onClick={() => toggleTray("session")}
+              >
+                <span>Session</span>
+              </button>
+            </div>
+
+            <div className="controls-dock-center">
+              <button
+                type="button"
+                className="controls-button controls-header-link"
+                aria-expanded={openTray === "learn"}
+                data-header-action="learn"
+                data-active={openTray === "learn" ? "true" : "false"}
+                disabled={!connected || transitioning}
+                onClick={() => toggleTray("learn")}
+              >
+                <span>Learn</span>
+              </button>
+              <button
+                type="button"
+                className="controls-button controls-header-link"
+                aria-expanded={openTray === "widgets"}
+                data-header-action="widgets"
+                data-active={openTray === "widgets" ? "true" : "false"}
+                disabled={!connected || transitioning}
+                onClick={() => toggleTray("widgets")}
+              >
+                <span>Widgets</span>
+              </button>
+              <button
+                type="button"
+                className="controls-button controls-header-link"
+                aria-expanded={openTray === "games"}
+                data-header-action="games"
+                data-active={openTray === "games" ? "true" : "false"}
+                disabled={!connected || transitioning}
+                onClick={() => toggleTray("games")}
+              >
+                <span>Games</span>
+              </button>
+            </div>
+
+            <div className="controls-dock-right">
+              <button
+                type="button"
+                className="controls-button controls-icon-button"
+                aria-label="Notifications"
+                aria-expanded={openTray === "notifications"}
+                data-header-action="notifications"
+                data-active={openTray === "notifications" ? "true" : "false"}
+                disabled={!connected || transitioning}
+                onClick={() => toggleTray("notifications")}
+              >
+                <Bell size={17} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="controls-button controls-icon-button"
+                aria-label="Settings"
+                aria-expanded={openTray === "settings"}
+                data-header-action="settings"
+                data-active={openTray === "settings" ? "true" : "false"}
+                disabled={!connected || transitioning}
+                onClick={() => toggleTray("settings")}
+              >
+                <Settings size={17} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="controls-button controls-motion"
+                aria-label={motionLabel}
+                aria-pressed={reducedMotion}
+                disabled={!connected || transitioning}
+                onClick={onToggleMotion}
+              >
+                {reducedMotion ? <Pause size={17} aria-hidden="true" /> : <Sparkles size={17} aria-hidden="true" />}
+                <span>{reducedMotion ? "Calm" : "Motion"}</span>
+              </button>
+              {showLevelPill && (
+                <span className="level-pill controls-level" data-earned={levelEarned ? "true" : "false"}>
+                  Lvl. {level}
+                </span>
+              )}
+              {showContinueSlot && (
+                <button
+                  type="button"
+                  className="controls-button floating-button--continue"
+                  data-morph-out={continueMorph === "morphing" ? "true" : "false"}
+                  disabled={!canContinue || !latestRevealed || continueMorph === "morphing"}
+                  tabIndex={continueMorph === "morphing" ? -1 : 0}
+                  aria-hidden={continueMorph === "morphing" ? true : undefined}
+                  aria-describedby="controls-a-hint"
+                  onClick={() => onCommand({ version: 1, type: "onboarding.continue" })}
+                >
+                  <AButtonBadge />
+                  <span>Continue</span>
+                  <ArrowRight size={17} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            {hasLeft && (
+              <div className="controls-dock-left">
+                {showBack && (
+                  <button
+                    type="button"
+                    className="controls-button"
+                    onClick={() => onCommand({ version: 1, type: "onboarding.back" })}
+                  >
+                    <ArrowLeft size={17} aria-hidden="true" />
+                    <span>Back</span>
+                  </button>
+                )}
+                {showExit && (
+                  <button
+                    type="button"
+                    className="controls-button controls-button--quiet"
+                    onClick={() => onCommand({ version: 1, type: "onboarding.skip" })}
+                  >
+                    <X size={17} aria-hidden="true" />
+                    <span>Exit tutorial</span>
+                  </button>
+                )}
+                {showLevelPill && (
+                  <span className="level-pill controls-level" data-earned={levelEarned ? "true" : "false"}>
+                    Lvl. {level}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="controls-dock-right">
+              <button
+                type="button"
+                className="controls-button controls-motion"
+                aria-label={motionLabel}
+                aria-pressed={reducedMotion}
+                disabled={!connected}
+                onClick={onToggleMotion}
+              >
+                {reducedMotion ? <Pause size={17} aria-hidden="true" /> : <Sparkles size={17} aria-hidden="true" />}
+                <span>{reducedMotion ? "Calm" : "Motion"}</span>
+              </button>
+              {showContinueSlot && (
+                <button
+                  type="button"
+                  className="controls-button floating-button--continue"
+                  data-morph-out={continueMorph === "morphing" ? "true" : "false"}
+                  disabled={!canContinue || !latestRevealed || continueMorph === "morphing"}
+                  tabIndex={continueMorph === "morphing" ? -1 : 0}
+                  aria-hidden={continueMorph === "morphing" ? true : undefined}
+                  aria-describedby="controls-a-hint"
+                  onClick={() => onCommand({ version: 1, type: "onboarding.continue" })}
+                >
+                  <AButtonBadge />
+                  <span>Continue</span>
+                  <ArrowRight size={17} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </>
         )}
-      </div>
-      <span id="controls-a-hint" className="sr-only">
-        Or press A on the right controller.
-      </span>
-    </nav>
+        <span id="controls-a-hint" className="sr-only">
+          Or press A on the right controller.
+        </span>
+      </nav>
+    </div>
   );
 }
 
@@ -949,21 +1503,29 @@ function SpatialPanel() {
   const [lastSnapshotAt, setLastSnapshotAt] = useState<number | null>(null);
   const [rejectedSnapshots, setRejectedSnapshots] = useState(0);
   const [signInPending, setSignInPending] = useState(false);
-  // Both floating surfaces fade in once when Infie lands after sign-in or Replay.
+  // Floating surfaces fade in once when Infie lands after sign-in or Replay.
   const [lessonReveal, setLessonReveal] = useState(false);
   const [remoteRevealedIds, setRemoteRevealedIds] = useState<Record<number, true>>({});
+  const [lastProjectId, setLastProjectId] = useState<HomeProjectId>("pet");
   const inputRef = useRef<HTMLInputElement>(null);
   const continueInput = useRef<((source: "button" | "tap") => void) | null>(null);
   const lastSubmittedRef = useRef<{ text: string; at: number }>({ text: "", at: Number.NEGATIVE_INFINITY });
+  const lastProjectSelectRef = useRef<{ projectId: HomeProjectId | null; at: number }>({
+    projectId: null,
+    at: Number.NEGATIVE_INFINITY,
+  });
   const received = useRef(false);
   const lastStage = useRef<SessionStage | null>(null);
   const lastMode = useRef<string | null>(null);
   const lastStepId = useRef<string | null>(null);
+  const lastDepth = useRef<LiveDepthContext["depth"] | null>(null);
 
   const stage: SessionStage = state?.session.stage ?? "sign-in";
   const signedIn = stage !== "sign-in";
   const experience = state?.experience ?? null;
   const activeExperience = signedIn ? experience : null;
+  const context: LiveDepthContext = state?.context ?? { depth: "home" };
+  const transition: DepthTransitionState = state?.transition ?? IDLE_TRANSITION;
   const reducedMotion = state ? state.experience.reducedMotion : systemPrefersReducedMotion();
 
   useEffect(() => {
@@ -1012,9 +1574,15 @@ function SpatialPanel() {
         const previousStage = lastStage.current;
         const previousMode = lastMode.current;
         const previousStep = lastStepId.current;
+        const previousDepth = lastDepth.current;
         lastStage.current = snapshot.session.stage;
         lastMode.current = snapshot.experience.mode;
         lastStepId.current = snapshot.experience.stepId;
+        lastDepth.current = snapshot.context.depth;
+
+        if (snapshot.context.depth === "project") {
+          setLastProjectId(snapshot.context.projectId);
+        }
 
         if (SURFACE === "messages" || SURFACE === "controls") {
           const showing = snapshot.session.stage === "ready";
@@ -1029,12 +1597,15 @@ function SpatialPanel() {
           }
         }
 
-        // Only blur active input when leaving an editable phase (never across chat -> enter-home -> home).
+        // Blur active input when leaving an editable phase or entering a depth transition.
         const wasEditable =
           previousStage === "ready" &&
+          previousDepth !== "project" &&
           (previousMode === "home" || previousStep === "chat" || previousStep === "enter-home");
         const nowEditable =
           snapshot.session.stage === "ready" &&
+          snapshot.context.depth === "home" &&
+          !snapshot.transition.active &&
           (snapshot.experience.mode === "home" ||
             snapshot.experience.stepId === "chat" ||
             snapshot.experience.stepId === "enter-home");
@@ -1092,6 +1663,26 @@ function SpatialPanel() {
     });
   }, [reducedMotion, send]);
 
+  const openProject = useCallback(
+    (projectId: HomeProjectId) => {
+      if (transition.active) return;
+      const now = performance.now();
+      if (lastProjectSelectRef.current.projectId === projectId && now - lastProjectSelectRef.current.at < 450) {
+        return;
+      }
+      lastProjectSelectRef.current = { projectId, at: now };
+      blurActiveElement();
+      send({ version: 1, type: "depth.openProject", projectId });
+    },
+    [send, transition.active],
+  );
+
+  const returnHome = useCallback(() => {
+    if (transition.active) return;
+    blurActiveElement();
+    send({ version: 1, type: "depth.home" });
+  }, [send, transition.active]);
+
   const sendPromoted = activeExperience?.mode === "home";
 
   const composer = (
@@ -1101,7 +1692,7 @@ function SpatialPanel() {
         setDraft(next);
         if (validationNotice) setValidationNotice(null);
       }}
-      disabled={!state}
+      disabled={!state || transition.active || context.depth !== "home"}
       maxLength={CHAT_TEXT_MAX_CHARS}
       inputRef={inputRef}
       sendPromoted={sendPromoted}
@@ -1109,7 +1700,7 @@ function SpatialPanel() {
         // Read live DOM value synchronously before blur so active IME dictation never drops words.
         const raw = typeof liveValue === "string" ? liveValue : inputRef.current?.value ?? draft;
         const text = raw.trim();
-        if (!text || !state) return;
+        if (!text || !state || transition.active || context.depth !== "home") return;
         if (text.length > CHAT_TEXT_MAX_CHARS) {
           setValidationNotice(`Message must be ${CHAT_TEXT_MAX_CHARS} characters or fewer.`);
           return;
@@ -1158,16 +1749,26 @@ function SpatialPanel() {
     </>
   );
 
+  const homeSurfaceVisible =
+    stage === "ready" &&
+    activeExperience !== null &&
+    (activeExperience.mode === "meet-infie" ||
+      context.depth === "home" ||
+      (transition.active && transition.from === "home"));
+  const homeTransitionRole = surfaceTransitionRole("home", transition);
+
   if (SURFACE === "messages") {
-    const experienceShowing = stage === "ready" && activeExperience !== null;
     return (
       <main
         className="floating-surface"
         data-reduced-motion={reducedMotion ? "true" : "false"}
         data-experience={activeExperience?.mode ?? "pending"}
         data-stage={stage}
+        data-depth={context.depth}
         data-blend={BLEND_FADES ? "premultiplied" : "masked"}
         data-reveal={lessonReveal ? "true" : "false"}
+        data-depth-transition={homeTransitionRole}
+        data-transition-calm={transition.calm ? "true" : "false"}
         onFocusCapture={() => setFocused(true)}
         onAnimationEnd={(event) => {
           if (event.target === event.currentTarget && event.animationName === "lesson-reveal") {
@@ -1180,7 +1781,7 @@ function SpatialPanel() {
             Unable to connect. Please reopen the app.
           </p>
         )}
-        {experienceShowing && activeExperience && (
+        {homeSurfaceVisible && activeExperience && (
           <FloatingExperience
             experience={activeExperience}
             messages={state?.messages ?? []}
@@ -1195,16 +1796,89 @@ function SpatialPanel() {
     );
   }
 
+  if (SURFACE === "projects") {
+    const projectsVisible =
+      stage === "ready" &&
+      activeExperience !== null &&
+      activeExperience.mode === "home" &&
+      (context.depth === "home" || (transition.active && transition.from === "home"));
+    return (
+      <main
+        className="floating-surface projects-surface"
+        data-reduced-motion={reducedMotion ? "true" : "false"}
+        data-experience={activeExperience?.mode ?? "pending"}
+        data-stage={stage}
+        data-depth={context.depth}
+        data-blend={BLEND_FADES ? "premultiplied" : "masked"}
+        data-depth-transition={homeTransitionRole}
+        data-transition-calm={transition.calm ? "true" : "false"}
+        onFocusCapture={() => setFocused(true)}
+      >
+        {!state && error && (
+          <p role="alert" className="notice notice--error">
+            Unable to connect. Please reopen the app.
+          </p>
+        )}
+        {projectsVisible && (
+          <HomeProjectsSurface
+            transitioning={transition.active || context.depth !== "home"}
+            onOpenProject={openProject}
+          />
+        )}
+      </main>
+    );
+  }
+
+  if (SURFACE === "project") {
+    const projectVisible =
+      stage === "ready" &&
+      activeExperience !== null &&
+      activeExperience.mode === "home" &&
+      (context.depth === "project" || (transition.active && transition.from === "project"));
+    const displayProjectId: HomeProjectId =
+      context.depth === "project" ? context.projectId : lastProjectId;
+    const projectTransitionRole = surfaceTransitionRole("project", transition);
+    return (
+      <main
+        className="floating-surface project-surface"
+        data-reduced-motion={reducedMotion ? "true" : "false"}
+        data-experience={activeExperience?.mode ?? "pending"}
+        data-stage={stage}
+        data-depth={context.depth}
+        data-blend={BLEND_FADES ? "premultiplied" : "masked"}
+        data-depth-transition={projectTransitionRole}
+        data-transition-calm={transition.calm ? "true" : "false"}
+        onFocusCapture={() => setFocused(true)}
+      >
+        {!state && error && (
+          <p role="alert" className="notice notice--error">
+            Unable to connect. Please reopen the app.
+          </p>
+        )}
+        {projectVisible && (
+          <ProjectDepthLandingCard
+            projectId={displayProjectId}
+            transitioning={transition.active || context.depth !== "project"}
+            connected={state !== null}
+            onBackToHome={returnHome}
+          />
+        )}
+      </main>
+    );
+  }
+
   if (SURFACE === "controls") {
-    const experienceShowing = stage === "ready" && activeExperience !== null;
     return (
       <main
         className="floating-surface controls-surface"
         data-reduced-motion={reducedMotion ? "true" : "false"}
         data-experience={activeExperience?.mode ?? "pending"}
         data-stage={stage}
+        data-depth={context.depth}
         data-blend={BLEND_FADES ? "premultiplied" : "masked"}
         data-reveal={lessonReveal ? "true" : "false"}
+        data-depth-transition={homeTransitionRole}
+        data-transition-calm={transition.calm ? "true" : "false"}
         onFocusCapture={() => setFocused(true)}
         onAnimationEnd={(event) => {
           if (event.target === event.currentTarget && event.animationName === "lesson-reveal") {
@@ -1217,14 +1891,16 @@ function SpatialPanel() {
             Unable to connect. Please reopen the app.
           </p>
         )}
-        {experienceShowing && activeExperience && (
+        {homeSurfaceVisible && activeExperience && (
           <FloatingControlsBar
             experience={activeExperience}
             messages={state?.messages ?? []}
             reducedMotion={reducedMotion}
             connected={state !== null}
+            transitioning={transition.active || context.depth !== "home"}
             revealedIds={remoteRevealedIds}
             onCommand={sendExperienceCommand}
+            onOpenProject={openProject}
             onToggleMotion={toggleReducedMotion}
           />
         )}
