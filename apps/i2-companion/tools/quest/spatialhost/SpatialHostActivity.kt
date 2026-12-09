@@ -246,11 +246,13 @@ class SpatialHostActivity : AppSystemActivity() {
    * Centered, low-FOV control bar on a flat quad panel, configured exactly like the
    * messages panel (no glass, premultiplied blend, A excluded from click buttons, render
    * order below ISDK cursors). Flat quads are the panel shape whose controller-ray and
-   * direct hand-poke presses are proven on this headset to reach the WebView; the previous
-   * curved panel (cylinder shape, custom curved mesh, collision priority 1) showed ISDK
-   * Move/Select/Unselect hits on device while its WebView received no hover or touch, which
-   * left every Home control inert. No collision priority override
-   * is applied, so the bar never captures rays or pokes aimed at the messages panel.
+   * direct hand-poke presses are proven on this headset to reach the WebView (the user
+   * confirmed every Home control works on this flat bar). The previous curved panel
+   * (cylinder shape, custom curved mesh, entity at the cylinder axis, collision priority 1)
+   * took no presses: hands passed through it without touch limiting and its WebView logged
+   * no hover or touch, consistent with its ISDK touch surface not sitting where the curve was
+   * drawn. No collision priority override is applied, so the bar never captures rays or
+   * pokes aimed at the messages panel.
    */
   private inner class FloatingControlsPanelSettings : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
@@ -1355,16 +1357,17 @@ class SpatialHostActivity : AppSystemActivity() {
         val startOpacity = session.infieOpacity(reducedMotion)
         val needsFade = !reducedMotion && session.entranceKind == EntranceKind.TUTORIAL && startOpacity < 1f
         val applied = applyInfieOpacity(startOpacity)
+        val startGrowth = InfieEntrance.scaleFactor(session.entranceSeconds, reducedMotion, session.entranceKind)
         if (!needsFade) {
           infieAwaitingFadeMaterials = false
-          setInfieScale(SpatialHostConfig.INFIE_SCALE)
+          setInfieScale(SpatialHostConfig.INFIE_SCALE * startGrowth)
           infie.setComponent(Visible(true))
         } else if (applied || infieMaterialsUsable == false) {
           infieAwaitingFadeMaterials = false
           if (!applied) {
-            setInfieScale(InfieMaterials.fallbackScale(startOpacity, fallbackFadeActive = true))
+            setInfieScale(InfieMaterials.fallbackScale(startOpacity, fallbackFadeActive = true) * startGrowth)
           } else {
-            setInfieScale(SpatialHostConfig.INFIE_SCALE)
+            setInfieScale(SpatialHostConfig.INFIE_SCALE * startGrowth)
           }
           infie.setComponent(Visible(startOpacity > 0.001f))
         } else {
@@ -1550,11 +1553,17 @@ class SpatialHostActivity : AppSystemActivity() {
     val targetOpacity = session.infieOpacity(reduced)
     val applied = applyInfieOpacity(targetOpacity)
     val inTutorialFade = layout == HostLayout.ENTRANCE && !reduced && session.entranceKind == EntranceKind.TUTORIAL
+    // She starts small and far away and grows to exactly full size; materials are never touched for this.
+    val growth = if (layout == HostLayout.ENTRANCE) {
+      InfieEntrance.scaleFactor(session.entranceSeconds, reduced, session.entranceKind)
+    } else {
+      1f
+    }
     if (inTutorialFade && !applied && infieMaterialsUsable == false) {
       // Uniform fade attributes unavailable on this runtime: fall back to scale ramp with untouched GLB materials.
-      setInfieScale(InfieMaterials.fallbackScale(targetOpacity, fallbackFadeActive = true))
+      setInfieScale(InfieMaterials.fallbackScale(targetOpacity, fallbackFadeActive = true) * growth)
     } else {
-      setInfieScale(SpatialHostConfig.INFIE_SCALE)
+      setInfieScale(SpatialHostConfig.INFIE_SCALE * growth)
     }
     if (inTutorialFade) {
       if (infieAwaitingFadeMaterials && (applied || infieMaterialsUsable == false || targetOpacity >= 1f)) {

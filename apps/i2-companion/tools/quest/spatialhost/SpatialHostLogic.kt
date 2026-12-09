@@ -61,8 +61,12 @@ internal object SpatialHostConfig {
    * Independent centered, low-FOV, tap-friendly control bar on a flat panel, pitched 24 deg
    * upward toward the viewer at comfortable direct hand-poke reach (0.50 m). It uses the same
    * flat-quad panel input path as the messages and sign-in panels (device-proven for both the
-   * controller ray and direct hand poke); the earlier cylinder panel received ISDK hits whose
-   * presses never reached its WebView. At 1000 dp/m, 1 CSS px equals 1.0 mm (560 x 94 CSS px).
+   * controller ray and direct hand poke, and confirmed working on the headset by the user).
+   * The earlier cylinder version took no presses on device: its touch surface most likely did
+   * not sit where its curve was drawn (the SDK draws the cylinder with its axis at the entity,
+   * while ISDK's native glue can shift its curved surface one radius along the panel's Z), so
+   * a curve waits for a version whose touch surface is verified on the headset.
+   * At 1000 dp/m, 1 CSS px equals 1.0 mm (560 x 94 CSS px).
    */
   const val CONTROLS_WIDTH_M = 0.56f
   const val CONTROLS_HEIGHT_M = 0.094f
@@ -88,19 +92,50 @@ internal object SpatialHostConfig {
   const val MESSAGES_BLEND = "premultiplied"
 
   // Entrance after sign-in, in seconds of active (unpaused) time.
-  /** Infie fades in smoothly from far away while beginning her swirling approach. */
-  const val ENTRANCE_START_DISTANCE_M = 5.0f
-  const val ENTRANCE_START_LIFT_M = 0.25f
-  const val INFIE_FADE_S = 1.0f
-  /** Duration of the far-away swirling approach into orbit entry (TUTORIAL). */
-  const val APPROACH_S = 2.4f
+  /** Infie fades in over this long at the far start of her spiral (a tiny distant glint). */
+  const val INFIE_FADE_S = 1.5f
+
+  // Tutorial entrance: one continuous corkscrew spiral (see [InfieEntrance]). The path's
+  // shape and its speed are designed separately; its duration follows from both (~17.1 s).
+  /** Where she appears: this far straight ahead of the viewer (as a tiny distant glint). */
+  const val SPIRAL_START_DISTANCE_M = 13.0f
+  /** Distance falls as `(1 - s)^K` along the path, so most of the way in is covered early. */
+  const val SPIRAL_DISTANCE_EXPONENT = 3.0f
+  /** Path fraction at which she starts turning around the viewer (about 3 m away). */
+  const val SPIRAL_TURN_START = 0.42f
+  /** Corkscrew loop size far away (sideways); it fades out by [SPIRAL_CORKSCREW_END]. */
+  const val SPIRAL_CORKSCREW_RADIUS_M = 2.0f
+  /** Vertical size of a corkscrew loop relative to its sideways size. */
+  const val SPIRAL_CORKSCREW_VERTICAL = 0.56f
+  /** Corkscrew loops made on the way in; their spin slows to a stop as they fade. */
+  const val SPIRAL_CORKSCREW_LOOPS = 2.0f
+  const val SPIRAL_CORKSCREW_END = 0.6f
+  /** Extra height far away (her loops ride above eye level), settling by [SPIRAL_LIFT_END]. */
+  const val SPIRAL_START_LIFT_M = 0.5f
+  const val SPIRAL_LIFT_END = 0.6f
+  /**
+   * Speed along the path: [SPIRAL_FAR_SPEED_MPS] beyond [SPIRAL_FAR_DISTANCE_M], easing to
+   * [SPIRAL_NEAR_SPEED_MPS] within [SPIRAL_NEAR_DISTANCE_M]; she is already moving at
+   * [SPIRAL_START_SPEED_FRACTION] of it when she appears, and glides to rest on landing.
+   */
+  const val SPIRAL_FAR_SPEED_MPS = 2.0f
+  const val SPIRAL_NEAR_SPEED_MPS = 1.05f
+  const val SPIRAL_FAR_DISTANCE_M = 6.0f
+  const val SPIRAL_NEAR_DISTANCE_M = 1.8f
+  const val SPIRAL_START_SPEED_FRACTION = 0.55f
+  const val SPIRAL_START_EASE = 0.04f
+  const val SPIRAL_LANDING_EASE = 0.035f
+  /** Infie starts this small and grows to full size by [ENTRANCE_GROW_END] of the flight. */
+  const val ENTRANCE_START_SCALE_FACTOR = 0.3f
+  const val ENTRANCE_GROW_END = 0.5f
+
   /** Replay glide from her landing spot to straight ahead, then front swirl into orbit. */
   const val REPLAY_GLIDE_S = 0.6f
   const val REPLAY_SWIRL_S = 1.4f
   const val SWIRL_LIFT_M = 0.07f
   /**
-   * Shortened magical full 360-degree turn around the viewer and on to her landing spot
-   * left of center (-375 degrees total), joined C¹ continuously from the swirling approach.
+   * Replay only: a full 360-degree turn around the viewer and on to her landing spot left
+   * of center (-375 degrees total), joined C¹ continuously from the replay's front swirl.
    */
   const val ORBIT_S = 5.8f
   const val ORBIT_ENTRY_SLOPE = 0.5f
@@ -1010,45 +1045,166 @@ internal object StageLayout {
 }
 
 /**
- * Infie's entrance after sign-in, as a pure C¹-continuous function of active time.
+ * Infie's entrance after sign-in, as a pure function of active (unpaused) time.
  *
- * For [EntranceKind.TUTORIAL]:
- * 1. Far-away fade-in + swirling approach (`0 .. APPROACH_S`): Infie starts far ahead
- *    ([SpatialHostConfig.ENTRANCE_START_DISTANCE_M]), fades in smoothly over
- *    [SpatialHostConfig.INFIE_FADE_S] while accelerating closer along a graceful spiral,
- *    and exits straight ahead with exact leftward tangential velocity matching the orbit.
- * 2. Shortened full 360-degree orbit (`APPROACH_S .. LANDED_AT`): cubic Hermite sweep of
- *    -375 degrees counterclockwise around the viewer, landing 15 degrees left of center,
- *    keeping at least [SpatialHostConfig.MIN_HEAD_CLEARANCE_M] from their head.
- * 3. Brief settle, then the session becomes ready and the first message appears.
+ * For [EntranceKind.TUTORIAL], one continuous corkscrew spiral with no stitched phases. The
+ * path's shape is a function of a progress `s` in `[0, 1]`, and its timing comes from moving
+ * along that shape at a designed speed, so the speed itself is smooth by construction:
+ * - She appears as a tiny distant glint ([SpatialHostConfig.ENTRANCE_START_SCALE_FACTOR] of
+ *   her size, [SpatialHostConfig.SPIRAL_START_DISTANCE_M] straight ahead), already moving,
+ *   fades in over [SpatialHostConfig.INFIE_FADE_S], and grows to full size by
+ *   [SpatialHostConfig.ENTRANCE_GROW_END] of the flight.
+ * - She corkscrews toward the viewer in big loops across their line of sight that fade as she
+ *   nears. Her distance only ever shrinks (never below [SpatialHostConfig.WORKSPACE_DISTANCE_M]
+ *   from the nominal head), and from about 3 m she turns leftward around the viewer, one full
+ *   turn passing behind them, without ever turning back, gliding to rest on her landing spot
+ *   15 degrees left of center. The corkscrew unwinds into that turn; there is no seam, pause,
+ *   or change of direction to catch.
+ * - A brief settle follows, then the session becomes ready and the first message appears.
  *
  * For [EntranceKind.REPLAY]: Infie is already visible at her landing spot; she glides
  * smoothly to straight ahead, executes a front swirl matching the exact orbit entry
- * tangent velocity, then runs the same shortened 360-degree orbit.
+ * tangent velocity, then runs a full 360-degree orbit.
  *
- * Reduced motion skips the fade and flight: she stands at her landing spot immediately
- * for [SpatialHostConfig.REDUCED_ENTRANCE_S].
+ * Reduced motion skips the fade, growth, and flight: she stands at her landing spot
+ * immediately for [SpatialHostConfig.REDUCED_ENTRANCE_S].
  */
 internal object InfieEntrance {
   private const val PI_F = 3.1415927f
+  private const val SPIRAL_TABLE_STEPS = 20000
 
   /**
-   * Counterclockwise seen from above (toward the viewer's left first): one full turn
-   * plus the last 15 degrees to her landing spot left of center, -375 degrees in all.
+   * Replay orbit, counterclockwise seen from above (toward the viewer's left first): one
+   * full turn plus the last 15 degrees to her landing spot left of center, -375 degrees.
    */
   val ORBIT_SWEEP_RAD = -2f * PI_F + SpatialHostConfig.INFIE_LAND_YAW_RAD
 
-  /** Tangential speed magnitude (m/s) along -right at orbit entry (o = 0). */
+  /** The tutorial spiral's turn around the viewer: one full turn ending at her landing yaw. */
+  val SPIRAL_SWEEP_RAD = -2f * PI_F + SpatialHostConfig.INFIE_LAND_YAW_RAD
+
+  /** Tangential speed magnitude (m/s) along -right at the replay orbit's entry (o = 0). */
   val ORBIT_ENTRY_SPEED_MPS: Float =
     SpatialHostConfig.WORKSPACE_DISTANCE_M * abs(ORBIT_SWEEP_RAD) *
       SpatialHostConfig.ORBIT_ENTRY_SLOPE / SpatialHostConfig.ORBIT_S
 
+  /** Smootherstep: 0 to 1 with zero first and second derivatives at both ends. */
+  fun smoother(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t * t * (t * (6f * t - 15f) + 10f)
+  }
+
+  private fun smootherD(x: Double): Double {
+    val t = x.coerceIn(0.0, 1.0)
+    return t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+  }
+
+  /**
+   * The spiral's shape at progress [s]: (right, up, ahead) meters from the nominal viewer in
+   * the anchor's frame, with "up" relative to the anchor's height.
+   */
+  fun spiralShape(s: Float): Vec3 {
+    val p = s.toDouble().coerceIn(0.0, 1.0)
+    val turnX = ((p - SpatialHostConfig.SPIRAL_TURN_START) / (1.0 - SpatialHostConfig.SPIRAL_TURN_START)).coerceIn(0.0, 1.0)
+    // Starts turning smoothly; still turning (tangentially) as she settles onto her spot.
+    val yaw = SPIRAL_SWEEP_RAD * turnX * turnX * turnX * (2.5 - 1.5 * turnX)
+    val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M +
+      (SpatialHostConfig.SPIRAL_START_DISTANCE_M - SpatialHostConfig.WORKSPACE_DISTANCE_M) *
+      Math.pow(1.0 - p, SpatialHostConfig.SPIRAL_DISTANCE_EXPONENT.toDouble())
+    val corkX = (p / SpatialHostConfig.SPIRAL_CORKSCREW_END).coerceIn(0.0, 1.0)
+    val loop = SpatialHostConfig.SPIRAL_CORKSCREW_RADIUS_M * (1.0 - smootherD(corkX))
+    // The spin slows to a stop as the loops fade, so they never tighten into a curl.
+    val spin = 2.0 * Math.PI * SpatialHostConfig.SPIRAL_CORKSCREW_LOOPS * corkX * (2.0 - corkX)
+    val lift = SpatialHostConfig.SPIRAL_START_LIFT_M * (1.0 - smootherD(p / SpatialHostConfig.SPIRAL_LIFT_END))
+    val across = loop * Math.cos(spin)
+    val up = lift + SpatialHostConfig.SPIRAL_CORKSCREW_VERTICAL * loop * Math.sin(spin)
+    val right = distance * Math.sin(yaw) + across * Math.cos(yaw)
+    val ahead = distance * Math.cos(yaw) - across * Math.sin(yaw)
+    return Vec3(right.toFloat(), up.toFloat(), ahead.toFloat())
+  }
+
+  /** Designed speed (m/s) at progress [s]: brisk far away, gentle near the head, at rest on landing. */
+  private fun spiralSpeed(s: Double, distance: Double): Double {
+    val near = Math.log(SpatialHostConfig.SPIRAL_NEAR_DISTANCE_M.toDouble())
+    val far = Math.log(SpatialHostConfig.SPIRAL_FAR_DISTANCE_M.toDouble())
+    val x = (Math.log(distance) - near) / (far - near)
+    var v = SpatialHostConfig.SPIRAL_NEAR_SPEED_MPS +
+      (SpatialHostConfig.SPIRAL_FAR_SPEED_MPS - SpatialHostConfig.SPIRAL_NEAR_SPEED_MPS) * smootherD(x)
+    val startFraction = SpatialHostConfig.SPIRAL_START_SPEED_FRACTION
+    v *= startFraction + (1.0 - startFraction) * smootherD(s / SpatialHostConfig.SPIRAL_START_EASE)
+    // Comes to rest exactly at landing in finite time (v ~ sqrt(1 - s) at the very end).
+    v *= if (s < 1.0) Math.sqrt(1.0 - Math.exp(-(1.0 - s) / SpatialHostConfig.SPIRAL_LANDING_EASE)) else 0.0
+    return v
+  }
+
+  /** Active seconds at which she reaches progress `i / SPIRAL_TABLE_STEPS`, built once. */
+  private val spiralTimes: DoubleArray = DoubleArray(SPIRAL_TABLE_STEPS + 1).also { times ->
+    var prev = spiralShape(0f)
+    for (i in 1..SPIRAL_TABLE_STEPS) {
+      val s = i.toDouble() / SPIRAL_TABLE_STEPS
+      val p = spiralShape(s.toFloat())
+      val dx = (p.x - prev.x).toDouble()
+      val dy = (p.y - prev.y).toDouble()
+      val dz = (p.z - prev.z).toDouble()
+      val length = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      val mid = (i - 0.5) / SPIRAL_TABLE_STEPS
+      val midShape = spiralShape(mid.toFloat())
+      val midDistance = Math.hypot(midShape.x.toDouble(), midShape.z.toDouble())
+      times[i] = times[i - 1] + length / maxOf(spiralSpeed(mid, midDistance), 1e-6)
+      prev = p
+    }
+  }
+
+  /** Whole tutorial flight, from the far glint to landing (about 17.1 s). */
+  val SPIRAL_FLIGHT_S: Float = spiralTimes[SPIRAL_TABLE_STEPS].toFloat()
+
+  /** Path progress reached after [seconds] of the tutorial flight. */
+  fun spiralProgress(seconds: Float): Float {
+    val t = seconds.toDouble()
+    if (t <= 0.0) return 0f
+    if (t >= spiralTimes[SPIRAL_TABLE_STEPS]) return 1f
+    var lo = 0
+    var hi = SPIRAL_TABLE_STEPS
+    while (hi - lo > 1) {
+      val mid = (lo + hi) ushr 1
+      if (spiralTimes[mid] <= t) lo = mid else hi = mid
+    }
+    val f = (t - spiralTimes[lo]) / (spiralTimes[hi] - spiralTimes[lo])
+    return ((lo + f) / SPIRAL_TABLE_STEPS).toFloat()
+  }
+
+  private fun spiralTimeAt(progress: Float): Float {
+    val x = progress.coerceIn(0f, 1f) * SPIRAL_TABLE_STEPS
+    val lo = x.toInt().coerceAtMost(SPIRAL_TABLE_STEPS - 1)
+    val f = x - lo
+    return (spiralTimes[lo] + (spiralTimes[lo + 1] - spiralTimes[lo]) * f).toFloat()
+  }
+
+  /**
+   * When she is circling the viewer: for the tutorial, the moment her spiral starts turning
+   * around them (nothing about her motion changes there); for a replay, the orbit's start.
+   */
   fun orbitStart(kind: EntranceKind): Float = when (kind) {
-    EntranceKind.TUTORIAL -> SpatialHostConfig.APPROACH_S
+    EntranceKind.TUTORIAL -> spiralTimeAt(SpatialHostConfig.SPIRAL_TURN_START)
     EntranceKind.REPLAY -> SpatialHostConfig.REPLAY_GLIDE_S + SpatialHostConfig.REPLAY_SWIRL_S
   }
 
-  fun landedAt(kind: EntranceKind): Float = orbitStart(kind) + SpatialHostConfig.ORBIT_S
+  fun landedAt(kind: EntranceKind): Float = when (kind) {
+    EntranceKind.TUTORIAL -> SPIRAL_FLIGHT_S
+    EntranceKind.REPLAY -> orbitStart(kind) + SpatialHostConfig.ORBIT_S
+  }
+
+  /**
+   * Infie's size relative to [SpatialHostConfig.INFIE_SCALE]: she starts small in the
+   * tutorial and grows smoothly to exactly full size. Always 1 for reduced motion, a replay,
+   * and after the growth.
+   */
+  fun scaleFactor(seconds: Float, reducedMotion: Boolean, kind: EntranceKind): Float {
+    if (reducedMotion || kind != EntranceKind.TUTORIAL) return 1f
+    val grow = seconds / (SPIRAL_FLIGHT_S * SpatialHostConfig.ENTRANCE_GROW_END)
+    if (grow >= 1f) return 1f
+    val start = SpatialHostConfig.ENTRANCE_START_SCALE_FACTOR
+    return start + (1f - start) * smoother(grow)
+  }
 
   /** Convenience aliases for the primary sign-in entrance timeline. */
   val ORBIT_START = orbitStart(EntranceKind.TUTORIAL)
@@ -1128,26 +1284,20 @@ internal object InfieEntrance {
       return Vec3(from.x + (a.x - from.x) * g, from.y + (a.y - from.y) * g, from.z + (a.z - from.z) * g)
     }
 
+    if (kind == EntranceKind.TUTORIAL) return spiral(seconds, anchor, nominal, liveViewer)
+
     if (seconds < orbitStartSec) {
-      val isTutorial = kind == EntranceKind.TUTORIAL
-      val phaseStart = if (isTutorial) 0f else SpatialHostConfig.REPLAY_GLIDE_S
-      val phaseDuration = if (isTutorial) SpatialHostConfig.APPROACH_S else SpatialHostConfig.REPLAY_SWIRL_S
+      val phaseStart = SpatialHostConfig.REPLAY_GLIDE_S
+      val phaseDuration = SpatialHostConfig.REPLAY_SWIRL_S
       val s = ((seconds - phaseStart) / phaseDuration).coerceIn(0f, 1f)
-      val e = ease(s)
-      val distance = if (isTutorial) {
-        SpatialHostConfig.WORKSPACE_DISTANCE_M +
-          (SpatialHostConfig.ENTRANCE_START_DISTANCE_M - SpatialHostConfig.WORKSPACE_DISTANCE_M) * (1f - e)
-      } else {
-        SpatialHostConfig.WORKSPACE_DISTANCE_M
-      }
+      val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M
       // f(s) = s * sin(pi*s) * cos(2*pi*s): f(0)=0, f'(0)=0, f(1)=0, f'(1)=-pi -> exact C¹ match into -right orbit.
       val swirlAmp = ORBIT_ENTRY_SPEED_MPS * phaseDuration / PI_F
       val sideways = swirlAmp * s * sin(PI_F * s) * cos(2f * PI_F * s)
-      val startLift = if (isTutorial) SpatialHostConfig.ENTRANCE_START_LIFT_M * (1f - e) else 0f
       val swirlLift = SpatialHostConfig.SWIRL_LIFT_M * sin(PI_F * s) * sin(2f * PI_F * s)
       return Vec3(
         nominal.x + ahead.x * distance + right.x * sideways,
-        a.y + startLift + swirlLift,
+        a.y + swirlLift,
         nominal.z + ahead.z * distance + right.z * sideways,
       )
     }
@@ -1167,6 +1317,26 @@ internal object InfieEntrance {
       center.x + dir.x * distance,
       a.y + SpatialHostConfig.ORBIT_LIFT_M * bulge,
       center.z + dir.z * distance,
+    )
+  }
+
+  /**
+   * The tutorial's single corkscrew spiral at [seconds] (see the class comment), laid out in
+   * the anchor's frame around the nominal viewer. While she turns around the viewer, the
+   * center eases toward a viewer who stepped aside and back to nominal for the landing.
+   */
+  private fun spiral(seconds: Float, anchor: PanelPlacement, nominal: Vec3, liveViewer: Vec3?): Vec3 {
+    val s = spiralProgress(seconds)
+    val shape = spiralShape(s)
+    val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+    val right = StageLayout.viewerRight(anchor.forwardToViewer)
+    val turnX = ((s - SpatialHostConfig.SPIRAL_TURN_START) / (1f - SpatialHostConfig.SPIRAL_TURN_START)).coerceIn(0f, 1f)
+    val follow = 64f * turnX * turnX * turnX * (1f - turnX) * (1f - turnX) * (1f - turnX)
+    val base = orbitCenter(nominal, liveViewer, follow)
+    return Vec3(
+      base.x + ahead.x * shape.z + right.x * shape.x,
+      anchor.position.y + shape.y,
+      base.z + ahead.z * shape.z + right.z * shape.x,
     )
   }
 

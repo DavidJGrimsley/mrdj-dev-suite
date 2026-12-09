@@ -722,156 +722,289 @@ class SpatialHostLogicTest {
     assertDir(front, HorizontalDir(behind.faceX, behind.faceZ))
   }
 
-  @Test
-  fun entranceFadesFromFarAwaySwirlsInContinuouslyOrbits360AndLandsLeft() {
-    val distance = SpatialHostConfig.WORKSPACE_DISTANCE_M
-    val anchor = PanelPlacement(Vec3(0f, 1.31f, distance), HorizontalDir(0f, -1f))
-    val viewer = StageLayout.nominalViewer(anchor)
-    val landing = StageLayout.infieLanding(anchor).position
+  /** Infie's tutorial position at [t] seconds for a still viewer at [viewer]. */
+  private fun spiralAt(anchor: PanelPlacement, viewer: Vec3?, t: Float): Vec3 =
+    InfieEntrance.stand(t, false, anchor, viewer, EntranceKind.TUTORIAL).position
 
-    // Starts far away (ENTRANCE_START_DISTANCE_M ahead of viewer), elevated, looking at viewer.
-    val start = InfieEntrance.stand(0f, false, anchor, viewer, EntranceKind.TUTORIAL)
-    val startDist = YawFollower.horizontalLength(start.position.x - viewer.x, start.position.z - viewer.z)
-    assertEquals(SpatialHostConfig.ENTRANCE_START_DISTANCE_M, startDist, 1e-3f)
-    assertEquals(anchor.position.y + SpatialHostConfig.ENTRANCE_START_LIFT_M, start.position.y, 1e-3f)
-    assertDir(HorizontalDir(0f, -1f), HorizontalDir(start.faceX, start.faceZ))
+  private fun dist3(a: Vec3, b: Vec3): Float =
+    kotlin.math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z))
+
+  private fun spiralAnchor(): PanelPlacement =
+    PanelPlacement(Vec3(0f, 1.31f, SpatialHostConfig.WORKSPACE_DISTANCE_M), HorizontalDir(0f, -1f))
+
+  @Test
+  fun tutorialEntranceIsOneLongDramaticCorkscrewFromATinyDistantGlint() {
+    val anchor = spiralAnchor()
+    val viewer = StageLayout.nominalViewer(anchor)
+    // Noticeably longer than the previous 8.4 s entrance (2.4 s approach + 5.8 s orbit + settle).
+    val flight = InfieEntrance.landedAt(EntranceKind.TUTORIAL)
+    assertTrue("flight $flight s", flight in 16.5f..18f)
+    assertEquals(InfieEntrance.SPIRAL_FLIGHT_S, flight, 0f)
+    assertTrue(InfieEntrance.duration(reducedMotion = false) >= 1.9f * 8.4f)
+
+    // Starts much further away (was 5 m), ahead and above eye level, as a small distant glint.
+    val start = spiralAt(anchor, viewer, 0f)
+    val startDist = YawFollower.horizontalLength(start.x - viewer.x, start.z - viewer.z)
+    assertTrue("start distance $startDist", startDist >= 13f)
+    val startYawDeg = abs(atan2(start.x - viewer.x, start.z - viewer.z)) * 180f / PI.toFloat()
+    assertTrue("starts near straight ahead: $startYawDeg deg", startYawDeg <= 10f)
+    assertTrue("starts above the anchor height", start.y - anchor.position.y > 0.3f)
     assertEquals("fade-approach", InfieEntrance.phase(0f, reducedMotion = false, EntranceKind.TUTORIAL))
 
-    // Approach: comes closer while swirling laterally and vertically, reaching anchor.position at ORBIT_START.
-    var maxSideways = 0f
-    var prevDist = startDist
-    for (i in 1..100) {
-      val t = SpatialHostConfig.APPROACH_S * i / 100f
-      val p = InfieEntrance.stand(t, false, anchor, viewer, EntranceKind.TUTORIAL).position
-      val alongAhead = p.z - viewer.z
-      assertTrue("approach must move monotonically closer at step $i", alongAhead <= prevDist + 1e-4f)
-      prevDist = alongAhead
-      maxSideways = maxOf(maxSideways, abs(p.x - viewer.x))
+    // She starts at 30% of her size and grows smoothly and monotonically to exactly full size.
+    assertEquals(SpatialHostConfig.ENTRANCE_START_SCALE_FACTOR, InfieEntrance.scaleFactor(0f, false, EntranceKind.TUTORIAL), 1e-6f)
+    assertTrue(SpatialHostConfig.ENTRANCE_START_SCALE_FACTOR <= 0.3f)
+    var lastScale = 0f
+    for (i in 0..1600) {
+      val t = flight * i / 1600f
+      val s = InfieEntrance.scaleFactor(t, false, EntranceKind.TUTORIAL)
+      assertTrue("scale shrank at $t", s >= lastScale - 1e-6f)
+      lastScale = s
     }
-    assertTrue("swirling approach must arc laterally, max was $maxSideways", maxSideways > 0.10f)
-    assertEquals("swirl", InfieEntrance.phase(SpatialHostConfig.INFIE_FADE_S + 0.1f, reducedMotion = false, EntranceKind.TUTORIAL))
-    assertVec(anchor.position, InfieEntrance.stand(InfieEntrance.ORBIT_START, false, anchor, viewer, EntranceKind.TUTORIAL).position)
+    assertEquals(1f, InfieEntrance.scaleFactor(flight * SpatialHostConfig.ENTRANCE_GROW_END, false, EntranceKind.TUTORIAL), 0f)
+    assertEquals(1f, InfieEntrance.scaleFactor(flight, false, EntranceKind.TUTORIAL), 0f)
+    assertEquals(1f, InfieEntrance.scaleFactor(0f, true, EntranceKind.TUTORIAL), 0f)
+    assertEquals(1f, InfieEntrance.scaleFactor(0f, false, EntranceKind.REPLAY), 0f)
 
-    // C¹ continuity check: velocity vector just before ORBIT_START matches velocity just after ORBIT_START.
-    for (kind in listOf(EntranceKind.TUTORIAL, EntranceKind.REPLAY)) {
-      val tJoin = InfieEntrance.orbitStart(kind)
-      val eps = 0.002f
-      val pPrev = InfieEntrance.stand(tJoin - eps, false, anchor, viewer, kind).position
-      val pJoin = InfieEntrance.stand(tJoin, false, anchor, viewer, kind).position
-      val pNext = InfieEntrance.stand(tJoin + eps, false, anchor, viewer, kind).position
-      val vxBefore = (pJoin.x - pPrev.x) / eps
-      val vyBefore = (pJoin.y - pPrev.y) / eps
-      val vzBefore = (pJoin.z - pPrev.z) / eps
-      val vxAfter = (pNext.x - pJoin.x) / eps
-      val vyAfter = (pNext.y - pJoin.y) / eps
-      val vzAfter = (pNext.z - pJoin.z) / eps
-      val dv = kotlin.math.sqrt(
-        (vxAfter - vxBefore) * (vxAfter - vxBefore) +
-          (vyAfter - vyBefore) * (vyAfter - vyBefore) +
-          (vzAfter - vzBefore) * (vzAfter - vzBefore),
-      )
-      assertTrue("C¹ velocity discontinuity at $kind orbit join: dv=$dv m/s", dv < 0.08f)
+    // A big standing loop far ahead (a corkscrew the viewer can see): wide side to side and up and down.
+    var maxSide = 0f
+    var minUp = Float.MAX_VALUE
+    var maxUp = -Float.MAX_VALUE
+    for (i in 0..800) {
+      val t = InfieEntrance.orbitStart(EntranceKind.TUTORIAL) * 0.6f * i / 800f
+      val p = spiralAt(anchor, viewer, t)
+      maxSide = maxOf(maxSide, abs(p.x - viewer.x))
+      minUp = minOf(minUp, p.y - anchor.position.y)
+      maxUp = maxOf(maxUp, p.y - anchor.position.y)
     }
-
-    // Shortened magical full 360-degree orbit around the viewer and on to her landing spot.
-    assertTrue("orbit should be shortened below 6.5 s", SpatialHostConfig.ORBIT_S <= 6.5f)
-    assertTrue("total entrance should be under 9 s", InfieEntrance.duration(false) < 9.0f)
-    val o = orbitPath(anchor, viewer)
-    assertEquals(false, o.wentRightFirst)
-    assertTrue("she must pass behind the viewer", o.visitedBehind)
-    assertEquals(InfieEntrance.ORBIT_SWEEP_RAD, o.unwrapped, 0.02f)
-    assertTrue("a full turn is at least 360 degrees, was ${abs(o.unwrapped) * 180f / PI.toFloat()}", abs(o.unwrapped) >= 2f * PI.toFloat())
-    assertTrue("the turn reverses: ${o.maxReverseStep}", o.maxReverseStep <= 1e-5f)
-    assertTrue("never crossed straight ahead after the full turn", o.crossedAheadFromRight)
-    assertEquals(SpatialHostConfig.INFIE_LAND_YAW_RAD, o.finalAngle, 0.5f * PI.toFloat() / 180f)
-    assertTrue("still moving ${o.lastStepMeters} m at landing", o.lastStepMeters < 0.001f)
-    // Peak linear speed stays comfortably bounded (<= 1.55 m/s at 0.92 m outer radius).
-    assertTrue("peak speed ${o.peakSpeed} m/s", o.peakSpeed <= 1.55f)
-    assertVec(landing, InfieEntrance.stand(InfieEntrance.LANDED_AT, false, anchor, viewer, EntranceKind.TUTORIAL).position)
-    assertEquals("landed", InfieEntrance.phase(InfieEntrance.LANDED_AT, reducedMotion = false, EntranceKind.TUTORIAL))
+    assertTrue("far loop side swing $maxSide m", maxSide >= 1.8f)
+    assertTrue("far loop height swing ${maxUp - minUp} m", maxUp - minUp >= 1.2f)
+    // While far away she swings well off the line of sight (a visible swirl, not a straight glide).
+    var maxOffAxisDeg = 0f
     for (i in 0..400) {
-      val t = InfieEntrance.ORBIT_START + SpatialHostConfig.ORBIT_S * i / 400
-      val p = InfieEntrance.stand(t, false, anchor, viewer, EntranceKind.TUTORIAL).position
-      val radius = YawFollower.horizontalLength(p.x - viewer.x, p.z - viewer.z)
-      assertTrue("orbit came within $radius m of the head", radius >= SpatialHostConfig.MIN_HEAD_CLEARANCE_M)
-      assertTrue(radius <= SpatialHostConfig.ORBIT_RADIUS_M + 1e-3f)
-      assertTrue(p.y - anchor.position.y <= SpatialHostConfig.ORBIT_LIFT_M + 1e-4f)
+      val p = spiralAt(anchor, viewer, InfieEntrance.orbitStart(EntranceKind.TUTORIAL) * i / 400f)
+      val ahead = p.z - viewer.z
+      if (ahead > 3f) {
+        val off = kotlin.math.sqrt((p.x - viewer.x) * (p.x - viewer.x) + (p.y - viewer.y) * (p.y - viewer.y))
+        maxOffAxisDeg = maxOf(maxOffAxisDeg, (atan2(off, ahead) * 180f / PI.toFloat()))
+      }
     }
-    val steps = 400
-
-    // A viewer who leans in toward her path still keeps the clearance.
-    val leaning = Vec3(viewer.x - 0.2f, viewer.y, viewer.z + 0.1f)
-    for (i in 0..steps) {
-      val t = InfieEntrance.ORBIT_START + SpatialHostConfig.ORBIT_S * i / steps
-      val p = InfieEntrance.stand(t, false, anchor, leaning, EntranceKind.TUTORIAL).position
-      assertTrue(YawFollower.horizontalLength(p.x - leaning.x, p.z - leaning.z) >= SpatialHostConfig.MIN_HEAD_CLEARANCE_M - 1e-4f)
-    }
-
-    // Reduced motion: at the landing spot from the first frame, still facing the viewer.
-    for (t in listOf(0f, 0.5f, 5f)) {
-      val reduced = InfieEntrance.stand(t, true, anchor, viewer, EntranceKind.TUTORIAL)
-      assertVec(landing, reduced.position)
-      assertEquals("landed", InfieEntrance.phase(t, reducedMotion = true, EntranceKind.TUTORIAL))
-    }
-    // Lost tracking: she keeps flying the nominal path and faces the nominal viewer.
-    val lost = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, null, EntranceKind.TUTORIAL)
-    val nominal = InfieEntrance.stand(InfieEntrance.ORBIT_START + 1f, false, anchor, viewer, EntranceKind.TUTORIAL)
-    assertVec(nominal.position, lost.position)
+    assertTrue("off-axis swirl while far: $maxOffAxisDeg deg", maxOffAxisDeg >= 10f)
   }
 
-  private data class OrbitPath(
-    val unwrapped: Float,
-    val wentRightFirst: Boolean?,
-    val visitedBehind: Boolean,
-    val maxReverseStep: Float,
-    val crossedAheadFromRight: Boolean,
-    val finalAngle: Float,
-    val lastStepMeters: Float,
-    val peakSpeed: Float,
-  )
-
-  /**
-   * Samples the orbit at 400 steps around a still, nominal viewer, where the angle around
-   * them is the path's own yaw. Angles are from straight ahead (+Z here), positive toward
-   * the viewer's right (-X).
-   */
-  private fun orbitPath(anchor: PanelPlacement, viewer: Vec3): OrbitPath {
-    val steps = 400
-    var unwrapped = 0f
-    var lastAngle = 0f
-    var wentRightFirst: Boolean? = null
-    var visitedBehind = false
-    var maxReverse = 0f
-    var crossedAhead = false
-    var lastStep = 0f
-    var peak = 0f
-    var last: Vec3? = null
-    val dt = SpatialHostConfig.ORBIT_S / steps
-    for (i in 0..steps) {
-      val t = InfieEntrance.ORBIT_START + dt * i
-      val p = InfieEntrance.stand(t, false, anchor, viewer, EntranceKind.TUTORIAL).position
-      val dx = p.x - viewer.x
-      val dz = p.z - viewer.z
-      val angle = atan2(-dx, dz)
-      if (i > 0) {
-        var delta = angle - lastAngle
-        if (delta > PI.toFloat()) delta -= 2f * PI.toFloat()
-        if (delta < -PI.toFloat()) delta += 2f * PI.toFloat()
-        val before = unwrapped
-        unwrapped += delta
-        if (wentRightFirst == null && abs(unwrapped) > 0.05f) wentRightFirst = unwrapped > 0f
-        // Leftward is negative: any positive step is a reversal.
-        maxReverse = maxOf(maxReverse, delta)
-        if (before > -2f * PI.toFloat() && unwrapped <= -2f * PI.toFloat()) crossedAhead = true
-        val prev = last!!
-        lastStep = YawFollower.horizontalLength(p.x - prev.x, p.z - prev.z)
-        peak = maxOf(peak, lastStep / dt)
+  @Test
+  fun tutorialSpiralHasNoSeamPauseOrDirectionChangeIntoTheFullTurnAroundTheViewer() {
+    val anchor = spiralAnchor()
+    val viewer = StageLayout.nominalViewer(anchor)
+    val flight = InfieEntrance.landedAt(EntranceKind.TUTORIAL)
+    // Sample at 90 Hz like the headset.
+    val dt = 1f / 90f
+    val n = (flight / dt).toInt()
+    var prev = spiralAt(anchor, viewer, 0f)
+    var prevV: Vec3? = null
+    var minSpeed = Float.MAX_VALUE
+    var maxAccel = 0f
+    var maxAccelNear = 0f
+    var maxTurnDegPerFrame = 0f
+    for (i in 1..n) {
+      val t = i * dt
+      val p = spiralAt(anchor, viewer, t)
+      val v = Vec3((p.x - prev.x) / dt, (p.y - prev.y) / dt, (p.z - prev.z) / dt)
+      val speed = dist3(p, prev) / dt
+      if (t < 0.95f * flight) minSpeed = minOf(minSpeed, speed)
+      val pv = prevV
+      if (pv != null) {
+        maxAccel = maxOf(maxAccel, dist3(v, pv) / dt)
+        if (YawFollower.horizontalLength(p.x - viewer.x, p.z - viewer.z) < 2f) {
+          maxAccelNear = maxOf(maxAccelNear, dist3(v, pv) / dt)
+        }
+        val pvLen = dist3(pv, Vec3(0f, 0f, 0f))
+        if (speed > 0.05f && pvLen > 0.05f) {
+          val cosA = ((v.x * pv.x + v.y * pv.y + v.z * pv.z) / (speed * pvLen)).coerceIn(-1f, 1f)
+          maxTurnDegPerFrame = maxOf(maxTurnDegPerFrame, kotlin.math.acos(cosA) * 180f / PI.toFloat())
+        }
       }
-      if (dz < -0.3f) visitedBehind = true
-      lastAngle = angle
-      last = p
+      prevV = v
+      prev = p
     }
-    return OrbitPath(unwrapped, wentRightFirst, visitedBehind, maxReverse, crossedAhead, unwrapped + 2f * PI.toFloat(), lastStep, peak)
+    // Never pauses before landing, never jerks, never snaps its heading.
+    assertTrue("slowed to $minSpeed m/s before landing", minSpeed >= 0.6f)
+    assertTrue("acceleration spike $maxAccel m/s^2", maxAccel <= 6f)
+    assertTrue("acceleration near the head $maxAccelNear m/s^2", maxAccelNear <= 2f)
+    assertTrue("heading snapped $maxTurnDegPerFrame deg in one frame", maxTurnDegPerFrame <= 2f)
+
+    // At the moment the spiral's center reaches the viewer (where the old seam was), position,
+    // velocity, heading and acceleration all carry straight through.
+    val join = InfieEntrance.orbitStart(EntranceKind.TUTORIAL)
+    val h = 1f / 90f
+    val pm2 = spiralAt(anchor, viewer, join - 2 * h)
+    val pm1 = spiralAt(anchor, viewer, join - h)
+    val p0 = spiralAt(anchor, viewer, join)
+    val pp1 = spiralAt(anchor, viewer, join + h)
+    val pp2 = spiralAt(anchor, viewer, join + 2 * h)
+    val vBefore = Vec3((p0.x - pm1.x) / h, (p0.y - pm1.y) / h, (p0.z - pm1.z) / h)
+    val vAfter = Vec3((pp1.x - p0.x) / h, (pp1.y - p0.y) / h, (pp1.z - p0.z) / h)
+    assertTrue("velocity jump at the join ${dist3(vBefore, vAfter)} m/s", dist3(vBefore, vAfter) < 0.03f)
+    val aBefore = Vec3(
+      (p0.x - 2 * pm1.x + pm2.x) / (h * h), (p0.y - 2 * pm1.y + pm2.y) / (h * h), (p0.z - 2 * pm1.z + pm2.z) / (h * h),
+    )
+    val aAfter = Vec3(
+      (pp2.x - 2 * pp1.x + p0.x) / (h * h), (pp2.y - 2 * pp1.y + p0.y) / (h * h), (pp2.z - 2 * pp1.z + p0.z) / (h * h),
+    )
+    assertTrue("acceleration jump at the join ${dist3(aBefore, aAfter)} m/s^2", dist3(aBefore, aAfter) < 0.5f)
+    val speedAtJoin = dist3(vBefore, Vec3(0f, 0f, 0f))
+    assertTrue("she is still flying briskly at the join: $speedAtJoin m/s", speedAtJoin > 0.8f)
+    assertEquals("swirl", InfieEntrance.phase(join - 0.01f, reducedMotion = false, EntranceKind.TUTORIAL))
+    assertEquals("orbit", InfieEntrance.phase(join, reducedMotion = false, EntranceKind.TUTORIAL))
+
+    // The replay's own glide/swirl into its orbit keeps its C¹ join.
+    val rJoin = InfieEntrance.orbitStart(EntranceKind.REPLAY)
+    val eps = 0.002f
+    val rPrev = InfieEntrance.stand(rJoin - eps, false, anchor, viewer, EntranceKind.REPLAY).position
+    val rJ = InfieEntrance.stand(rJoin, false, anchor, viewer, EntranceKind.REPLAY).position
+    val rNext = InfieEntrance.stand(rJoin + eps, false, anchor, viewer, EntranceKind.REPLAY).position
+    val dv = dist3(
+      Vec3((rJ.x - rPrev.x) / eps, (rJ.y - rPrev.y) / eps, (rJ.z - rPrev.z) / eps),
+      Vec3((rNext.x - rJ.x) / eps, (rNext.y - rJ.y) / eps, (rNext.z - rJ.z) / eps),
+    )
+    assertTrue("C¹ velocity discontinuity at the replay orbit join: dv=$dv m/s", dv < 0.08f)
+  }
+
+  @Test
+  fun tutorialSpiralWrapsAFullTurnAroundTheViewerAndLandsLeftAtRest() {
+    val anchor = spiralAnchor()
+    val viewer = StageLayout.nominalViewer(anchor)
+    val landing = StageLayout.infieLanding(anchor).position
+    val flight = InfieEntrance.landedAt(EntranceKind.TUTORIAL)
+    // Yaw around the viewer: 0 straight ahead (+Z here), positive toward the viewer's right (-X).
+    fun yaw(p: Vec3) = atan2(-(p.x - viewer.x), p.z - viewer.z)
+    val steps = 3200
+    val yaws = FloatArray(steps + 1)
+    val dists = FloatArray(steps + 1)
+    var unwrapped = 0f
+    var prevRaw = 0f
+    for (i in 0..steps) {
+      val p = spiralAt(anchor, viewer, flight * i / steps)
+      val a = yaw(p)
+      if (i > 0) {
+        var d = a - prevRaw
+        if (d > PI.toFloat()) d -= 2f * PI.toFloat()
+        if (d < -PI.toFloat()) d += 2f * PI.toFloat()
+        unwrapped += d
+      }
+      prevRaw = a
+      yaws[i] = unwrapped
+      dists[i] = YawFollower.horizontalLength(p.x - viewer.x, p.z - viewer.z)
+    }
+    // The final run in which she only ever turns leftward around the viewer.
+    var runStart = steps
+    while (runStart > 0 && yaws[runStart - 1] >= yaws[runStart] - 1e-6f) runStart--
+    val turned = yaws[runStart] - yaws[steps]
+    assertTrue("full turn around the viewer: ${turned * 180f / PI.toFloat()} deg", turned >= 2f * PI.toFloat() + 0.15f)
+    var visitedBehind = false
+    var visitedLeft = false
+    var visitedRight = false
+    var turnedClose = 0f
+    for (i in runStart..steps) {
+      if (i > runStart && dists[i] <= 2.5f) turnedClose += yaws[i - 1] - yaws[i]
+      if (dists[i] > 2.5f) continue
+      val wrapped = ((yaws[i] % (2f * PI.toFloat())) + 3f * PI.toFloat()) % (2f * PI.toFloat()) - PI.toFloat()
+      if (abs(wrapped) > 2.6f) visitedBehind = true
+      if (wrapped < -1.2f && wrapped > -1.9f) visitedLeft = true
+      if (wrapped > 1.2f && wrapped < 1.9f) visitedRight = true
+    }
+    assertTrue("full turn within 2.5 m: ${turnedClose * 180f / PI.toFloat()} deg", turnedClose >= 2f * PI.toFloat())
+    assertTrue("she must pass behind the viewer, close by", visitedBehind)
+    assertTrue(visitedLeft && visitedRight)
+    // The turn begins while she is still sweeping in: part of the same spiral, not a new phase.
+    assertTrue("turn begins ${dists[runStart]} m away", dists[runStart] > 2f)
+    // Once within 3 m she never turns back (no swoop or hairpin before the turn).
+    for (i in 1..steps) {
+      if (dists[i] < 3f) assertTrue("turned back near the viewer at sample $i", yaws[i] - yaws[i - 1] <= 1e-3f)
+    }
+    // Lands exactly at her spot, 15 degrees left of center, at rest.
+    assertVec(landing, spiralAt(anchor, viewer, flight))
+    assertEquals(SpatialHostConfig.INFIE_LAND_YAW_RAD, yaw(spiralAt(anchor, viewer, flight)), 1e-3f)
+    val last = dist3(spiralAt(anchor, viewer, flight), spiralAt(anchor, viewer, flight - 1f / 90f)) * 90f
+    assertTrue("still moving $last m/s at landing", last < 0.05f)
+    assertEquals("landed", InfieEntrance.phase(flight, reducedMotion = false, EntranceKind.TUTORIAL))
+    assertVec(landing, spiralAt(anchor, viewer, flight + 3f))
+  }
+
+  @Test
+  fun tutorialSpiralKeepsHeadClearanceComfortableSpeedsAndHeightsAndFollowsRecenter() {
+    val anchor = spiralAnchor()
+    val viewer = StageLayout.nominalViewer(anchor)
+    val flight = InfieEntrance.landedAt(EntranceKind.TUTORIAL)
+    val dt = 1f / 90f
+    val n = (flight / dt).toInt()
+    var prev = spiralAt(anchor, viewer, 0f)
+    var minClear = Float.MAX_VALUE
+    var peak = 0f
+    var peakNear = 0f
+    var peakSeenDegPerS = 0f
+    for (i in 1..n) {
+      val p = spiralAt(anchor, viewer, i * dt)
+      val d = YawFollower.horizontalLength(p.x - viewer.x, p.z - viewer.z)
+      minClear = minOf(minClear, d)
+      val speed = dist3(p, prev) / dt
+      peak = maxOf(peak, speed)
+      if (d < 1.6f) {
+        peakNear = maxOf(peakNear, speed)
+        assertTrue("swoops ${p.y - anchor.position.y} m vertically near the head", abs(p.y - anchor.position.y) <= 0.25f)
+      }
+      val up = p.y - anchor.position.y
+      assertTrue("too low: $up", up >= -0.6f)
+      assertTrue("too high: $up", up <= 1.7f)
+      val a = Vec3(prev.x - viewer.x, prev.y - viewer.y, prev.z - viewer.z)
+      val b = Vec3(p.x - viewer.x, p.y - viewer.y, p.z - viewer.z)
+      val la = dist3(a, Vec3(0f, 0f, 0f))
+      val lb = dist3(b, Vec3(0f, 0f, 0f))
+      val cosA = ((a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb)).coerceIn(-1f, 1f)
+      peakSeenDegPerS = maxOf(peakSeenDegPerS, kotlin.math.acos(cosA) * 180f / PI.toFloat() / dt)
+      prev = p
+    }
+    assertTrue("came within $minClear m of the nominal head", minClear >= 0.7f)
+    assertTrue("near-head speed $peakNear m/s", peakNear <= 1.55f)
+    assertTrue("peak speed $peak m/s", peak <= 3.6f)
+    assertTrue("sweeps across the view at $peakSeenDegPerS deg/s", peakSeenDegPerS <= 80f)
+
+    // A viewer who leans or steps toward her path still keeps the head clearance.
+    for (leaning in listOf(Vec3(viewer.x - 0.2f, viewer.y, viewer.z + 0.1f), Vec3(viewer.x + 0.3f, viewer.y, viewer.z - 0.3f))) {
+      for (i in 0..1600) {
+        val p = spiralAt(anchor, leaning, flight * i / 1600f)
+        assertTrue(YawFollower.horizontalLength(p.x - leaning.x, p.z - leaning.z) >= SpatialHostConfig.MIN_HEAD_CLEARANCE_M - 1e-4f)
+      }
+    }
+    // Lost tracking: she keeps flying the nominal path.
+    for (t in listOf(2f, 9f, 12f)) assertVec(spiralAt(anchor, viewer, t), spiralAt(anchor, null, t))
+
+    // Recenter: the whole spiral is laid out in the (re-aimed) anchor's frame.
+    val turned = PanelPlacement(Vec3(2f, 1.31f, -1f), HorizontalDir(1f, 0f))
+    val turnedViewer = StageLayout.nominalViewer(turned)
+    for (t in listOf(0f, 3f, 7f, 9f, 13f, 16f)) {
+      fun local(a: PanelPlacement, v: Vec3, p: Vec3): Vec3 {
+        val ahead = HorizontalDir(-a.forwardToViewer.x, -a.forwardToViewer.z)
+        val right = StageLayout.viewerRight(a.forwardToViewer)
+        val dx = p.x - v.x
+        val dz = p.z - v.z
+        return Vec3(dx * right.x + dz * right.z, p.y - a.position.y, dx * ahead.x + dz * ahead.z)
+      }
+      val p1 = local(anchor, viewer, spiralAt(anchor, viewer, t))
+      val p2 = local(turned, turnedViewer, spiralAt(turned, turnedViewer, t))
+      assertEquals(p1.x, p2.x, 1e-3f)
+      assertEquals(p1.y, p2.y, 1e-3f)
+      assertEquals(p1.z, p2.z, 1e-3f)
+    }
+
+    // Reduced motion: at the landing spot from the first frame, full size, no fade.
+    val landing = StageLayout.infieLanding(anchor).position
+    for (t in listOf(0f, 0.5f, 5f)) {
+      assertVec(landing, InfieEntrance.stand(t, true, anchor, viewer, EntranceKind.TUTORIAL).position)
+      assertEquals("landed", InfieEntrance.phase(t, reducedMotion = true, EntranceKind.TUTORIAL))
+      assertEquals(1f, InfieEntrance.scaleFactor(t, true, EntranceKind.TUTORIAL), 0f)
+    }
+    assertEquals(SpatialHostConfig.REDUCED_ENTRANCE_S, InfieEntrance.duration(reducedMotion = true), 0f)
   }
 
   /**

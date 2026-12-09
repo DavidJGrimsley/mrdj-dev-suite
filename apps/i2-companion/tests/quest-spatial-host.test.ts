@@ -528,11 +528,28 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode\)/);
   assert.doesNotMatch(activity, /enum class Layout\b/);
   assert.match(logic, /fun flies\(reducedMotion: Boolean\): Boolean = !reducedMotion/);
-  // Far-away swirling approach joined C¹ continuously into a shortened full 360-degree orbit.
-  assert.match(logic, /const val ENTRANCE_START_DISTANCE_M = 5\.0f/);
+  // Tutorial: one long continuous corkscrew spiral from a tiny distant glint into a full turn
+  // around the viewer (no stitched approach/orbit seam). Replay keeps its glide, swirl, and orbit.
+  assert.match(
+    logic,
+    /val SPIRAL_FLIGHT_S: Float = spiralTimes\[SPIRAL_TABLE_STEPS\]\.toFloat\(\)/
+  );
+  assert.match(logic, /const val SPIRAL_START_DISTANCE_M = 13\.0f/);
+  assert.match(logic, /const val ENTRANCE_START_SCALE_FACTOR = 0\.3f/);
+  assert.match(
+    logic,
+    /if \(kind == EntranceKind\.TUTORIAL\) return spiral\(seconds, anchor, nominal, liveViewer\)/
+  );
+  assert.doesNotMatch(logic, /APPROACH_S|ENTRANCE_START_DISTANCE_M|ENTRANCE_START_LIFT_M/);
   assert.match(logic, /val ORBIT_SWEEP_RAD = -2f \* PI_F \+ SpatialHostConfig\.INFIE_LAND_YAW_RAD/);
   assert.match(logic, /const val ORBIT_S = 5\.8f/);
   assert.match(logic, /const val MIN_HEAD_CLEARANCE_M = /);
+  // Her size follows the entrance growth; reduced motion keeps her full size at the landing spot.
+  assert.match(
+    activity,
+    /InfieEntrance\.scaleFactor\(session\.entranceSeconds, reduced, session\.entranceKind\)/
+  );
+  assert.match(activity, /setInfieScale\(SpatialHostConfig\.INFIE_SCALE \* growth\)/);
   // Every sign-in starts normal flow (replay = false); stored completion is never conflated with replay.
   assert.match(logic, /var mode: ExperienceMode = ExperienceMode\.MEET_INFIE\r?\n/);
   assert.match(logic, /var replay: Boolean = false\r?\n/);
