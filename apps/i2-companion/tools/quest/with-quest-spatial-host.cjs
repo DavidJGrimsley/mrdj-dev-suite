@@ -2,7 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { withAppBuildGradle, withFinalizedMod } = require('expo/config-plugins');
 
-const SPATIAL_HOST_PANEL_ID_ITEM = '<item name="spatial_host_panel" type="id" />';
+// The main sign-in panel, floating messages panel, and centered curved control bar.
+const SPATIAL_HOST_PANEL_IDS = ['spatial_host_panel', 'spatial_host_messages', 'spatial_host_controls'];
+const idItem = (name) => `<item name="${name}" type="id" />`;
 const META_SPATIAL_SDK_DEP = 'implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")';
 const SPATIAL_HOST_JUNIT_DEP = 'testSpatialhostImplementation("junit:junit:4.13.2")';
 const SPATIAL_HOST_JSON_DEP = 'testSpatialhostImplementation("org.json:json:20180813")';
@@ -24,9 +26,12 @@ tasks.register('syncSpatialHostAssets') {
     def spatialPanelOutRoot = file("$buildDir/generated/spatialPanelAssets/spatialhost")
     def spatialPanelOut = new File(spatialPanelOutRoot, "spatial-panel")
     def legacyPanelOut = file("$projectDir/src/spatialhost/assets/spatial-panel")
+    def infieDir = file("$projectRoot/assets/infie")
+    def infieOut = new File(spatialPanelOutRoot, "infie")
     def spatialJniOut = file("$buildDir/generated/spatialJniLibs/spatialhost")
     def spatialAarFiles = configurations.spatialSdkAar
     inputs.dir(panelBundle).optional()
+    inputs.dir(infieDir).optional()
     inputs.files(spatialAarFiles)
     outputs.dir(spatialPanelOutRoot)
     outputs.dir(spatialJniOut)
@@ -39,6 +44,16 @@ tasks.register('syncSpatialHostAssets') {
         copy {
             from(panelBundle)
             into(spatialPanelOut)
+        }
+        if (!new File(infieDir, 'infie-mist.glb').isFile()) {
+            throw new GradleException('Meet Infie needs assets/infie/infie-mist.glb.')
+        }
+        // Outside spatial-panel/, so the WebView asset loader never serves the model.
+        delete(infieOut)
+        copy {
+            from(infieDir)
+            into(infieOut)
+            include("infie-mist.glb")
         }
         copy {
             from(zipTree(spatialAarFiles.singleFile)) {
@@ -190,21 +205,23 @@ function patchMainApplicationSource(source) {
 function ensureSpatialHostIdsXml(idsXmlPath) {
   fs.mkdirSync(path.dirname(idsXmlPath), { recursive: true });
   if (!fs.existsSync(idsXmlPath)) {
+    const items = SPATIAL_HOST_PANEL_IDS.map((name) => `    ${idItem(name)}\n`).join('');
     fs.writeFileSync(
       idsXmlPath,
-      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    ${SPATIAL_HOST_PANEL_ID_ITEM}\n</resources>\n`,
+      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${items}</resources>\n`,
       'utf8',
     );
     return;
   }
-  const current = fs.readFileSync(idsXmlPath, 'utf8');
-  if (!current.includes('name="spatial_host_panel"')) {
-    fs.writeFileSync(
-      idsXmlPath,
-      current.replace(/<\/resources>/, `    ${SPATIAL_HOST_PANEL_ID_ITEM}\n</resources>`),
-      'utf8',
-    );
+  let current = fs.readFileSync(idsXmlPath, 'utf8');
+  let changed = false;
+  for (const name of SPATIAL_HOST_PANEL_IDS) {
+    if (!current.includes(`name="${name}"`)) {
+      current = current.replace(/<\/resources>/, `    ${idItem(name)}\n</resources>`);
+      changed = true;
+    }
   }
+  if (changed) fs.writeFileSync(idsXmlPath, current, 'utf8');
 }
 
 function installFiles(projectRoot, androidRoot, packageName) {
@@ -216,7 +233,7 @@ function installFiles(projectRoot, androidRoot, packageName) {
   const testJavaDir = path.join(testTarget, 'java', ...packagePath);
   fs.mkdirSync(javaDir, { recursive: true });
   fs.mkdirSync(testJavaDir, { recursive: true });
-  for (const fileName of ['SpatialHostActivity.kt', 'SpatialHostLogic.kt']) {
+  for (const fileName of ['SpatialHostActivity.kt', 'SpatialHostLogic.kt', 'SpatialHostSystems.kt']) {
     const kotlin = fs.readFileSync(path.join(source, fileName), 'utf8');
     fs.writeFileSync(path.join(javaDir, fileName), kotlin.replace(/^package .+$/m, `package ${packageName}`));
   }

@@ -32,9 +32,9 @@ test('review follow-up source contracts for R01-R15', () => {
   assert.equal(constArrayLength(ledger, 'B17_EXPLANATIONS'), 3)
   assert.equal(constArrayLength(ledger, 'B19_LINES'), 1)
   assert.match(ledger, /These forms boost your level while you work/)
-  assert.match(ledger, /my creator is grateful to the open-source and free-education communities that made it possible/)
-  assert.match(ledger, /The number of open Sessions without submitted forms depends on your level and plan/)
-  assert.match(ledger, /apps in your VR headset/)
+  assert.match(ledger, /my creator is grateful to the open-source and free-education communities\./)
+  assert.match(ledger, /How many open Sessions you can leave unsubmitted depends on your level and plan\./)
+  assert.match(ledger, /you can open your environments on mobile, the website, or in VR\./)
   assert.match(stage, /I can work with multiple projects at once/)
   assert.match(stage, /data-name="OnboardingMessageScroller"/)
   assert.match(stage, /data-name="OnboardingRightMargin"/)
@@ -98,7 +98,7 @@ test('diagnosed corrections: R01, R04, R10, R14, R15', () => {
   assert.match(app, /sim\.web\.kind === "none"\s*\?\s*\(\s*<div className="h-full w-full"><SimulatorUnavailable/)
 
   // Keep the conversation directly below Infie, rather than pushed to the bottom.
-  const scrollerBlock = stage.slice(stage.indexOf('data-name="OnboardingMessageScroller"'), stage.indexOf('data-name="OnboardingMessageScroller"') + 200)
+  const scrollerBlock = stage.match(/<div\b[^>]*\bdata-name="OnboardingMessageScroller"[^>]*>/)?.[0] ?? ''
   assert.doesNotMatch(scrollerBlock, /justify-end|mt-auto/)
   assert.match(scrollerBlock, /overflow-y-auto/)
   assert.match(stage, /break-words shrink-0/)
