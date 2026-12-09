@@ -959,7 +959,6 @@ function SpatialPanel() {
   const lastStage = useRef<SessionStage | null>(null);
   const lastMode = useRef<string | null>(null);
   const lastStepId = useRef<string | null>(null);
-  received.current = state !== null;
 
   const stage: SessionStage = state?.session.stage ?? "sign-in";
   const signedIn = stage !== "sign-in";
@@ -1044,6 +1043,7 @@ function SpatialPanel() {
         }
 
         setSignInPending(false);
+        received.current = true;
         setState(snapshot);
         setLastSnapshotAt(Date.now());
         setError(false);
