@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -288,6 +289,123 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
   }
 });
 
+test('mist secondary motion preserves supplied assets, authored Idle and phone/legacy model paths', () => {
+  const originalHashes: Record<string, string> = {
+    'infie-mist.glb': 'a1448ea483302fc32a9a58f6d6a8863b05483d5c103bb5c67556b79d9f8273b4',
+    'infie-controller.glb': 'b1c688bf77a098f93320fa596e82af5ed652dc2e85dccfb123a8b1b761a48799',
+    'infie_compile_realtime.glb':
+      '36f8518951aa47820a97803f2637afa77a736677988f9a923b22312e7283979a',
+    'infie_glyph_realtime.glb': 'bc8ffaa0107bbb78d674247803652a2955c1c63639e931f0b9e38b10ead10f54',
+    'infie_surge_realtime.glb': 'a441997d58318b04d6ea3a48ed2c553995387c9a8b54d8d12941d67583b7ace6',
+  };
+  for (const [name, hash] of Object.entries(originalHashes)) {
+    const binary = fs.readFileSync(path.join(process.cwd(), 'assets/infie', name));
+    assert.equal(createHash('sha256').update(binary).digest('hex'), hash, name);
+  }
+  const binary = fs.readFileSync(path.join(process.cwd(), 'assets/infie/infie-mist.glb'));
+  const gltf = JSON.parse(binary.subarray(20, 20 + binary.readUInt32LE(12)).toString());
+  assert.equal(gltf.nodes.length, 16);
+  assert.equal(gltf.meshes.length, 11);
+  assert.equal(gltf.skins?.length ?? 0, 0);
+  assert.equal(gltf.animations[0].name, 'Idle');
+  assert.equal(gltf.materials.length, 4);
+  assert.equal(
+    gltf.materials.find((m: { name: string }) => m.name === 'GLB_Tail').alphaMode,
+    'BLEND'
+  );
+  assert.equal(gltf.images[0].name, 'Infie_MistOpacity');
+  assert.equal(gltf.images[0].mimeType, 'image/png');
+  const parent = gltf.nodes.find((n: { name: string }) => n.name === 'Tail_Control');
+  for (let i = 1; i <= 5; i++) {
+    const index = gltf.nodes.findIndex((n: { name: string }) => n.name === `Tail_Wisp_${i}`);
+    const node = gltf.nodes[index];
+    assert.ok(parent.children.includes(index));
+    assert.deepEqual(node.rotation ?? [0, 0, 0, 1], [0, 0, 0, 1]);
+    assert.deepEqual(node.scale ?? [1, 1, 1], [1, 1, 1]);
+    assert.deepEqual(node.translation ?? [0, 0, 0], [0, 0, 0]);
+    const channels = gltf.animations[0].channels.filter(
+      (c: { target: { node: number } }) => c.target.node === index
+    );
+    assert.deepEqual(
+      channels.map((c: { target: { path: string } }) => c.target.path),
+      ['weights']
+    );
+    assert.ok(
+      gltf.meshes[node.mesh].primitives.every((p: { targets: unknown[] }) => p.targets.length > 0)
+    );
+  }
+  const phoneAssets = fs.readFileSync(
+    path.join(process.cwd(), 'src/features/infie/infie-assets.ts'),
+    'utf8'
+  );
+  assert.match(phoneAssets, /assets\/infie\/infie-mist\.glb/);
+});
+
+test('native mist writes the real five GLB nodes after animation using synchronized placement and explicit lifecycle rebasing', () => {
+  const activity = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
+    'utf8'
+  );
+  const logic = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostLogic.kt'),
+    'utf8'
+  );
+  const start = activity.indexOf('private fun updateMistTrail()');
+  const end = activity.indexOf('private fun isContinueButtonPressed()', start);
+  const mist = activity.slice(start, end);
+  assert.match(activity, /systemManager\.registerSystem\(mistTrailSystem\)/);
+  assert.match(activity, /SystemDependencyConfig\(FaceUserSystem::class, false\)/);
+  assert.match(activity, /SystemDependencyConfig\(TickAnimationSystem::class, false\)/);
+  assert.match(activity, /SystemDependencyConfig\(SceneUpdateTickTimeSystem::class, false\)/);
+  assert.match(activity, /renderedInfieMotionFrame = pendingInfieMotionFrame\s+applyLayout\(dt\)/);
+  assert.match(
+    activity,
+    /Pose\(pose\.t\.copy\(\), pose\.q\.copy\(\)\), infieAppliedScale, dtSeconds/
+  );
+  assert.match(activity, /updateInfie\(viewer, viewerIsTracked\(viewer\), dt\)/);
+  assert.match(activity, /placementEpoch\.incrementAndGet\(\)/);
+  assert.match(activity, /setStageAnchor\(placement\)/);
+  assert.match(activity, /setStageAnchor\(StageLayout\.reaim\(/);
+  assert.match(
+    activity,
+    /synchronized\(anchorMotionLock\) \{\s+stageAnchor = placement\s+placementEpoch\.incrementAndGet\(\)/
+  );
+  assert.match(
+    activity,
+    /val \(anchor, epoch\) = synchronized\(anchorMotionLock\) \{ stageAnchor to placementEpoch\.get\(\) \}/
+  );
+  assert.match(activity, /session\.startReplayEntrance\(\)\s+mistResetSample\.set\(true\)/);
+  assert.match(activity, /fun resetTimer\(\) \{\s+lastNanos = 0L\s+mistResetSample\.set\(true\)/);
+  assert.doesNotMatch(activity, /infieClockStart/);
+  assert.match(activity, /InfieMistMotion\.NODE_NAMES\.map \{ obj\.getNodeIndex\(it\) \}/);
+  assert.match(mist, /getNodeGlobalMatrix\(rig\.parent\)/);
+  assert.match(mist, /matrix\.decompose\(\)/);
+  assert.match(mist, /frame\.pose\.t \+ frame\.pose\.q \* \(parentPose\.t \* frame\.scale\)/);
+  assert.match(mist, /frame\.pose\.q \* parentPose\.q/);
+  assert.match(mist, /mistMotion\.step\(/);
+  assert.match(mist, /mistMotion\.rotations\(parent\.inverse\(\)\)/);
+  assert.match(
+    mist,
+    /setLocalNodeTransformsBatch\(rig\.nodes, rotations, SceneObject\.TRANSFORM_ROTATION\)/
+  );
+  assert.match(
+    activity,
+    /setLocalNodeTransformsBatch\(rig\.nodes, mistIdentity, SceneObject\.TRANSFORM_ROTATION\)/
+  );
+  assert.doesNotMatch(activity, /TRANSFORM_RESET_UNSPECIFIED/);
+  assert.doesNotMatch(mist, /\.materials|setAlbedoColor|setScale|setPosition|setRotationQuat/);
+  assert.match(mist, /restoreMist\(rig\)/);
+  assert.match(mist, /infie_mist_unavailable/);
+  assert.match(mist, /readBackErrorDeg=/);
+  assert.match(logic, /const val TUTORIAL_ENTRANCE_MAX_S = 15f/);
+  const css = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/panel.css'),
+    'utf8'
+  );
+  assert.match(css, /animation: lesson-reveal 0\.5s ease-out both/);
+  assert.match(logic, /const val INFIE_SCALE = 0\.05f/);
+});
+
 test('spatial host message contract accepts only allowlisted panel messages and home snapshots with onboarding state', () => {
   assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'panel.ready' })), {
     version: 1,
@@ -534,7 +652,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     logic,
     /val SPIRAL_FLIGHT_S: Float = spiralTimes\[SPIRAL_TABLE_STEPS\]\.toFloat\(\)/
   );
-  assert.match(logic, /const val SPIRAL_START_DISTANCE_M = 13\.0f/);
+  assert.match(logic, /const val SPIRAL_START_DISTANCE_M = 11\.5f/);
   assert.match(logic, /const val ENTRANCE_START_SCALE_FACTOR = 0\.3f/);
   assert.match(
     logic,

@@ -733,19 +733,22 @@ class SpatialHostLogicTest {
     PanelPlacement(Vec3(0f, 1.31f, SpatialHostConfig.WORKSPACE_DISTANCE_M), HorizontalDir(0f, -1f))
 
   @Test
-  fun tutorialEntranceIsOneLongDramaticCorkscrewFromATinyDistantGlint() {
+  fun tutorialEntranceKeepsTheDramaticCorkscrewWithinFifteenSeconds() {
     val anchor = spiralAnchor()
     val viewer = StageLayout.nominalViewer(anchor)
-    // Noticeably longer than the previous 8.4 s entrance (2.4 s approach + 5.8 s orbit + settle).
+    // Retain the wide continuous swirl and full orbit, with the actual settle inside the cap.
     val flight = InfieEntrance.landedAt(EntranceKind.TUTORIAL)
-    assertTrue("flight $flight s", flight in 16.5f..18f)
+    assertTrue("flight $flight s", flight in 13.5f..14.8f)
     assertEquals(InfieEntrance.SPIRAL_FLIGHT_S, flight, 0f)
-    assertTrue(InfieEntrance.duration(reducedMotion = false) >= 1.9f * 8.4f)
+    assertTrue(InfieEntrance.duration(reducedMotion = false) <= SpatialHostConfig.TUTORIAL_ENTRANCE_MAX_S)
+    // Also leave room for the unchanged 0.5s lesson reveal and one normal 72Hz tick.
+    assertTrue(InfieEntrance.duration(false) + 0.5f + 1f / 72f <= SpatialHostConfig.TUTORIAL_ENTRANCE_MAX_S)
+    println("entrance_timing flight=$flight settle=${SpatialHostConfig.LAND_SETTLE_S} total=${InfieEntrance.duration(false)}")
 
     // Starts much further away (was 5 m), ahead and above eye level, as a small distant glint.
     val start = spiralAt(anchor, viewer, 0f)
     val startDist = YawFollower.horizontalLength(start.x - viewer.x, start.z - viewer.z)
-    assertTrue("start distance $startDist", startDist >= 13f)
+    assertTrue("start distance $startDist", startDist >= 11f)
     val startYawDeg = abs(atan2(start.x - viewer.x, start.z - viewer.z)) * 180f / PI.toFloat()
     assertTrue("starts near straight ahead: $startYawDeg deg", startYawDeg <= 10f)
     assertTrue("starts above the anchor height", start.y - anchor.position.y > 0.3f)
@@ -1202,6 +1205,229 @@ class SpatialHostLogicTest {
     assertTrue(never.waited)
     assertEquals(flight + SpatialHostConfig.LESSON_SURFACE_WAIT_MAX_S, never.readyAt, 2f / 72f)
     assertEquals(HostLayout.LESSON, never.layoutAfter)
+  }
+
+  @Test
+  fun actualHostClockReachesTheLessonUnderFifteenSecondsIncludingSettle() {
+    for (deltas in listOf(listOf(1f / 72f), listOf(1f / 90f), listOf(0f, 0.012f, 0.016f, 0.5f, 0.009f, 0.018f))) {
+      val session = HostSession()
+      assertTrue(session.signIn("dev@i2.app", "password"))
+      var active = 0f
+      var wall = 0f
+      var ticks = 0
+      while (!session.isReady()) {
+        val dt = deltas[ticks++ % deltas.size]
+        wall += dt
+        active += dt.coerceIn(0f, 0.1f)
+        session.tick(dt, false, lessonSurfaceReady = true)
+        assertTrue(ticks < 5000)
+      }
+      assertEquals(active, session.entranceSeconds, 0.001f)
+      assertTrue("actual active ready time ${session.entranceSeconds}", session.entranceSeconds <= 15f)
+      assertTrue(session.entranceSeconds >= InfieEntrance.landedAt(EntranceKind.TUTORIAL) + SpatialHostConfig.LAND_SETTLE_S)
+      assertEquals(HostLayout.LESSON, HostLayout.of(session.stage, true))
+      if (deltas.contains(0.5f)) assertTrue("hitches are wall time, not extra animation time", wall > active)
+    }
+  }
+
+  @Test
+  fun everyEntranceJoinAndIdleArrivalHasContinuousPositionAndVelocity() {
+    val anchor = spiralAnchor()
+    val viewer = StageLayout.nominalViewer(anchor)
+    val h = 0.002f
+    for (kind in EntranceKind.entries) {
+      val duration = InfieEntrance.duration(false, kind)
+      fun at(t: Float): Vec3 {
+        if (t <= duration) return InfieEntrance.stand(t, false, anchor, viewer, kind).position
+        val landing = StageLayout.infieLanding(anchor)
+        return InfiePlacementCalculator.stand(landing.position, landing.forwardToViewer, InfiePlacementCalculator.bob(t - duration, false), viewer).position
+      }
+      val joins = if (kind == EntranceKind.TUTORIAL) {
+        listOf(SpatialHostConfig.INFIE_FADE_S, InfieEntrance.orbitStart(kind), InfieEntrance.landedAt(kind), duration)
+      } else {
+        listOf(SpatialHostConfig.REPLAY_GLIDE_S, InfieEntrance.orbitStart(kind), InfieEntrance.landedAt(kind), duration)
+      }
+      for (join in joins) {
+        val a = at(join - h); val b = at(join); val c = at(join + h)
+        assertTrue("$kind position seam at $join", dist3(a, c) < 0.015f)
+        val before = Vec3((b.x - a.x) / h, (b.y - a.y) / h, (b.z - a.z) / h)
+        val after = Vec3((c.x - b.x) / h, (c.y - b.y) / h, (c.z - b.z) / h)
+        assertTrue("$kind velocity seam at $join: ${dist3(before, after)}", dist3(before, after) < 0.08f)
+      }
+    }
+    assertTrue("idle starts at rest", abs(InfiePlacementCalculator.bob(h, false) / h) < 1e-5f)
+    assertEquals(SpatialHostConfig.INFIE_BOB_AMPLITUDE_M, InfiePlacementCalculator.bob(1.5f, false), 1e-6f)
+  }
+
+  private fun packedMist(q: FloatArray, index: Int = 0) = MistRotation(q[index * 4], q[index * 4 + 1], q[index * 4 + 2], q[index * 4 + 3])
+  private fun yawRotation(angle: Float) = MistRotation(cos(angle / 2), 0f, sin(angle / 2), 0f)
+  private fun mistFrame(epoch: Long = 0, yaw: Float = 0f, tracked: Boolean = true) =
+    InfieMistMotion.Frame(epoch, HorizontalDir(sin(yaw), cos(yaw)), tracked)
+  private fun mistAngle(q: MistRotation) = 2f * kotlin.math.acos(q.w.coerceIn(-1f, 1f))
+
+  @Test
+  fun installedSdkQuaternionAndMatrixDecompositionMatchTheMistFrameConvention() {
+    for (dir in listOf(Vec3(1f, 0f, 0f), Vec3(-1f, 0f, 0f), Vec3(0f, 0f, 1f), Vec3(0f, 0f, -1f))) {
+      val entity = com.meta.spatial.core.Quaternion.fromDirection(dir.x, dir.y, dir.z).normalize()
+      val forward = entity * com.meta.spatial.core.Vector3(0f, 0f, 1f)
+      assertVec(dir, Vec3(forward.x, forward.y, forward.z))
+      val authored = com.meta.spatial.core.Quaternion(0.9993167f, -0.01505303f, -0.02293807f, 0.02476855f).normalize()
+      val decomposed = authored.toRotationMatrix44().decompose().first.q
+      val sdkInverse = (entity * decomposed).normalize().inverse()
+      val pureInverse = MistRotation(sdkInverse.w, sdkInverse.x, sdkInverse.y, sdkInverse.z)
+      for (v in listOf(Vec3(1f, -0.3f, 2f), Vec3(-2f, 1f, -1f), Vec3(0f, -1f, 0f))) {
+        val expected = sdkInverse * com.meta.spatial.core.Vector3(v.x, v.y, v.z)
+        assertVec(Vec3(expected.x, expected.y, expected.z), pureInverse.rotate(v))
+      }
+    }
+  }
+
+  @Test
+  fun mistUsesRealSpeedAndWorldDirectionThroughRotatedAnimatedParentFrames() {
+    val dt = 1f / 90f
+    val authoredRoot = MistRotation(0.9998327f, 0.00471573f, -0.00256473f, -0.01748726f)
+    val authoredTail = MistRotation(0.9993167f, -0.01505303f, -0.02293807f, 0.02476855f)
+    for (yaw in listOf(0f, 0.5f * PI.toFloat(), PI.toFloat(), 1.5f * PI.toFloat())) {
+      for (heading in 0..7) {
+        val a = heading * PI.toFloat() / 4f
+        val velocity = Vec3(sin(a) * 1.05f, 0.2f, cos(a) * 1.05f)
+        val motion = InfieMistMotion()
+        for (i in 0..180) motion.step(Vec3(velocity.x * i * dt, velocity.y * i * dt, velocity.z * i * dt), dt, mistFrame(), false)
+        val parent = yawRotation(yaw) * authoredRoot * authoredTail
+        val packed = motion.rotations(parent.inverse())
+        assertEquals(20, packed.size)
+        val rest = parent.rotate(Vec3(0f, -0.1225f, 0f))
+        val tip = parent.rotate(packedMist(packed).rotate(Vec3(0f, -0.1225f, 0f)))
+        val deflection = Vec3(tip.x - rest.x, tip.y - rest.y, tip.z - rest.z)
+        assertTrue("must visibly trail measured movement at yaw=$yaw heading=$heading", -(deflection.x * velocity.x + deflection.y * velocity.y + deflection.z * velocity.z) > 0.025f)
+        assertTrue(mistAngle(packedMist(packed)) <= InfieMistMotion.MAX_TILT_RAD + 1e-5f)
+      }
+    }
+    fun atSpeed(speed: Float): MistRotation {
+      val motion = InfieMistMotion()
+      for (i in 0..180) motion.step(Vec3(speed * i * dt, 0f, 0f), dt, mistFrame(), false)
+      return packedMist(motion.rotations(MistRotation.IDENTITY))
+    }
+    val near = atSpeed(1.05f); val far = atSpeed(2.1f)
+    assertTrue("ordinary entrance speeds must look different", mistAngle(far) - mistAngle(near) > 0.1f)
+    assertTrue("near tail tip displacement is visible at original scale", abs(near.rotate(Vec3(0f, -0.1225f, 0f)).x) > 0.05f)
+    // Independent convention check: a +90deg yaw maps local +Z to world +X.
+    assertVec(Vec3(1f, 0f, 0f), yawRotation(PI.toFloat() / 2).rotate(Vec3(0f, 0f, 1f)))
+  }
+
+  @Test
+  fun mistRespondsToSignedVerticalSpeedWithoutAFlipOrInventedAxialDirection() {
+    val up = InfieMistMotion.rotationForLag(Vec3(-1f, -1f, 0f))
+    val level = InfieMistMotion.rotationForLag(Vec3(-1f, 0f, 0f))
+    val down = InfieMistMotion.rotationForLag(Vec3(-1f, 1f, 0f))
+    assertTrue(mistAngle(up) < mistAngle(level) && mistAngle(level) < mistAngle(down))
+    for (y in listOf(-10f, -1f, 0f, 1f, 10f)) {
+      assertEquals(MistRotation.IDENTITY, InfieMistMotion.rotationForLag(Vec3(0f, y, 0f)))
+      val q = InfieMistMotion.rotationForLag(Vec3(1e-7f, y, -1e-7f))
+      assertTrue(listOf(q.w, q.x, q.y, q.z).all { it.isFinite() })
+      assertTrue(mistAngle(q) < 0.001f)
+    }
+  }
+
+  @Test
+  fun mistLagsAReversalFansTheWispsAndSettlesToExactAuthoredIdle() {
+    val motion = InfieMistMotion()
+    val dt = 1f / 90f
+    var x = 0f
+    motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
+    repeat(12) { x += 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
+    val fan = motion.rotations(MistRotation.IDENTITY)
+    assertTrue("staggered wisps must visibly lag by different amounts", mistAngle(packedMist(fan, 0)) - mistAngle(packedMist(fan, 4)) > 0.04f)
+    repeat(90) { x += 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
+    val old = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
+    x -= 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
+    val first = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
+    assertTrue("no instant direction flip", old.x < -0.5f && first.x < -0.5f)
+    repeat(90) { x -= 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
+    assertTrue(packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f)).x > 0.5f)
+    motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
+    assertFalse("settle cannot snap to idle on stop", motion.isAtRest)
+    repeat(180) { motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
+    assertTrue(motion.isAtRest)
+    for (i in 0..4) assertEquals(MistRotation.IDENTITY, packedMist(motion.rotations(MistRotation.IDENTITY), i))
+  }
+
+  @Test
+  fun mistPauseRecenterRecoveryTrackingReplayAndReducedMotionDoNotCreateImpulses() {
+    val motion = InfieMistMotion()
+    val dt = 1f / 90f
+    var p = Vec3(0f, 0f, 0f)
+    repeat(90) { p = Vec3(p.x + dt, 0f, 0f); motion.step(p, dt, mistFrame(), false) }
+    val before = motion.rotations(MistRotation.IDENTITY)
+    repeat(100) { motion.step(p, 0f, mistFrame(), false) }
+    assertTrue(before.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+    // The layout rotates/translates; preserve local shape and discard teleport velocity.
+    p = Vec3(20f, 2f, 20f)
+    val yaw = PI.toFloat() / 2
+    motion.step(p, dt, mistFrame(1, yaw), false)
+    val turned = motion.rotations(yawRotation(yaw).inverse())
+    for (i in turned.indices) assertEquals(before[i], turned[i], 1e-5f)
+    assertEquals(0f, motion.speedMps, 0f)
+    // Includes forced landing recovery (new epoch), tracking loss/reacquisition, resume/replay.
+    for ((epoch, tracked, reset) in listOf(Triple(2L, true, false), Triple(2L, false, false), Triple(2L, true, false), Triple(2L, true, true))) {
+      val retained = motion.rotations(MistRotation.IDENTITY)
+      p = Vec3(p.x + 5f, p.y, p.z)
+      motion.step(p, dt, mistFrame(epoch, yaw, tracked), false, resetSample = reset)
+      assertTrue(retained.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+      assertEquals(0f, motion.speedMps, 0f)
+    }
+    // A discontinuity without an epoch is discarded, never clamped into a maximum-strength wake.
+    val retained = motion.rotations(MistRotation.IDENTITY)
+    p = Vec3(p.x + 10f, p.y, p.z)
+    motion.step(p, dt, mistFrame(2, yaw), false)
+    assertTrue(retained.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+    motion.step(p, dt, mistFrame(2, yaw), true)
+    assertTrue(motion.isAtRest)
+    motion.step(p, dt, mistFrame(2, yaw), false, resetSample = true)
+    assertTrue(motion.isAtRest)
+  }
+
+  @Test
+  fun actualEntranceDrivesTimeVaryingRenderedWispRotationsAndSettlesAfterLanding() {
+    val anchor = spiralAnchor()
+    val viewer = StageLayout.nominalViewer(anchor)
+    val dt = 1f / 90f
+    for (kind in EntranceKind.entries) {
+      val motion = InfieMistMotion()
+      val duration = InfieEntrance.duration(false, kind)
+      var maxAngle = 0f
+      var visibleSamples = 0
+      var variation = 0f
+      var previous = MistRotation.IDENTITY
+      for (i in 0..((duration + 2f) / dt).toInt()) {
+        val t = i * dt
+        val stand = InfieEntrance.stand(t, false, anchor, viewer, kind)
+        val entity = yawRotation(atan2(stand.faceX, stand.faceZ))
+        val scale = SpatialHostConfig.INFIE_SCALE * InfieEntrance.scaleFactor(t, false, kind)
+        val pivot = entity.rotate(Vec3(0f, 0.75f * scale, -0.025f * scale))
+        motion.step(Vec3(stand.position.x + pivot.x, stand.position.y + pivot.y, stand.position.z + pivot.z), dt, mistFrame(), false)
+        val q = packedMist(motion.rotations(entity.inverse()))
+        if (i % 45 == 0) {
+          println("mist_sample|${kind.name}|$t|${stand.position.x},${stand.position.y},${stand.position.z}|${stand.faceX},${stand.faceZ}|$scale|${motion.rotations(entity.inverse()).joinToString(",")}")
+        }
+        val angle = mistAngle(q)
+        assertTrue(angle.isFinite() && angle <= InfieMistMotion.MAX_TILT_RAD + 1e-5f)
+        maxAngle = maxOf(maxAngle, angle)
+        if (angle > 0.25f) visibleSamples++
+        variation += abs(q.x - previous.x) + abs(q.z - previous.z)
+        previous = q
+      }
+      assertTrue("$kind must visibly move actual wisp nodes", maxAngle > 0.45f && visibleSamples > 100)
+      assertTrue("$kind real trajectory must vary the response", variation > 1f)
+      assertTrue("$kind settles to original Idle", motion.isAtRest)
+    }
+    // Full six-second Idle pivot + bob stay below the inspected deadband, with no persistent wake.
+    val idle = InfieMistMotion()
+    for (i in 0..1080) {
+      val t = i * dt
+      idle.step(Vec3(0.005f * sin(t), 0.015f * sin(t) + InfiePlacementCalculator.bob(t, false), 0.005f * cos(t)), dt, mistFrame(), false)
+    }
+    assertTrue(idle.isAtRest)
   }
 
   private data class SignInRun(

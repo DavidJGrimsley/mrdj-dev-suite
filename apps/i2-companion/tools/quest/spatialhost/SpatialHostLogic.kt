@@ -96,9 +96,10 @@ internal object SpatialHostConfig {
   const val INFIE_FADE_S = 1.5f
 
   // Tutorial entrance: one continuous corkscrew spiral (see [InfieEntrance]). The path's
-  // shape and its speed are designed separately; its duration follows from both (~17.1 s).
+  // shape and its speed are designed separately; flight + settle stays below 15 active seconds.
+  const val TUTORIAL_ENTRANCE_MAX_S = 15f
   /** Where she appears: this far straight ahead of the viewer (as a tiny distant glint). */
-  const val SPIRAL_START_DISTANCE_M = 13.0f
+  const val SPIRAL_START_DISTANCE_M = 11.5f
   /** Distance falls as `(1 - s)^K` along the path, so most of the way in is covered early. */
   const val SPIRAL_DISTANCE_EXPONENT = 3.0f
   /** Path fraction at which she starts turning around the viewer (about 3 m away). */
@@ -108,7 +109,7 @@ internal object SpatialHostConfig {
   /** Vertical size of a corkscrew loop relative to its sideways size. */
   const val SPIRAL_CORKSCREW_VERTICAL = 0.56f
   /** Corkscrew loops made on the way in; their spin slows to a stop as they fade. */
-  const val SPIRAL_CORKSCREW_LOOPS = 2.0f
+  const val SPIRAL_CORKSCREW_LOOPS = 1.5f
   const val SPIRAL_CORKSCREW_END = 0.6f
   /** Extra height far away (her loops ride above eye level), settling by [SPIRAL_LIFT_END]. */
   const val SPIRAL_START_LIFT_M = 0.5f
@@ -118,9 +119,9 @@ internal object SpatialHostConfig {
    * [SPIRAL_NEAR_SPEED_MPS] within [SPIRAL_NEAR_DISTANCE_M]; she is already moving at
    * [SPIRAL_START_SPEED_FRACTION] of it when she appears, and glides to rest on landing.
    */
-  const val SPIRAL_FAR_SPEED_MPS = 2.0f
+  const val SPIRAL_FAR_SPEED_MPS = 2.15f
   const val SPIRAL_NEAR_SPEED_MPS = 1.05f
-  const val SPIRAL_FAR_DISTANCE_M = 6.0f
+  const val SPIRAL_FAR_DISTANCE_M = 5.0f
   const val SPIRAL_NEAR_DISTANCE_M = 1.8f
   const val SPIRAL_START_SPEED_FRACTION = 0.55f
   const val SPIRAL_START_EASE = 0.04f
@@ -1154,7 +1155,7 @@ internal object InfieEntrance {
     }
   }
 
-  /** Whole tutorial flight, from the far glint to landing (about 17.1 s). */
+  /** Whole tutorial flight, from the far glint to landing (about 14.26 s, plus 0.2 s settle). */
   val SPIRAL_FLIGHT_S: Float = spiralTimes[SPIRAL_TABLE_STEPS].toFloat()
 
   /** Path progress reached after [seconds] of the tutorial flight. */
@@ -1436,7 +1437,9 @@ internal object InfiePlacementCalculator {
   fun bob(elapsedSeconds: Float, reducedMotion: Boolean): Float {
     if (reducedMotion || elapsedSeconds <= 0f) return 0f
     val phase = (elapsedSeconds % SpatialHostConfig.INFIE_BOB_PERIOD_S) / SpatialHostConfig.INFIE_BOB_PERIOD_S
-    return SpatialHostConfig.INFIE_BOB_AMPLITUDE_M * sin(phase * 2f * PI_F)
+    // Join the stationary landing with zero position AND velocity, then retain the authored bob.
+    val arrival = InfieEntrance.smoother(elapsedSeconds / 0.6f)
+    return SpatialHostConfig.INFIE_BOB_AMPLITUDE_M * sin(phase * 2f * PI_F) * arrival
   }
 
   private const val PI_F = 3.1415927f
@@ -1541,6 +1544,138 @@ internal object InfieMaterials {
     if (clamped >= 1f) return SpatialHostConfig.INFIE_SCALE
     val minF = SpatialHostConfig.INFIE_FALLBACK_MIN_SCALE_FACTOR
     return SpatialHostConfig.INFIE_SCALE * (minF + (1f - minF) * clamped)
+  }
+}
+
+/** Unit quaternion in the SDK's w,x,y,z order; pure math keeps the mist tests off JNI. */
+internal data class MistRotation(val w: Float, val x: Float, val y: Float, val z: Float) {
+  fun inverse() = MistRotation(w, -x, -y, -z)
+
+  operator fun times(b: MistRotation) = MistRotation(
+    w * b.w - x * b.x - y * b.y - z * b.z,
+    w * b.x + x * b.w + y * b.z - z * b.y,
+    w * b.y - x * b.z + y * b.w + z * b.x,
+    w * b.z + x * b.y - y * b.x + z * b.w,
+  )
+
+  fun rotate(v: Vec3): Vec3 {
+    val tx = 2f * (y * v.z - z * v.y)
+    val ty = 2f * (z * v.x - x * v.z)
+    val tz = 2f * (x * v.y - y * v.x)
+    return Vec3(v.x + w * tx + y * tz - z * ty, v.y + w * ty + z * tx - x * tz, v.z + w * tz + x * ty - y * tx)
+  }
+
+  companion object {
+    val IDENTITY = MistRotation(1f, 0f, 0f, 0f)
+  }
+}
+
+/**
+ * Secondary motion for the supplied GLB's five identity-rest Tail_Wisp mesh nodes.
+ * Their morph weights and their animated Tail_Control parent remain authored.
+ *
+ * The input is the rendered attachment's world position, with the active dt that placed
+ * it. Staggered, exact critically damped responses lag opposite its measured velocity.
+ * World-space state survives Infie's facing changes; only a deliberate layout reframe
+ * rotates it. Teleports/reacquisition rebase the sample, never create a capped impulse.
+ */
+internal class InfieMistMotion {
+  data class Frame(val placementEpoch: Long, val forward: HorizontalDir, val tracked: Boolean)
+
+  private var previousPosition: Vec3? = null
+  private var previousFrame: Frame? = null
+  private val lag = Array(NODE_NAMES.size) { ZERO }
+  private val rate = Array(NODE_NAMES.size) { ZERO }
+  var speedMps = 0f
+    private set
+  val isAtRest: Boolean get() = lag.all { it == ZERO } && rate.all { it == ZERO }
+
+  fun step(position: Vec3, dtSeconds: Float, frame: Frame, reducedMotion: Boolean, resetSample: Boolean = false) {
+    val old = previousFrame
+    val reframe = old != null && old.placementEpoch != frame.placementEpoch
+    if (reframe) {
+      val angle = atan2(frame.forward.x, frame.forward.z) - atan2(old!!.forward.x, old.forward.z)
+      val c = cos(angle)
+      val s = sin(angle)
+      fun turn(v: Vec3) = Vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z)
+      for (i in lag.indices) { lag[i] = turn(lag[i]); rate[i] = turn(rate[i]) }
+    }
+    if (resetSample || reframe || old?.tracked != frame.tracked) previousPosition = null
+    previousFrame = frame
+    speedMps = 0f
+    if (!position.x.isFinite() || !position.y.isFinite() || !position.z.isFinite()) {
+      previousPosition = null
+      return
+    }
+    if (reducedMotion) {
+      for (i in lag.indices) { lag[i] = ZERO; rate[i] = ZERO }
+      previousPosition = position
+      return
+    }
+    val before = previousPosition
+    previousPosition = position
+    if (!dtSeconds.isFinite() || dtSeconds <= 0f || before == null) return
+    val dt = dtSeconds.coerceAtMost(0.1f)
+    val velocity = Vec3((position.x - before.x) / dt, (position.y - before.y) / dt, (position.z - before.z) / dt)
+    val speed = length(velocity)
+    // More than the designed flight plus animation can produce: discard a tracking/layout jump.
+    if (!speed.isFinite() || speed > DISCONTINUITY_SPEED_MPS) return
+    speedMps = speed
+    val target = if (speed < IDLE_DEADBAND_MPS) ZERO else Vec3(-velocity.x, -velocity.y, -velocity.z)
+    for (i in lag.indices) {
+      val omega = 14f - i
+      val decay = kotlin.math.exp(-omega * dt)
+      fun axis(value: Float, derivative: Float, goal: Float): Pair<Float, Float> {
+        val change = value - goal
+        val transient = (derivative + omega * change) * dt
+        return Pair(goal + (change + transient) * decay, (derivative - omega * transient) * decay)
+      }
+      val (x, dx) = axis(lag[i].x, rate[i].x, target.x)
+      val (y, dy) = axis(lag[i].y, rate[i].y, target.y)
+      val (z, dz) = axis(lag[i].z, rate[i].z, target.z)
+      lag[i] = Vec3(x, y, z)
+      rate[i] = Vec3(dx, dy, dz)
+      if (target == ZERO && length(lag[i]) < 0.001f && length(rate[i]) < 0.003f) {
+        lag[i] = ZERO
+        rate[i] = ZERO
+      }
+    }
+  }
+
+  /** Five actual local rotations, ready for SceneObject's rotation-only native batch. */
+  fun rotations(worldToParent: MistRotation): FloatArray {
+    val result = FloatArray(NODE_NAMES.size * 4)
+    for (i in lag.indices) {
+      val q = rotationForLag(worldToParent.rotate(lag[i]))
+      result[i * 4] = q.w; result[i * 4 + 1] = q.x
+      result[i * 4 + 2] = q.y; result[i * 4 + 3] = q.z
+    }
+    return result
+  }
+
+  companion object {
+    const val PARENT_NAME = "Tail_Control"
+    val NODE_NAMES = listOf("Tail_Wisp_1", "Tail_Wisp_2", "Tail_Wisp_3", "Tail_Wisp_4", "Tail_Wisp_5")
+    // Measured full Idle pivot <=0.0121m/s, plus host bob <=0.0063m/s at the original scale.
+    const val IDLE_DEADBAND_MPS = 0.04f
+    const val DISCONTINUITY_SPEED_MPS = 3.5f
+    const val MAX_TILT_RAD = 0.6981317f // 40 degrees; no swing through the core.
+    private val ZERO = Vec3(0f, 0f, 0f)
+    fun length(v: Vec3): Float = sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+
+    /**
+     * Parent-local -Y is the authored hanging axis, not world gravity. Perpendicular lag
+     * supplies a stable direction; signed axial lag changes inclination. Pure axial motion
+     * stays hanging (a rotation-only rig cannot stretch or form an upward plume through the core).
+     */
+    fun rotationForLag(localLag: Vec3): MistRotation {
+      val horizontal = sqrt(localLag.x * localLag.x + localLag.z * localLag.z)
+      if (horizontal < 1e-6f) return MistRotation.IDENTITY
+      val down = maxOf(0.5f, 1f - 0.35f * localLag.y)
+      val angle = atan2(0.5f * horizontal, down).coerceAtMost(MAX_TILT_RAD)
+      val halfSin = sin(angle / 2f) / horizontal
+      return MistRotation(cos(angle / 2f), -localLag.z * halfSin, 0f, localLag.x * halfSin)
+    }
   }
 }
 

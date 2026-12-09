@@ -72,6 +72,8 @@ import com.meta.spatial.toolkit.PlaybackType
 import com.meta.spatial.toolkit.QuadShapeOptions
 import com.meta.spatial.toolkit.Scale
 import com.meta.spatial.toolkit.SceneObjectSystem
+import com.meta.spatial.toolkit.SceneUpdateTickTimeSystem
+import com.meta.spatial.toolkit.TickAnimationSystem
 import com.meta.spatial.toolkit.TickDataModelSystem
 import com.meta.spatial.toolkit.TickTransformSystem
 import com.meta.spatial.toolkit.Transform
@@ -84,6 +86,7 @@ import com.meta.spatial.vr.VRFeature
 import java.io.ByteArrayInputStream
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One Meta Spatial SDK 0.15.0 activity for the spatialhost build type.
@@ -170,6 +173,16 @@ class SpatialHostActivity : AppSystemActivity() {
     val emissiveAttrIdx: Int,
     val alphaAttrIdx: Int,
   )
+
+  /** Pose queued by the sole Transform writer; it is synchronized by the next TickTransform. */
+  private data class InfieMotionFrame(
+    val pose: Pose,
+    val scale: Float,
+    val dt: Float,
+    val placement: InfieMistMotion.Frame,
+  )
+
+  private data class MistRig(val sceneObject: SceneObject, val nodes: IntArray, val parent: Int)
 
   /**
    * Wraps the default quad mesh creator so translucent panel materials (and Sign-In's
@@ -307,7 +320,20 @@ class SpatialHostActivity : AppSystemActivity() {
   private var controlsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
   @Volatile private var reducedMotion = false
   private var infieAnimationReduced: Boolean? = null
-  @Volatile private var infieClockStart = 0L
+  private var infieIdleSeconds = 0f
+  private val placementEpoch = AtomicLong(0L)
+  private val anchorMotionLock = Any()
+  private var pendingInfieMotionFrame: InfieMotionFrame? = null
+  private var renderedInfieMotionFrame: InfieMotionFrame? = null
+  private val mistResetSample = AtomicBoolean(true)
+  private val mistMotion = InfieMistMotion()
+  private var mistRig: MistRig? = null
+  private var mistDisabled = false
+  private var mistWasBent = false
+  private var mistLastReduced: Boolean? = null
+  private var mistLastLog = 0L
+  private var mistMissingMatrices = 0
+  private val mistIdentity = FloatArray(20) { if (it % 4 == 0) 1f else 0f }
   private lateinit var meetInfie: MeetInfieState
   private val session = HostSession()
   /** Mirrors meetInfie.mode for the system thread; written on the UI thread. */
@@ -345,6 +371,7 @@ class SpatialHostActivity : AppSystemActivity() {
   /** The A debounce counts from here, so its Float seconds stay precise however long the device has been up. */
   private val inputClockOrigin = SystemClock.uptimeMillis()
   private val faceUserSystem = FaceUserSystem()
+  private val mistTrailSystem = MistTrailSystem()
   private val chatState = BoundedChatState()
   private var lastModelCheck = 0L
   private var lastModelState: String? = null
@@ -377,6 +404,7 @@ class SpatialHostActivity : AppSystemActivity() {
     lessonMode = meetInfie.mode == ExperienceMode.MEET_INFIE
     refreshReducedMotion()
     systemManager.registerSystem(faceUserSystem)
+    systemManager.registerSystem(mistTrailSystem)
     Log.i(
       TAG,
       "activity_created exclusiveRuntime=true experience=${meetInfie.mode.wire} " +
@@ -590,7 +618,7 @@ class SpatialHostActivity : AppSystemActivity() {
       Visible(false),
     )
     infieAnimationReduced = reduced
-    infieClockStart = System.nanoTime()
+    infieIdleSeconds = 0f
     sceneReady = true
     Log.i(TAG, "scene_ready referenceSpace=LOCAL_FLOOR")
   }
@@ -1056,6 +1084,7 @@ class SpatialHostActivity : AppSystemActivity() {
           revealedMessageId = 0
           chatState.startTutorialStream()
           session.startReplayEntrance()
+          mistResetSample.set(true)
           hideSoftKeyboard()
           Log.i(TAG, "meet_infie_replay entrance=${session.entranceKind.name} stage=${session.stage.wire}")
         }
@@ -1181,7 +1210,7 @@ class SpatialHostActivity : AppSystemActivity() {
     ) {
       return false
     }
-    stageAnchor = placement
+    setStageAnchor(placement)
     val layout = appliedLayout
     val mainPose = panelPose(mainPlacement(placement, layout))
     val controlsPlacement = StageLayout.controls(placement)
@@ -1292,7 +1321,7 @@ class SpatialHostActivity : AppSystemActivity() {
         // The lesson layout shows anyway (never Home), so the page's own error is visible.
         Log.w(TAG, "entrance_lesson_surface_timeout")
       }
-      infieClockStart = System.nanoTime()
+      infieIdleSeconds = 0f
       // If the viewer looked away during the flight, bring the layout back in front.
       recoverRequested.set(true)
       runOnUiThread { publishSnapshot() }
@@ -1324,7 +1353,7 @@ class SpatialHostActivity : AppSystemActivity() {
       // A replay keeps the layout, so she starts exactly where she stands beside Home.
       val viewer = scene.getViewerPose()
       if (viewerIsTracked(viewer)) {
-        stageAnchor = StageLayout.reaim(stageAnchor, Vec3(viewer.t.x, viewer.t.y, viewer.t.z))
+        setStageAnchor(StageLayout.reaim(stageAnchor, Vec3(viewer.t.x, viewer.t.y, viewer.t.z)))
       }
     }
     appliedLayout = layout
@@ -1539,7 +1568,7 @@ class SpatialHostActivity : AppSystemActivity() {
     return if (usable) resolved else null
   }
 
-  private fun updateInfie(viewer: Pose, tracked: Boolean, now: Long) {
+  private fun updateInfie(viewer: Pose, tracked: Boolean, dtSeconds: Float) {
     val infie = infieEntity ?: return
     if (!infie.hasComponent<Transform>()) return
     val reduced = reducedMotion
@@ -1549,7 +1578,10 @@ class SpatialHostActivity : AppSystemActivity() {
       Log.i(TAG, "infie_motion reduced=$reduced")
     }
     val layout = appliedLayout
-    if (layout == null || layout == HostLayout.SIGN_IN) return
+    if (layout == null || layout == HostLayout.SIGN_IN) {
+      pendingInfieMotionFrame = null
+      return
+    }
     val targetOpacity = session.infieOpacity(reduced)
     val applied = applyInfieOpacity(targetOpacity)
     val inTutorialFade = layout == HostLayout.ENTRANCE && !reduced && session.entranceKind == EntranceKind.TUTORIAL
@@ -1577,12 +1609,14 @@ class SpatialHostActivity : AppSystemActivity() {
       infie.setComponent(Visible(true))
     }
     val live = if (tracked) Vec3(viewer.t.x, viewer.t.y, viewer.t.z) else null
-    val anchor = stageAnchor
+    val (anchor, epoch) = synchronized(anchorMotionLock) { stageAnchor to placementEpoch.get() }
     val stand = if (layout == HostLayout.ENTRANCE) {
+      infieIdleSeconds = 0f
       InfieEntrance.stand(session.entranceSeconds, reduced, anchor, live, session.entranceKind)
     } else {
       val landing = StageLayout.infieLanding(anchor)
-      val elapsed = (now - infieClockStart) / 1_000_000_000f
+      val elapsed = infieIdleSeconds
+      infieIdleSeconds = if (reduced) 0f else infieIdleSeconds + dtSeconds
       InfiePlacementCalculator.stand(
         anchor = landing.position,
         front = landing.forwardToViewer,
@@ -1590,7 +1624,114 @@ class SpatialHostActivity : AppSystemActivity() {
         viewerPos = live,
       )
     }
-    infie.setComponent(Transform(infiePose(stand)))
+    val pose = infiePose(stand)
+    infie.setComponent(Transform(pose))
+    pendingInfieMotionFrame = InfieMotionFrame(
+      Pose(pose.t.copy(), pose.q.copy()), infieAppliedScale, dtSeconds,
+      InfieMistMotion.Frame(epoch, anchor.forwardToViewer, tracked),
+    )
+  }
+
+  /** Recenter can arrive on the activity thread; sample its pose and epoch as one frame. */
+  private fun setStageAnchor(placement: PanelPlacement) {
+    synchronized(anchorMotionLock) {
+      stageAnchor = placement
+      placementEpoch.incrementAndGet()
+    }
+  }
+
+  /** Resolve actual supplied mesh nodes, never replace the GLB or its materials. System thread only. */
+  private fun resolveMistRig(): MistRig? {
+    mistRig?.let { return it }
+    val infie = infieEntity ?: return null
+    val future = systemManager.findSystem<SceneObjectSystem>().getSceneObject(infie) ?: return null
+    if (!future.isDone) return null
+    if (future.isCompletedExceptionally) {
+      mistDisabled = true
+      Log.w(TAG, "infie_mist_unavailable reason=mesh_load")
+      return null
+    }
+    val obj = future.getNow(null) ?: return null
+    val nodes = InfieMistMotion.NODE_NAMES.map { obj.getNodeIndex(it) }.toIntArray()
+    val parent = obj.getNodeIndex(InfieMistMotion.PARENT_NAME)
+    if (parent < 0 || nodes.any { it < 0 } || nodes.toSet().size != nodes.size) {
+      mistDisabled = true
+      Log.w(TAG, "infie_mist_unavailable reason=missing_nodes")
+      return null
+    }
+    return MistRig(obj, nodes, parent).also {
+      mistRig = it
+      Log.i(TAG, "infie_mist_ready nodes=${nodes.joinToString(",")} parent=$parent rotationOnly=true")
+    }
+  }
+
+  private fun restoreMist(rig: MistRig, force: Boolean = false) {
+    if (!mistWasBent && !force) return
+    rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, mistIdentity, SceneObject.TRANSFORM_ROTATION)
+    mistWasBent = false
+  }
+
+  /**
+   * Runs after animation and placement. The captured pose is the previous host-written pose,
+   * already synchronized by this frame's TickTransform, not the next pose FaceUser just queued.
+   * Parent matrices are live animated mesh-local transforms; child overrides never enter that
+   * parent frame. Neither the ring, parent sway, morph weights nor any material is modified.
+   */
+  private fun updateMistTrail() {
+    if (mistDisabled) return
+    val frame = renderedInfieMotionFrame ?: return
+    val rig = try {
+      resolveMistRig()
+    } catch (failure: Exception) {
+      mistDisabled = true
+      Log.w(TAG, "infie_mist_unavailable reason=resolve_${failure.javaClass.simpleName}")
+      null
+    } ?: return
+    try {
+      val reduced = reducedMotion
+      val changedMotion = mistLastReduced != reduced
+      mistLastReduced = reduced
+      if (changedMotion) mistResetSample.set(true)
+      val matrix = rig.sceneObject.getNodeGlobalMatrix(rig.parent)
+      if (matrix == null) {
+        restoreMist(rig)
+        mistResetSample.set(true)
+        if (++mistMissingMatrices >= 30) {
+          mistDisabled = true
+          Log.w(TAG, "infie_mist_unavailable reason=live_parent_matrix")
+        }
+        return
+      }
+      mistMissingMatrices = 0
+      val (parentPose, _) = matrix.decompose()
+      val attachment = frame.pose.t + frame.pose.q * (parentPose.t * frame.scale)
+      val worldParentRotation = (frame.pose.q * parentPose.q).normalize()
+      val parent = MistRotation(worldParentRotation.w, worldParentRotation.x, worldParentRotation.y, worldParentRotation.z)
+      mistMotion.step(
+        Vec3(attachment.x, attachment.y, attachment.z), frame.dt, frame.placement,
+        reduced, resetSample = mistResetSample.getAndSet(false),
+      )
+      val rotations = mistMotion.rotations(parent.inverse())
+      if (!mistMotion.isAtRest || mistWasBent || changedMotion) {
+        // Four floats per node: qw,qx,qy,qz. Other TRS and animated morph weights stay authored.
+        rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, rotations, SceneObject.TRANSFORM_ROTATION)
+        mistWasBent = !mistMotion.isAtRest
+      }
+      if (BuildConfig.DEBUG && SystemClock.uptimeMillis() - mistLastLog >= 1000L) {
+        mistLastLog = SystemClock.uptimeMillis()
+        val child = runCatching { rig.sceneObject.getNodeGlobalMatrix(rig.nodes[0])?.decompose()?.first?.q }.getOrNull()
+        val local = child?.let { (parentPose.q.inverse() * it).normalize() }
+        val dot = local?.let { kotlin.math.abs(it.w * rotations[0] + it.x * rotations[1] + it.y * rotations[2] + it.z * rotations[3]).coerceIn(0f, 1f) }
+        val errorDeg = dot?.let { 2f * kotlin.math.acos(it) * 180f / Math.PI.toFloat() }
+        val tiltDeg = 2f * kotlin.math.acos(rotations[0].coerceIn(-1f, 1f)) * 180f / Math.PI.toFloat()
+        Log.i(TAG, "infie_mist_motion speed=${mistMotion.speedMps} tiltDeg=$tiltDeg rest=${mistMotion.isAtRest} readBackErrorDeg=$errorDeg")
+      }
+    } catch (failure: Exception) {
+      // A failed live API is an honest disabled effect, never a frozen last tilt or fake simulation.
+      try { restoreMist(rig, force = true) } catch (_: Exception) { /* Preserve the original failure below. */ }
+      mistDisabled = true
+      Log.w(TAG, "infie_mist_unavailable reason=${failure.javaClass.simpleName}")
+    }
   }
 
   private fun isContinueButtonPressed(): Boolean {
@@ -1770,7 +1911,7 @@ class SpatialHostActivity : AppSystemActivity() {
 
     fun resetTimer() {
       lastNanos = 0L
-      infieClockStart = System.nanoTime()
+      mistResetSample.set(true)
     }
 
     override fun getDependencies(): SystemDependencies {
@@ -1791,10 +1932,12 @@ class SpatialHostActivity : AppSystemActivity() {
       // Zero on the first tick after a pause, so the entrance resumes where it stopped.
       val dt = if (lastNanos == 0L) 0f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
       lastNanos = now
+      // TickTransform already applied this prior frame. Keep the existing panel/pose ordering.
+      renderedInfieMotionFrame = pendingInfieMotionFrame
       applyLayout(dt)
       movePanels(dt)
       val viewer = scene.getViewerPose()
-      updateInfie(viewer, viewerIsTracked(viewer), now)
+      updateInfie(viewer, viewerIsTracked(viewer), dt)
       pollContinueButton()
     }
 
@@ -1822,5 +1965,17 @@ class SpatialHostActivity : AppSystemActivity() {
       val next = if (viewerIsTracked(viewer)) yawTowardViewer(pose, viewer, follower, dt) else null
       if (next != null) shown.setComponent(Transform(Pose(pose.t, next)))
     }
+  }
+
+  private inner class MistTrailSystem : SystemBase() {
+    override fun getDependencies() = SystemDependencies(
+      mustRunBefore = mutableSetOf(SystemDependencyConfig(SceneUpdateTickTimeSystem::class, false)),
+      mustRunAfter = mutableSetOf(
+        SystemDependencyConfig(FaceUserSystem::class, false),
+        SystemDependencyConfig(TickAnimationSystem::class, false),
+      ),
+    )
+
+    override fun execute() = updateMistTrail()
   }
 }
