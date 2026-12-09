@@ -106,6 +106,8 @@ import { ACTIVE_PROJECTS_FIXED_HEIGHT_CLASS, HOME_BOTTOM_PADDING_CLASS, WIDGET_H
 import { ImportProjectFlow, ImportedExplorer } from "./home/ImportProjectFlow";
 import { scanOpenProjects, type WhatsNextDestination, type WhatsNextScan } from "./home/whatsNext";
 import { WhatsNextProposals, WhatsNextScanning, useWhatsNextDiscovery, whatsNextDissolve } from "./home/HomeWhatsNext";
+import { HomeChatComposer } from "./home/HomeChatComposer";
+import { INFIE_HOME_GREETING } from "./home/homeCopy";
 import {
   IMPORT_FOLDER_LABEL,
   IMPORT_PROJECT_ID,
@@ -4040,8 +4042,6 @@ function I2Logo({ size = 30 }: { size?: number }) {
     </div>
   );
 }
-
-const INFIE_HOME_GREETING = "Hey! Infie here — I coordinate your agents, sessions, and PRs so you can focus on building. Ask me anything, or open a project to get started.";
 
 function infieHomeReply(text: string): string {
   const t = text.toLowerCase();
@@ -8853,19 +8853,7 @@ function I2HomeScreen({
                 </div>
 
                 {/* Input row */}
-                <div className="content-stretch flex gap-[8px] items-start p-[12px] relative shrink-0 w-full"
-                  style={{ borderTop: "0.667px solid rgba(255,255,255,0.06)" }}>
-                  <input value={input} onChange={e => setInput(e.target.value)}
-                    onKeyDown={e => { if (e.key === "Enter") send(); }}
-                    placeholder="Talk to Infie…"
-                    className="bg-[rgba(255,255,255,0.04)] border-[0.667px] border-[rgba(255,255,255,0.1)] flex-[630.667_0_0] min-w-px overflow-clip px-[14px] py-[10px] rounded-[10px] self-stretch text-[13px] text-white placeholder-[rgba(255,255,255,0.25)] outline-none focus:border-[rgba(45,212,191,0.4)] transition-colors"
-                    style={{ fontFamily: "'Rounded Mplus 1c',sans-serif" }}
-                  />
-                  <button onClick={send}
-                    className="bg-[#2dd4bf] flex items-center justify-center rounded-[10px] shrink-0 size-[40px] transition-opacity hover:opacity-90">
-                    <Send size={15} color="#06201D" strokeWidth={1.5} />
-                  </button>
-                </div>
+                <HomeChatComposer value={input} onChange={setInput} onSend={send} />
               </div>
             </div>
             </HomeConversationSlide>
