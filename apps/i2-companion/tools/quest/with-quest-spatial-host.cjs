@@ -233,7 +233,7 @@ function installFiles(projectRoot, androidRoot, packageName) {
   const testJavaDir = path.join(testTarget, 'java', ...packagePath);
   fs.mkdirSync(javaDir, { recursive: true });
   fs.mkdirSync(testJavaDir, { recursive: true });
-  for (const fileName of ['SpatialHostActivity.kt', 'SpatialHostLogic.kt']) {
+  for (const fileName of ['SpatialHostActivity.kt', 'SpatialHostLogic.kt', 'SpatialHostSystems.kt']) {
     const kotlin = fs.readFileSync(path.join(source, fileName), 'utf8');
     fs.writeFileSync(path.join(javaDir, fileName), kotlin.replace(/^package .+$/m, `package ${packageName}`));
   }

@@ -1590,6 +1590,14 @@ internal class InfieMistMotion {
     private set
   val isAtRest: Boolean get() = lag.all { it == ZERO } && rate.all { it == ZERO }
 
+  /** Match a restored authored mesh after losing its live parent matrix. */
+  fun reset() {
+    previousPosition = null
+    previousFrame = null
+    speedMps = 0f
+    for (i in lag.indices) { lag[i] = ZERO; rate[i] = ZERO }
+  }
+
   fun step(position: Vec3, dtSeconds: Float, frame: Frame, reducedMotion: Boolean, resetSample: Boolean = false) {
     val old = previousFrame
     val reframe = old != null && old.placementEpoch != frame.placementEpoch

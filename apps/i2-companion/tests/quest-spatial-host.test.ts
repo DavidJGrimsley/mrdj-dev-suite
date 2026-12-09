@@ -208,6 +208,16 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
 
     withQuestSpatialHost.installFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
     withQuestHomeProof.applyQuestHomeProofFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
+
+    for (const name of ['SpatialHostActivity.kt', 'SpatialHostLogic.kt', 'SpatialHostSystems.kt']) {
+      assert.equal(
+        fs.readFileSync(
+          path.join(androidRoot, 'app/src/spatialhost/java/com/mrdj/i2companion', name),
+          'utf8'
+        ),
+        fs.readFileSync(path.join(projectRoot, 'tools/quest/spatialhost', name), 'utf8')
+      );
+    }
     // Second run must stay clean and idempotent
     withQuestSpatialHost.installFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
     withQuestHomeProof.applyQuestHomeProofFiles(projectRoot, androidRoot, 'com.mrdj.i2companion');
@@ -353,11 +363,18 @@ test('native mist writes the real five GLB nodes after animation using synchroni
   const start = activity.indexOf('private fun updateMistTrail()');
   const end = activity.indexOf('private fun isContinueButtonPressed()', start);
   const mist = activity.slice(start, end);
-  assert.match(activity, /systemManager\.registerSystem\(mistTrailSystem\)/);
-  assert.match(activity, /SystemDependencyConfig\(FaceUserSystem::class, false\)/);
-  assert.match(activity, /SystemDependencyConfig\(TickAnimationSystem::class, false\)/);
-  assert.match(activity, /SystemDependencyConfig\(SceneUpdateTickTimeSystem::class, false\)/);
-  assert.match(activity, /renderedInfieMotionFrame = pendingInfieMotionFrame\s+applyLayout\(dt\)/);
+  const systems = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostSystems.kt'),
+    'utf8'
+  );
+  // The JVM suite executes this registration with the real SDK graph and tests its failure case.
+  assert.match(
+    activity,
+    /registerSpatialHostSystems\(systemManager, faceUserSystem, mistTrailSystem\)/
+  );
+  assert.match(activity, /MistTrailSystem\(::updateMistTrail\)/);
+  assert.match(mist, /val frame = pendingInfieMotionFrame/);
+  assert.doesNotMatch(activity, /renderedInfieMotionFrame/);
   assert.match(
     activity,
     /Pose\(pose\.t\.copy\(\), pose\.q\.copy\(\)\), infieAppliedScale, dtSeconds/
@@ -375,7 +392,8 @@ test('native mist writes the real five GLB nodes after animation using synchroni
     /val \(anchor, epoch\) = synchronized\(anchorMotionLock\) \{ stageAnchor to placementEpoch\.get\(\) \}/
   );
   assert.match(activity, /session\.startReplayEntrance\(\)\s+mistResetSample\.set\(true\)/);
-  assert.match(activity, /fun resetTimer\(\) \{\s+lastNanos = 0L\s+mistResetSample\.set\(true\)/);
+  assert.match(systems, /fun resetTimer\(\) \{\s+lastNanos = 0L\s+onReset\(\)/);
+  assert.match(activity, /FaceUserSystem\(::updateFacing\) \{ mistResetSample\.set\(true\) \}/);
   assert.doesNotMatch(activity, /infieClockStart/);
   assert.match(activity, /InfieMistMotion\.NODE_NAMES\.map \{ obj\.getNodeIndex\(it\) \}/);
   assert.match(mist, /getNodeGlobalMatrix\(rig\.parent\)/);
@@ -395,6 +413,7 @@ test('native mist writes the real five GLB nodes after animation using synchroni
   assert.doesNotMatch(activity, /TRANSFORM_RESET_UNSPECIFIED/);
   assert.doesNotMatch(mist, /\.materials|setAlbedoColor|setScale|setPosition|setRotationQuat/);
   assert.match(mist, /restoreMist\(rig\)/);
+  assert.match(mist, /matrix == null\) \{[\s\S]*?mistMotion\.reset\(\)\s+restoreMist\(rig\)/);
   assert.match(mist, /infie_mist_unavailable/);
   assert.match(mist, /readBackErrorDeg=/);
   assert.match(logic, /const val TUTORIAL_ENTRANCE_MAX_S = 15f/);

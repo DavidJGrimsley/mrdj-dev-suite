@@ -19,11 +19,21 @@ TRS and animated morph weights under an animated `Tail_Control` parent. Runtime
 rotation-only writes preserve those morphs, the parent's sway, original materials,
 opacity texture and entity scale. There are no replacement particles or new assets.
 
-`FaceUserSystem` remains the sole entity-placement writer. It captures the prior
-pose/scale/dt before queuing the next placement. `MistTrailSystem` runs after both
-FaceUser and the SDK's `TickAnimationSystem`, so the captured synchronized entity pose
-is paired with the current live animated parent matrix. This accounts for the host's
-existing one-frame ECS transform synchronization without changing panel ordering.
+`FaceUserSystem` remains the sole entity-placement writer, in NORMAL priority before
+the SDK's data-model synchronization. `MistTrailSystem` is registered with
+`registerLateSystem`. SDK 0.15.0's `mustRunBefore` lists prerequisites and
+`mustRunAfter` lists successors. The actual order is FaceUser → TickDataModel →
+SceneUpdateTickTime → TickAnimation → TickTransform → MistTrail, followed by the
+SDK's fixed end-of-tick cleanup and frame submission. The clock update begins the
+SDK's late chain; it is not a render fence. Mist reads the current queued pose/scale/dt
+after synchronization and the current animated parent matrix in the same tick.
+This preserves panel ordering without the stale one-frame placement assumption.
+
+Session 11's NORMAL mist registration and inverted dependencies caused the observed
+`VrActivity.onPostResume` priority exception. JVM regressions now call the real SDK
+`SystemManager.sortSystems`, exercise the production registration across insertion
+orders, check the sorted SDK systems, and reproduce the exact old exception. The
+Activity logs `activity_post_resume_complete` only after `super.onPostResume` returns.
 
 Measured world velocity at the actual tail attachment drives staggered critically
 damped lag. The current entity and animated-parent rotations convert that world lag
@@ -45,6 +55,15 @@ An asynchronous mesh load is retried; missing nodes, persistent unavailable live
 matrices or a runtime API failure restore any writable override and disable the
 effect with an honest log. No material mutation or rest-pose approximation substitutes
 for a working effect.
+Even a transient missing parent matrix clears the solver's bend, rate and velocity
+baseline when the mesh is restored to identity. Reacquisition starts from identity
+and samples fresh velocity, so a stale pre-gap bend cannot reappear.
+
+Ordering and lifecycle APIs were checked against the installed SDK and the official
+[SystemDependencies](https://developers.meta.com/vr/reference/spatial-sdk/v0.15.0/com_meta_spatial_core_systemdependencies/),
+[SystemManager](https://developers.meta.com/vr/reference/spatial-sdk/v0.15.0/com_meta_spatial_core_systemmanager/)
+and [VrActivity](https://developers.meta.com/vr/reference/spatial-sdk/v0.15.0/com_meta_spatial_runtime_vractivity/)
+references on 2026-12-09.
 
 For a worn check, collect debug `infie_mist_ready`, `infie_mist_motion` (speed,
 inclination, rest state and native matrix read-back error), and any

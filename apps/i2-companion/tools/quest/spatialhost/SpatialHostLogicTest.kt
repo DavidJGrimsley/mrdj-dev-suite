@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.json.JSONObject
 import org.junit.Test
 import kotlin.math.PI
@@ -14,6 +15,123 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class SpatialHostLogicTest {
+  @org.junit.Before
+  @org.junit.After
+  fun clearSdkIntrospection() {
+    // Separate managers share the SDK's process-wide diagnostic registry on the JVM.
+    com.meta.spatial.introspection.IntrospectionRegistry.clearForTesting()
+  }
+
+  private fun sdkSystems(manager: com.meta.spatial.core.SystemManager, reverse: Boolean) {
+    val spatial = com.meta.spatial.core.SpatialInterface()
+    val systems = listOf(
+      com.meta.spatial.toolkit.TickDataModelSystem(spatial),
+      com.meta.spatial.toolkit.SceneUpdateTickTimeSystem(spatial),
+      com.meta.spatial.toolkit.TickAnimationSystem(spatial),
+      com.meta.spatial.toolkit.TickTransformSystem(spatial),
+    )
+    // Same SDK priority registration as ToolkitFeature. Never execute JNI on the JVM.
+    for (system in if (reverse) systems.reversed() else systems) {
+      if (system is com.meta.spatial.toolkit.TickDataModelSystem) manager.registerSystem(system)
+      else manager.registerLateSystem(system)
+    }
+    manager.setLateSystems(listOf(
+      com.meta.spatial.toolkit.DeleteEntitiesSystem(),
+      com.meta.spatial.toolkit.ResetDataModelSystem(spatial),
+    ))
+  }
+
+  private fun sortedSystems(manager: com.meta.spatial.core.SystemManager): List<com.meta.spatial.core.SystemBase> {
+    manager.sortSystems() // The exact SDK call that threw in VrActivity.onPostResume.
+    // SDK 0.15 exposes sorting but no ordered-list getter. Read it only in this test.
+    fun read(name: String): List<com.meta.spatial.core.SystemBase> {
+      val field = manager.javaClass.getDeclaredField(name).apply { isAccessible = true }
+      @Suppress("UNCHECKED_CAST")
+      return field.get(manager) as List<com.meta.spatial.core.SystemBase>
+    }
+    // SystemManager.execute runs the sorted graph, then its separate fixed cleanup list.
+    return read("systems") + read("spatialLateSystems")
+  }
+
+  @Test
+  fun productionRegistrationSortsAfterSdkAnimationAndTransformRegardlessOfRegistrationOrder() {
+    for (hostFirst in listOf(false, true)) for (reverse in listOf(false, true)) {
+      clearSdkIntrospection()
+      val manager = com.meta.spatial.core.SystemManager()
+      var queuedFrame = 0
+      val observedFrames = mutableListOf<Int>()
+      val placement = FaceUserSystem({ queuedFrame++ }, {})
+      val mist = MistTrailSystem { observedFrames.add(queuedFrame) }
+      if (!hostFirst) sdkSystems(manager, reverse)
+      registerSpatialHostSystems(manager, placement, mist)
+      if (hostFirst) sdkSystems(manager, reverse)
+      val ordered = sortedSystems(manager)
+      fun index(type: kotlin.reflect.KClass<out com.meta.spatial.core.SystemBase>) =
+        ordered.indexOfFirst { it::class == type }.also { assertTrue("missing $type", it >= 0) }
+      val face = index(FaceUserSystem::class)
+      val data = index(com.meta.spatial.toolkit.TickDataModelSystem::class)
+      val clock = index(com.meta.spatial.toolkit.SceneUpdateTickTimeSystem::class)
+      val animation = index(com.meta.spatial.toolkit.TickAnimationSystem::class)
+      val transform = index(com.meta.spatial.toolkit.TickTransformSystem::class)
+      val trail = index(MistTrailSystem::class)
+      assertTrue(face < data && data < clock && clock < animation && animation < transform && transform < trail)
+      // The SDK's fixed end-of-tick cleanup remains after our ordinary late system.
+      assertTrue(trail < index(com.meta.spatial.toolkit.DeleteEntitiesSystem::class))
+      assertTrue(trail < index(com.meta.spatial.toolkit.ResetDataModelSystem::class))
+      repeat(2) {
+        // Execute only production callbacks; SDK systems call Android/native rendering APIs.
+        ordered.filter { it === placement || it === mist }.forEach { it.execute() }
+      }
+      assertEquals(listOf(1, 2), observedFrames)
+      sortedSystems(manager) // Resume again: sorting is stable, registration is not repeated.
+    }
+  }
+
+  private class CrashingMistTrailSystem : com.meta.spatial.core.SystemBase() {
+    override fun getDependencies() = com.meta.spatial.core.SystemDependencies(
+      mustRunBefore = mutableSetOf(com.meta.spatial.core.SystemDependencyConfig(com.meta.spatial.toolkit.SceneUpdateTickTimeSystem::class, false)),
+      mustRunAfter = mutableSetOf(
+        com.meta.spatial.core.SystemDependencyConfig(FaceUserSystem::class, false),
+        com.meta.spatial.core.SystemDependencyConfig(com.meta.spatial.toolkit.TickAnimationSystem::class, false),
+      ),
+    )
+    override fun execute() = Unit
+  }
+
+  @Test
+  fun oldNormalPriorityAndReversedDependenciesReproduceTheDeviceResumeException() {
+    val manager = com.meta.spatial.core.SystemManager()
+    sdkSystems(manager, false)
+    manager.registerSystem(FaceUserSystem({}, {}))
+    manager.registerSystem(CrashingMistTrailSystem())
+    val failure = assertThrows(RuntimeException::class.java) { manager.sortSystems() }
+    assertTrue(failure.message.orEmpty().contains("SceneUpdateTickTimeSystem is in LATE"))
+    assertTrue(failure.message.orEmpty().contains("CrashingMistTrailSystem is in NORMAL"))
+  }
+
+  @Test
+  fun correctedMistDependenciesStillRejectAccidentalNormalPriorityRegistration() {
+    val manager = com.meta.spatial.core.SystemManager()
+    sdkSystems(manager, false)
+    manager.registerSystem(FaceUserSystem({}, {}))
+    manager.registerSystem(MistTrailSystem {})
+    assertThrows(RuntimeException::class.java) { manager.sortSystems() }
+  }
+
+  @Test
+  fun placementResumeStartsWithZeroDeltaAndInvalidatesMistHistory() {
+    val deltas = mutableListOf<Float>()
+    var resets = 0
+    val placement = FaceUserSystem({ deltas.add(it) }, { resets++ })
+    placement.execute()
+    placement.execute()
+    placement.resetTimer()
+    placement.execute()
+    assertEquals(0f, deltas.first(), 0f)
+    assertEquals(0f, deltas.last(), 0f)
+    assertEquals(1, resets)
+  }
+
   @Test
   fun originAndPanelAssetScopeIsolateSpatialPanel() {
     assertTrue(
@@ -1385,6 +1503,25 @@ class SpatialHostLogicTest {
     assertTrue(motion.isAtRest)
     motion.step(p, dt, mistFrame(2, yaw), false, resetSample = true)
     assertTrue(motion.isAtRest)
+  }
+
+  @Test
+  fun transientMissingParentClearsTheRestoredBendAndReacquiresWithoutStaleLag() {
+    val motion = InfieMistMotion()
+    val dt = 1f / 90f
+    repeat(90) { motion.step(Vec3(it * dt * 2f, 0f, 0f), dt, mistFrame(), false) }
+    assertFalse(motion.isAtRest)
+    assertTrue(motion.speedMps > 1f)
+    motion.reset() // Same operation as the Activity's missing-parent/restore-identity path.
+    assertTrue(motion.isAtRest)
+    assertEquals(0f, motion.speedMps, 0f)
+    motion.step(Vec3(10f, 3f, 2f), dt, mistFrame(1), false)
+    for (i in 0..4) assertEquals(MistRotation.IDENTITY, packedMist(motion.rotations(MistRotation.IDENTITY), i))
+    assertEquals(0f, motion.speedMps, 0f)
+    motion.step(Vec3(10f - dt, 3f, 2f), dt, mistFrame(1), false)
+    assertFalse(motion.isAtRest)
+    val tip = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
+    assertTrue("new leftward travel must trail right, with no resurrected rightward-travel bend", tip.x > 0f)
   }
 
   @Test

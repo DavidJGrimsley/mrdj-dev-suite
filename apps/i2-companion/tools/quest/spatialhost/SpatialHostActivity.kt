@@ -36,9 +36,6 @@ import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.Query
 import com.meta.spatial.core.SpatialFeature
 import com.meta.spatial.core.SpatialSDKExperimentalAPI
-import com.meta.spatial.core.SystemBase
-import com.meta.spatial.core.SystemDependencies
-import com.meta.spatial.core.SystemDependencyConfig
 import com.meta.spatial.core.Vector3
 import com.meta.spatial.core.Vector4
 import com.meta.spatial.isdk.IsdkDefaultCursorSystem
@@ -72,10 +69,6 @@ import com.meta.spatial.toolkit.PlaybackType
 import com.meta.spatial.toolkit.QuadShapeOptions
 import com.meta.spatial.toolkit.Scale
 import com.meta.spatial.toolkit.SceneObjectSystem
-import com.meta.spatial.toolkit.SceneUpdateTickTimeSystem
-import com.meta.spatial.toolkit.TickAnimationSystem
-import com.meta.spatial.toolkit.TickDataModelSystem
-import com.meta.spatial.toolkit.TickTransformSystem
 import com.meta.spatial.toolkit.Transform
 import com.meta.spatial.toolkit.UIPanelRenderOptions
 import com.meta.spatial.toolkit.UIPanelSettings
@@ -174,7 +167,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val alphaAttrIdx: Int,
   )
 
-  /** Pose queued by the sole Transform writer; it is synchronized by the next TickTransform. */
+  /** Pose queued by the sole Transform writer and synchronized later in this same tick. */
   private data class InfieMotionFrame(
     val pose: Pose,
     val scale: Float,
@@ -324,7 +317,6 @@ class SpatialHostActivity : AppSystemActivity() {
   private val placementEpoch = AtomicLong(0L)
   private val anchorMotionLock = Any()
   private var pendingInfieMotionFrame: InfieMotionFrame? = null
-  private var renderedInfieMotionFrame: InfieMotionFrame? = null
   private val mistResetSample = AtomicBoolean(true)
   private val mistMotion = InfieMistMotion()
   private var mistRig: MistRig? = null
@@ -370,8 +362,8 @@ class SpatialHostActivity : AppSystemActivity() {
   private val continueGate = ContinueButtonGate()
   /** The A debounce counts from here, so its Float seconds stay precise however long the device has been up. */
   private val inputClockOrigin = SystemClock.uptimeMillis()
-  private val faceUserSystem = FaceUserSystem()
-  private val mistTrailSystem = MistTrailSystem()
+  private val faceUserSystem = FaceUserSystem(::updateFacing) { mistResetSample.set(true) }
+  private val mistTrailSystem = MistTrailSystem(::updateMistTrail)
   private val chatState = BoundedChatState()
   private var lastModelCheck = 0L
   private var lastModelState: String? = null
@@ -403,8 +395,7 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     lessonMode = meetInfie.mode == ExperienceMode.MEET_INFIE
     refreshReducedMotion()
-    systemManager.registerSystem(faceUserSystem)
-    systemManager.registerSystem(mistTrailSystem)
+    registerSpatialHostSystems(systemManager, faceUserSystem, mistTrailSystem)
     Log.i(
       TAG,
       "activity_created exclusiveRuntime=true experience=${meetInfie.mode.wire} " +
@@ -419,6 +410,11 @@ class SpatialHostActivity : AppSystemActivity() {
       it.invalidate()
     }
     if (refreshReducedMotion()) publishSnapshot()
+  }
+
+  override fun onPostResume() {
+    super.onPostResume()
+    Log.i(TAG, "activity_post_resume_complete systemsSorted=true")
   }
 
   override fun onPause() {
@@ -1672,14 +1668,14 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   /**
-   * Runs after animation and placement. The captured pose is the previous host-written pose,
-   * already synchronized by this frame's TickTransform, not the next pose FaceUser just queued.
+   * Runs after the current placement, SDK animation and TickTransform synchronization.
+   * The queued pose and scale now match the rendered entity in this same tick.
    * Parent matrices are live animated mesh-local transforms; child overrides never enter that
    * parent frame. Neither the ring, parent sway, morph weights nor any material is modified.
    */
   private fun updateMistTrail() {
     if (mistDisabled) return
-    val frame = renderedInfieMotionFrame ?: return
+    val frame = pendingInfieMotionFrame ?: return
     val rig = try {
       resolveMistRig()
     } catch (failure: Exception) {
@@ -1694,6 +1690,9 @@ class SpatialHostActivity : AppSystemActivity() {
       if (changedMotion) mistResetSample.set(true)
       val matrix = rig.sceneObject.getNodeGlobalMatrix(rig.parent)
       if (matrix == null) {
+        // Identity on the mesh must also mean identity in the solver. Otherwise a transient
+        // matrix gap resurrects the retained pre-gap bend when the parent is available again.
+        mistMotion.reset()
         restoreMist(rig)
         mistResetSample.set(true)
         if (++mistMissingMatrices >= 30) {
@@ -1906,76 +1905,39 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
-  private inner class FaceUserSystem : SystemBase() {
-    @Volatile private var lastNanos = 0L
-
-    fun resetTimer() {
-      lastNanos = 0L
-      mistResetSample.set(true)
-    }
-
-    override fun getDependencies(): SystemDependencies {
-      return SystemDependencies(
-        mustRunBefore = mutableSetOf(),
-        mustRunAfter = mutableSetOf(
-          SystemDependencyConfig(TickDataModelSystem::class, false),
-          SystemDependencyConfig(TickTransformSystem::class, false),
-        ),
-      )
-    }
-
-    override fun execute() {
-      val panel = panelEntity ?: return
-      if (!panel.hasComponent<Transform>()) return
-      if (BuildConfig.DEBUG) reportDeviceModels()
-      val now = System.nanoTime()
-      // Zero on the first tick after a pause, so the entrance resumes where it stopped.
-      val dt = if (lastNanos == 0L) 0f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
-      lastNanos = now
-      // TickTransform already applied this prior frame. Keep the existing panel/pose ordering.
-      renderedInfieMotionFrame = pendingInfieMotionFrame
-      applyLayout(dt)
-      movePanels(dt)
-      val viewer = scene.getViewerPose()
-      updateInfie(viewer, viewerIsTracked(viewer), dt)
-      pollContinueButton()
-    }
-
-    private fun movePanels(dt: Float) {
-      if (recenterRequested.get()) {
-        if (placeInFrontOfViewer("recenter")) {
-          recenterRequested.set(false)
-        }
-        return
-      }
-      if (!hasPlaced) {
-        placeInFrontOfViewer("initial")
-        return
-      }
-      // Nothing to keep in view while Infie flies; a pending recovery waits for her landing.
-      val (shown, follower) = visiblePanel(appliedLayout) ?: return
-      if (!shown.hasComponent<Transform>()) return
-      val pose = shown.getComponent<Transform>().transform
-      val viewer = scene.getViewerPose()
-      if (viewerIsTracked(viewer) && recoverRequested.getAndSet(false)) {
-        // Measure recovery from the centered stageAnchor (0 deg) so glancing left toward Infie
-        // (-15 deg) never falsely triggers out-of-view recovery.
-        if (recoverPanelIfOutOfView(stageAnchor.position, viewer)) return
-      }
-      val next = if (viewerIsTracked(viewer)) yawTowardViewer(pose, viewer, follower, dt) else null
-      if (next != null) shown.setComponent(Transform(Pose(pose.t, next)))
-    }
+  private fun updateFacing(dt: Float) {
+    val panel = panelEntity ?: return
+    if (!panel.hasComponent<Transform>()) return
+    if (BuildConfig.DEBUG) reportDeviceModels()
+    applyLayout(dt)
+    movePanels(dt)
+    val viewer = scene.getViewerPose()
+    updateInfie(viewer, viewerIsTracked(viewer), dt)
+    pollContinueButton()
   }
 
-  private inner class MistTrailSystem : SystemBase() {
-    override fun getDependencies() = SystemDependencies(
-      mustRunBefore = mutableSetOf(SystemDependencyConfig(SceneUpdateTickTimeSystem::class, false)),
-      mustRunAfter = mutableSetOf(
-        SystemDependencyConfig(FaceUserSystem::class, false),
-        SystemDependencyConfig(TickAnimationSystem::class, false),
-      ),
-    )
-
-    override fun execute() = updateMistTrail()
+  private fun movePanels(dt: Float) {
+    if (recenterRequested.get()) {
+      if (placeInFrontOfViewer("recenter")) {
+        recenterRequested.set(false)
+      }
+      return
+    }
+    if (!hasPlaced) {
+      placeInFrontOfViewer("initial")
+      return
+    }
+    // Nothing to keep in view while Infie flies; a pending recovery waits for her landing.
+    val (shown, follower) = visiblePanel(appliedLayout) ?: return
+    if (!shown.hasComponent<Transform>()) return
+    val pose = shown.getComponent<Transform>().transform
+    val viewer = scene.getViewerPose()
+    if (viewerIsTracked(viewer) && recoverRequested.getAndSet(false)) {
+      // Measure recovery from the centered stageAnchor (0 deg) so glancing left toward Infie
+      // (-15 deg) never falsely triggers out-of-view recovery.
+      if (recoverPanelIfOutOfView(stageAnchor.position, viewer)) return
+    }
+    val next = if (viewerIsTracked(viewer)) yawTowardViewer(pose, viewer, follower, dt) else null
+    if (next != null) shown.setComponent(Transform(Pose(pose.t, next)))
   }
 }
