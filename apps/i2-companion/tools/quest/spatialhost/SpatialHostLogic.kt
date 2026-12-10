@@ -5,6 +5,7 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import java.util.Locale
@@ -50,31 +51,70 @@ internal object SpatialHostConfig {
    * positive toward the viewer's right.
    */
   const val INFIE_LAND_YAW_RAD = -0.2617994f // 15 degrees left of center
-  /** Unified floating surface slot for both Meet Infie and Home, right of Infie. */
+  /** Unified floating surface slot for Meet Infie, right of Infie. */
   const val EXPERIENCE_YAW_RAD = 0.3141593f // 18 degrees right
   const val MESSAGES_YAW_RAD = EXPERIENCE_YAW_RAD
   const val HOME_PANEL_YAW_RAD = EXPERIENCE_YAW_RAD
-  /** Unified floating surface: transparent, same size across tutorial and Home (controls sit on their own bar). */
+  /**
+   * Home Depth spatial slots: preserving the shared viewerRight convention, +26 deg places
+   * chat at world -X (viewer-left when facing +Z) and -27 deg places projects at world +X
+   * (viewer-right when facing +Z), with 3D Infie high near center.
+   */
+  const val HOME_MESSAGES_YAW_RAD = 0.4537856f // +26 degrees (viewer-left)
+  const val HOME_PROJECTS_YAW_RAD = -0.4712389f // -27 degrees (viewer-right)
+  const val HOME_INFIE_YAW_RAD = 0f // centered horizontally
+  /** Raises Infie above the 0.46 m side panels (bottom clears panel tops at +0.23 m). */
+  const val HOME_INFIE_LIFT_M = 0.32f
+  /** Unified floating conversation surface. */
   const val MESSAGES_WIDTH_M = 0.58f
   const val MESSAGES_HEIGHT_M = 0.46f
+  /** Home right-side Active Projects + New Project panel (576 x 414 CSS px at 900 dp/m). */
+  const val PROJECTS_WIDTH_M = 0.64f
+  const val PROJECTS_HEIGHT_M = 0.46f
+  const val PROJECTS_DP_PER_M = 900f
+  /** Single approaching Project depth landing card (486 x 319 CSS px at 760 dp/m). */
+  const val PROJECT_CARD_WIDTH_M = 0.64f
+  const val PROJECT_CARD_HEIGHT_M = 0.42f
   /**
-   * Independent centered, low-FOV, tap-friendly control bar on a flat panel, pitched 24 deg
-   * upward toward the viewer at comfortable direct hand-poke reach (0.50 m). It uses the same
-   * flat-quad panel input path as the messages and sign-in panels (device-proven for both the
-   * controller ray and direct hand poke, and confirmed working on the headset by the user).
-   * The earlier cylinder version took no presses on device: its touch surface most likely did
-   * not sit where its curve was drawn (the SDK draws the cylinder with its axis at the entity,
-   * while ISDK's native glue can shift its curved surface one radius along the panel's Z), so
-   * a curve waits for a version whose touch surface is verified on the headset.
-   * At 1000 dp/m, 1 CSS px equals 1.0 mm (560 x 94 CSS px).
+   * Independent centered, low-FOV, tap-friendly control bar, pitched 24 deg upward toward the
+   * viewer at comfortable direct hand-poke reach (0.50 m). Its input surface is the same flat
+   * `QuadShapeOptions` panel path as the messages and sign-in panels (device-proven for both the
+   * controller ray and direct hand poke); only its drawn mesh is gently bent (see
+   * [ControlsBentSurface]). At 1280 dp/m, 0.80 x 0.148 m provides 1024 x 189 CSS px for the
+   * desktop Header actions, inline upper tray, and >= 42 mm tall hand-poke targets. Widening from
+   * 0.72 m moved the far corners toward the Messages arc, so [CONTROLS_DISTANCE_M] came in 2 cm
+   * (0.50 -> 0.48 m) to keep every bar point >= 10 cm in front of it, and [CONTROLS_BELOW_EYE_M]
+   * dropped 5 mm (0.34 -> 0.345 m) to keep the far corners >= 3 deg below it in the eye line.
    */
-  const val CONTROLS_WIDTH_M = 0.56f
-  const val CONTROLS_HEIGHT_M = 0.094f
-  const val CONTROLS_DP_PER_M = 1000f
+  const val CONTROLS_WIDTH_M = 0.80f
+  const val CONTROLS_HEIGHT_M = 0.148f
+  const val CONTROLS_DP_PER_M = 1280f
   const val CONTROLS_RESOLUTION_SCALE = 1.5f
-  const val CONTROLS_DISTANCE_M = 0.50f
-  const val CONTROLS_BELOW_EYE_M = 0.30f
+  const val CONTROLS_DISTANCE_M = 0.48f
+  const val CONTROLS_BELOW_EYE_M = 0.345f
   const val CONTROLS_PITCH_RAD = 0.41887903f // 24 degrees tilted upward toward viewer
+  /**
+   * Radius of the production bar's bent visual mesh. Over the 0.80 m chord the arc rises
+   * 20 mm at its ends; the flat input plane sits at mid-depth, so the drawn surface is never
+   * more than [ControlsBentSurface.maxDepthDeviation] (10 mm) in front of or behind it.
+   */
+  const val CONTROLS_CURVE_RADIUS_M = 4.0f
+  /** Vertical strips in the bent mesh; 48 keeps the chord error below 0.03 mm. */
+  const val CONTROLS_CURVE_COLUMNS = 48
+  /** Debug-only standard SDK cylinder calibration parameters (flat input remains default). */
+  const val CONTROLS_DEBUG_CURVE_RADIUS_M = 2.0f
+  const val CONTROLS_FLAT_REF_OFFSET_M = 0.18f
+  /** Smooth glide when transitioning from Meet Infie slots into Home Depth layout. */
+  const val HOME_SETTLE_GLIDE_S = 0.60f
+  /** Home <-> Project depth transition timings and spatial motion bounds. */
+  const val DEPTH_TRANSITION_MOTION_S = 0.90f
+  const val DEPTH_TRANSITION_EXIT_END_S = 0.45f
+  const val DEPTH_TRANSITION_ENTER_START_S = 0.15f
+  const val DEPTH_TRANSITION_CALM_S = 0.36f
+  const val DEPTH_PASS_BEHIND_M = 1.65f
+  const val DEPTH_PASS_SPREAD_M = 0.48f
+  const val DEPTH_PASS_LIFT_M = 0.26f
+  const val DEPTH_CARD_START_M = 2.80f
   /**
    * Render order offset within Meta Spatial SDK 0.15.0's documented -3..+3 range so
    * translucent mesh panels and glass rims always draw before ISDK cursors and lasers (0).
@@ -184,6 +224,16 @@ internal sealed class PanelCommand {
   data object OnboardingSkip : PanelCommand()
   data object OnboardingReplay : PanelCommand()
   data class ReducedMotion(val preference: MotionPreference) : PanelCommand()
+  data class OpenProject(val projectId: String) : PanelCommand()
+  data object ReturnHome : PanelCommand()
+}
+
+/** Stable allowlisted project IDs mirrored by apps/i2-ide-prototype/src/spatial/contracts.ts. */
+internal object HomeProjects {
+  val IDS = setOf("pet", "nothotdog")
+  val ORDERED_IDS = listOf("pet", "nothotdog")
+
+  fun isValid(id: String?): Boolean = id != null && id in IDS
 }
 
 internal object SpatialOriginPolicy {
@@ -264,6 +314,7 @@ internal object PanelProtocol {
     "onboarding.complete" to PanelCommand.OnboardingComplete,
     "onboarding.skip" to PanelCommand.OnboardingSkip,
     "onboarding.replay" to PanelCommand.OnboardingReplay,
+    "depth.home" to PanelCommand.ReturnHome,
   )
 
   fun parseCommand(raw: String): PanelCommand? {
@@ -313,6 +364,12 @@ internal object PanelProtocol {
         if (parsed <= 0) return null
         return PanelCommand.OnboardingRevealed(parsed)
       }
+      "depth.openProject" -> {
+        if (keys != setOf("version", "type", "projectId")) return null
+        val projectId = json.opt("projectId")
+        if (projectId !is String || !HomeProjects.isValid(projectId)) return null
+        return PanelCommand.OpenProject(projectId)
+      }
       "chat.submit" -> {
         if (keys != setOf("version", "type", "text")) return null
         val text = json.opt("text")
@@ -349,6 +406,11 @@ internal enum class SessionStage(val wire: String) {
   READY("ready"),
 }
 
+internal enum class DepthMode(val wire: String) {
+  HOME("home"),
+  PROJECT("project"),
+}
+
 /** What is on screen. The activity applies it to the entities on the system thread. */
 internal enum class HostLayout {
   /** The main panel shows sign-in; Infie is hidden. */
@@ -357,18 +419,296 @@ internal enum class HostLayout {
   ENTRANCE,
   /** The lesson's floating messages beside Infie, with the centered control bar below. */
   LESSON,
-  /** Seamless Home conversation beside Infie, with the centered control bar below. */
-  HOME;
+  /** Home Depth: chat left, projects right, 3D Infie high near center, controls below. */
+  HOME,
+  /** Single Project depth landing card reading "Project depth for <project>". */
+  PROJECT;
 
   val showsMessages: Boolean get() = this == LESSON || this == HOME
-  val showsControls: Boolean get() = this == LESSON || this == HOME
+  val showsProjects: Boolean get() = this == HOME
+  val showsControls: Boolean get() = this == LESSON || this == HOME || this == PROJECT
+  val showsProjectCard: Boolean get() = this == PROJECT
 
   companion object {
-    fun of(stage: SessionStage, lessonMode: Boolean): HostLayout = when (stage) {
+    fun of(
+      stage: SessionStage,
+      lessonMode: Boolean,
+      depth: DepthMode = DepthMode.HOME,
+    ): HostLayout = when (stage) {
       SessionStage.SIGN_IN -> SIGN_IN
       SessionStage.ENTRANCE -> ENTRANCE
-      SessionStage.READY -> if (lessonMode) LESSON else HOME
+      SessionStage.READY -> when {
+        lessonMode -> LESSON
+        depth == DepthMode.PROJECT -> PROJECT
+        else -> HOME
+      }
     }
+  }
+}
+
+/** Per-frame computed visibility, poses, and Infie opacity for an active Home <-> Project transition. */
+internal data class DepthTransitionFrame(
+  val homeVisible: Boolean,
+  val projectVisible: Boolean,
+  val messagesPlacement: PanelPlacement,
+  val projectsPlacement: PanelPlacement,
+  val controlsPlacement: TiltedPanelPlacement,
+  val projectPlacement: PanelPlacement,
+  val infieStand: InfieStand,
+  val infieOpacity: Float,
+)
+
+/**
+ * Host-authoritative Home <-> Project depth navigation and transition timeline.
+ *
+ * - Carries the exact allowlisted project ID ("pet" or "nothotdog").
+ * - Rejects duplicate inputs while a transition is active or when already on the target project.
+ * - Advances on active (unpaused) dt so pause/resume freezes smoothly without jumps.
+ * - Computes every moving pose purely from [StageLayout] + [anchor], so recentering mid-transition
+ *   keeps all departing and approaching elements aligned to the viewer's new heading while headset
+ *   tracking remains the sole owner of the camera.
+ */
+internal class DepthNavigator {
+  var depth: DepthMode = DepthMode.HOME
+    @Synchronized get
+    private set
+  var projectId: String? = null
+    @Synchronized get
+    private set
+  var active: Boolean = false
+    @Synchronized get
+    private set
+  var from: DepthMode = DepthMode.HOME
+    @Synchronized get
+    private set
+  var to: DepthMode = DepthMode.HOME
+    @Synchronized get
+    private set
+  var calm: Boolean = false
+    @Synchronized get
+    private set
+  var elapsedSeconds: Float = 0f
+    @Synchronized get
+    private set
+
+  @Synchronized
+  fun openProject(id: String, reducedMotion: Boolean): Boolean {
+    if (!HomeProjects.isValid(id)) return false
+    if (active || depth != DepthMode.HOME) return false
+    from = depth
+    to = DepthMode.PROJECT
+    depth = DepthMode.PROJECT
+    projectId = id
+    active = true
+    calm = reducedMotion
+    elapsedSeconds = 0f
+    return true
+  }
+
+  @Synchronized
+  fun returnHome(reducedMotion: Boolean): Boolean {
+    if (active || depth == DepthMode.HOME) return false
+    from = depth
+    to = DepthMode.HOME
+    depth = DepthMode.HOME
+    active = true
+    calm = reducedMotion
+    elapsedSeconds = 0f
+    return true
+  }
+
+  @Synchronized
+  fun resetToHome() {
+    depth = DepthMode.HOME
+    projectId = null
+    active = false
+    from = DepthMode.HOME
+    to = DepthMode.HOME
+    calm = false
+    elapsedSeconds = 0f
+  }
+
+  /** Switching into Calm mid-transition stops 3D fly-past and completes as a simple fade. */
+  @Synchronized
+  fun syncReducedMotion(reducedMotion: Boolean): Boolean {
+    if (!active || !reducedMotion || calm) return false
+    val progress = (elapsedSeconds / durationFor(calm = false)).coerceIn(0f, 1f)
+    calm = true
+    elapsedSeconds = progress * durationFor(calm = true)
+    return true
+  }
+
+  @Synchronized
+  fun tick(dtSeconds: Float): Boolean {
+    if (!active) return false
+    elapsedSeconds += dtSeconds.coerceIn(0f, 0.1f)
+    if (elapsedSeconds < durationFor(calm)) return false
+    active = false
+    from = depth
+    to = depth
+    elapsedSeconds = 0f
+    return true
+  }
+
+  @Synchronized
+  fun contextJson(): JSONObject = contextJson(depth, projectId)
+
+  @Synchronized
+  fun transitionJson(): JSONObject = transitionJson(active, from, to, calm)
+
+  @Synchronized
+  fun frame(anchor: PanelPlacement, liveViewer: Vec3?): DepthTransitionFrame? {
+    if (!active) return null
+    val total = durationFor(calm)
+    val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+    val right = StageLayout.viewerRight(anchor.forwardToViewer)
+    val nominal = StageLayout.nominalViewer(anchor)
+    val homeMsg = StageLayout.homeMessages(anchor)
+    val homePrj = StageLayout.homeProjects(anchor)
+    val homeCtrl = StageLayout.controls(anchor)
+    val homeInfie = StageLayout.homeInfie(anchor)
+    val targetCard = StageLayout.projectCard(anchor)
+
+    if (calm) {
+      val half = total * 0.5f
+      val leavingHome = from == DepthMode.HOME && to == DepthMode.PROJECT
+      val homeVisible = if (leavingHome) elapsedSeconds < half else elapsedSeconds >= half
+      val projectVisible = if (leavingHome) elapsedSeconds >= half else elapsedSeconds < half
+      val infieOpacity = if (leavingHome) {
+        (1f - (elapsedSeconds / half).coerceIn(0f, 1f))
+      } else {
+        ((elapsedSeconds - half) / half).coerceIn(0f, 1f)
+      }
+      val stand = InfiePlacementCalculator.stand(homeInfie.position, homeInfie.forwardToViewer, 0f, liveViewer)
+      return DepthTransitionFrame(
+        homeVisible = homeVisible,
+        projectVisible = projectVisible,
+        messagesPlacement = homeMsg,
+        projectsPlacement = homePrj,
+        controlsPlacement = homeCtrl,
+        projectPlacement = targetCard,
+        infieStand = stand,
+        infieOpacity = infieOpacity,
+      )
+    }
+
+    val exitEnd = SpatialHostConfig.DEPTH_TRANSITION_EXIT_END_S
+    val enterStart = SpatialHostConfig.DEPTH_TRANSITION_ENTER_START_S
+    val leavingHome = from == DepthMode.HOME && to == DepthMode.PROJECT
+    val exitU = InfieEntrance.smoother((elapsedSeconds / exitEnd).coerceIn(0f, 1f))
+    val enterU = InfieEntrance.smoother(((elapsedSeconds - enterStart) / (total - enterStart)).coerceIn(0f, 1f))
+
+    if (leavingHome) {
+      // Home elements pass backward and slightly upward behind the viewer with outward spread
+      // along each slot's side (+right for chat, -right for projects) so nothing crosses the face
+      // or crowds the stationary control bar.
+      val back = SpatialHostConfig.DEPTH_PASS_BEHIND_M * exitU
+      val arc = 1f - (1f - exitU) * (1f - exitU) * (1f - exitU)
+      val spread = SpatialHostConfig.DEPTH_PASS_SPREAD_M * arc
+      val lift = SpatialHostConfig.DEPTH_PASS_LIFT_M * arc
+      val msgPos = Vec3(
+        homeMsg.position.x - ahead.x * back + right.x * spread,
+        homeMsg.position.y + lift,
+        homeMsg.position.z - ahead.z * back + right.z * spread,
+      )
+      val prjPos = Vec3(
+        homePrj.position.x - ahead.x * back - right.x * spread,
+        homePrj.position.y + lift,
+        homePrj.position.z - ahead.z * back - right.z * spread,
+      )
+      val infiePos = Vec3(
+        homeInfie.position.x - ahead.x * back,
+        homeInfie.position.y + 0.18f * exitU,
+        homeInfie.position.z - ahead.z * back,
+      )
+      val cardDistance = SpatialHostConfig.DEPTH_CARD_START_M +
+        (SpatialHostConfig.WORKSPACE_DISTANCE_M - SpatialHostConfig.DEPTH_CARD_START_M) * enterU
+      val cardPos = Vec3(
+        nominal.x + ahead.x * cardDistance,
+        targetCard.position.y,
+        nominal.z + ahead.z * cardDistance,
+      )
+      return DepthTransitionFrame(
+        homeVisible = elapsedSeconds < exitEnd,
+        projectVisible = elapsedSeconds >= enterStart,
+        messagesPlacement = homeMsg.copy(position = msgPos),
+        projectsPlacement = homePrj.copy(position = prjPos),
+        controlsPlacement = homeCtrl,
+        projectPlacement = targetCard.copy(position = cardPos),
+        infieStand = InfiePlacementCalculator.stand(infiePos, homeInfie.forwardToViewer, 0f, liveViewer),
+        infieOpacity = (1f - exitU).coerceIn(0f, 1f),
+      )
+    }
+
+    // Returning Project -> Home: project card recedes ahead while Home glides back into place
+    // around the stationary control bar.
+    val recedeDist = SpatialHostConfig.WORKSPACE_DISTANCE_M +
+      (SpatialHostConfig.DEPTH_CARD_START_M - SpatialHostConfig.WORKSPACE_DISTANCE_M) * exitU
+    val cardPos = Vec3(
+      nominal.x + ahead.x * recedeDist,
+      targetCard.position.y,
+      nominal.z + ahead.z * recedeDist,
+    )
+    val returnU = (1f - enterU) * 0.65f
+    val returnArc = 1f - (1f - returnU) * (1f - returnU) * (1f - returnU)
+    val returnBack = SpatialHostConfig.DEPTH_PASS_BEHIND_M * returnU
+    val returnSpread = SpatialHostConfig.DEPTH_PASS_SPREAD_M * returnArc
+    val returnLift = SpatialHostConfig.DEPTH_PASS_LIFT_M * returnArc
+    val msgPos = Vec3(
+      homeMsg.position.x - ahead.x * returnBack + right.x * returnSpread,
+      homeMsg.position.y + returnLift,
+      homeMsg.position.z - ahead.z * returnBack + right.z * returnSpread,
+    )
+    val prjPos = Vec3(
+      homePrj.position.x - ahead.x * returnBack - right.x * returnSpread,
+      homePrj.position.y + returnLift,
+      homePrj.position.z - ahead.z * returnBack - right.z * returnSpread,
+    )
+    val infiePos = Vec3(
+      homeInfie.position.x - ahead.x * returnBack,
+      homeInfie.position.y + 0.12f * (1f - enterU),
+      homeInfie.position.z - ahead.z * returnBack,
+    )
+    return DepthTransitionFrame(
+      homeVisible = elapsedSeconds >= enterStart,
+      projectVisible = elapsedSeconds < exitEnd,
+      messagesPlacement = homeMsg.copy(position = msgPos),
+      projectsPlacement = homePrj.copy(position = prjPos),
+      controlsPlacement = homeCtrl,
+      projectPlacement = targetCard.copy(position = cardPos),
+      infieStand = InfiePlacementCalculator.stand(infiePos, homeInfie.forwardToViewer, 0f, liveViewer),
+      infieOpacity = enterU.coerceIn(0f, 1f),
+    )
+  }
+
+  companion object {
+    fun durationFor(calm: Boolean): Float =
+      if (calm) SpatialHostConfig.DEPTH_TRANSITION_CALM_S else SpatialHostConfig.DEPTH_TRANSITION_MOTION_S
+
+    fun contextJson(depth: DepthMode, projectId: String?): JSONObject = when (depth) {
+      DepthMode.PROJECT -> JSONObject()
+        .put("depth", DepthMode.PROJECT.wire)
+        .put("projectId", projectId ?: HomeProjects.ORDERED_IDS.first())
+      DepthMode.HOME -> JSONObject().put("depth", DepthMode.HOME.wire)
+    }
+
+    fun transitionJson(active: Boolean, from: DepthMode, to: DepthMode, calm: Boolean): JSONObject = JSONObject()
+      .put("active", active)
+      .put("from", from.wire)
+      .put("to", to.wire)
+      .put("calm", calm)
+
+    val LARGEST_CONTEXT: JSONObject = contextJson(
+      DepthMode.PROJECT,
+      HomeProjects.ORDERED_IDS.maxBy { it.length },
+    )
+
+    val LARGEST_TRANSITION: JSONObject = transitionJson(
+      active = false,
+      from = DepthMode.PROJECT,
+      to = DepthMode.PROJECT,
+      calm = false,
+    )
   }
 }
 
@@ -834,10 +1174,12 @@ internal class BoundedChatState(
     }
   }
 
-  /** Defaults to the largest session and experience objects so the cap holds for every state. */
+  /** Defaults to the largest session, experience, context, and transition objects so the cap holds for every state. */
   fun snapshotJson(
     experience: JSONObject = MeetInfieState.LARGEST_EXPERIENCE,
     session: JSONObject = HostSession.LARGEST_SESSION,
+    context: JSONObject = DepthNavigator.LARGEST_CONTEXT,
+    transition: JSONObject = DepthNavigator.LARGEST_TRANSITION,
   ): String {
     val encoded = JSONArray()
     for (message in messages) {
@@ -851,7 +1193,8 @@ internal class BoundedChatState(
     return JSONObject()
       .put("version", 1)
       .put("type", "state.snapshot")
-      .put("context", JSONObject().put("depth", "home"))
+      .put("context", context)
+      .put("transition", transition)
       .put("session", session)
       .put("experience", experience)
       .put("messages", encoded)
@@ -867,6 +1210,248 @@ internal data class PanelPlacement(
   val position: Vec3,
   val forwardToViewer: HorizontalDir,
 )
+
+/** Vertex data for a custom panel mesh, ready for `SceneMesh.meshWithMaterials`. */
+internal class BentPanelMesh(
+  val positions: FloatArray,
+  val normals: FloatArray,
+  val uvs: FloatArray,
+  val indices: IntArray,
+) {
+  val vertexCount: Int get() = positions.size / 3
+}
+
+/**
+ * The production control bar's drawn surface: a flat panel bent around a vertical axis on the
+ * viewer's side so its ends lean toward the viewer.
+ *
+ * Input stays on the flat `QuadShapeOptions` surface (the path proven on the headset for the
+ * controller ray and direct hand poke). Previous curved bars changed the ISDK collision surface
+ * (`CylinderShapeOptions` + `IsdkCurvedPanel`) and never established that the drawn and touchable
+ * cylinders coincided. Here the collision surface does not change at all; only the mesh does:
+ * - Each column keeps the flat panel's local X, so the pixel at texture `u` is drawn directly in
+ *   front of or behind the flat point that ISDK maps to the same `u` (no sideways error).
+ * - The flat input plane sits at the arc's mid-depth, so the drawn surface is at most
+ *   [maxDepthDeviation] from it: behind it at the center, in front of it at both ends.
+ *
+ * Frame (Spatial SDK is left-handed: +X right, +Y up, +Z away from the viewer): the panel front
+ * faces local -Z. Texture `u` grows toward +X (the viewer's right) and `v = 0` is the page top,
+ * matching ISDK hit UVs (`u = 0.80` -> page x 80%; `v = 0.20` -> page y 20%).
+ */
+internal object ControlsBentSurface {
+  /** How far the arc's ends rise toward the viewer relative to its center. */
+  fun sagitta(widthMeters: Float, radiusMeters: Float): Float {
+    val half = widthMeters / 2f
+    require(radiusMeters > half) { "radius must exceed half the width" }
+    return radiusMeters - sqrt(radiusMeters * radiusMeters - half * half)
+  }
+
+  /** The largest distance between the drawn surface and the flat input plane. */
+  fun maxDepthDeviation(widthMeters: Float, radiusMeters: Float): Float = sagitta(widthMeters, radiusMeters) / 2f
+
+  /** Local Z of the drawn surface at local [x] (negative = toward the viewer). */
+  fun localZ(x: Float, widthMeters: Float, radiusMeters: Float): Float {
+    val rise = radiusMeters - sqrt(radiusMeters * radiusMeters - x * x)
+    return maxDepthDeviation(widthMeters, radiusMeters) - rise
+  }
+
+  fun build(
+    widthMeters: Float = SpatialHostConfig.CONTROLS_WIDTH_M,
+    heightMeters: Float = SpatialHostConfig.CONTROLS_HEIGHT_M,
+    radiusMeters: Float = SpatialHostConfig.CONTROLS_CURVE_RADIUS_M,
+    columns: Int = SpatialHostConfig.CONTROLS_CURVE_COLUMNS,
+  ): BentPanelMesh {
+    require(columns >= 1)
+    val half = maxDepthDeviation(widthMeters, radiusMeters)
+    // The bend's axis lies on the viewer's side: x = 0, z = half - radius.
+    val axisZ = half - radiusMeters
+    val vertices = (columns + 1) * 2
+    val positions = FloatArray(vertices * 3)
+    val normals = FloatArray(vertices * 3)
+    val uvs = FloatArray(vertices * 2)
+    for (i in 0..columns) {
+      val u = i.toFloat() / columns
+      val x = (u - 0.5f) * widthMeters
+      val z = localZ(x, widthMeters, radiusMeters)
+      val nx = -x / radiusMeters
+      val nz = (axisZ - z) / radiusMeters
+      for (row in 0..1) {
+        val k = i * 2 + row
+        val y = if (row == 0) heightMeters / 2f else -heightMeters / 2f
+        positions[k * 3] = x
+        positions[k * 3 + 1] = y
+        positions[k * 3 + 2] = z
+        normals[k * 3] = nx
+        normals[k * 3 + 1] = 0f
+        normals[k * 3 + 2] = nz
+        uvs[k * 2] = u
+        uvs[k * 2 + 1] = row.toFloat()
+      }
+    }
+    // Both windings, like the SDK's default thin panel box, so the bar never depends on an
+    // unverified front-face convention.
+    val indices = IntArray(columns * 12)
+    var n = 0
+    for (i in 0 until columns) {
+      val top = i * 2
+      val bottom = top + 1
+      val nextTop = top + 2
+      val nextBottom = top + 3
+      for (tri in intArrayOf(top, bottom, nextTop, nextTop, bottom, nextBottom)) indices[n++] = tri
+      for (tri in intArrayOf(top, nextTop, bottom, nextTop, nextBottom, bottom)) indices[n++] = tri
+    }
+    return BentPanelMesh(positions, normals, uvs, indices)
+  }
+}
+
+/**
+ * The immersive backdrop: a dark navy sky with four broad, soft, low-contrast brand-colored
+ * glows (the desktop app's radial-gradient background) slowly orbiting the viewer, each on its
+ * own tilted plane, direction and speed.
+ *
+ * Color space: Spatial SDK 0.15.0 uses `Material.baseColor` and unlit texture texels as
+ * display (sRGB) values. A Quest 3S capture of the previous build showed the sky at exactly
+ * `linear(#0a0814) x 255` = (1,1,1) and the teal light at (1,27,25), so values here are passed
+ * as sRGB / 255 with no linear conversion.
+ *
+ * Each glow is an additive, unlit, depth-write-off billboard whose texture falls smoothly to
+ * pure black at its rim, so it can never show an edge, point or streak, and its draw order
+ * cannot pop. Comfort: glows stay 8-11.5 m away, never cross the viewer, take 2.5-4.5 minutes
+ * per orbit (<= 2.4 deg/s), never flash, and freeze under reduced motion. Performance: one
+ * opaque sky plus four 4-vertex quads sharing small static textures; nothing is hittable.
+ */
+internal object AmbientBackdrop {
+  /** Dark navy sky, a bluer take on the IDE's dark gradient base, still dark enough to rest the eyes. */
+  const val SKY_SRGB = 0x0D1630
+  /** Glow texture edge length; bilinear filtering smooths it over the 40-degree billboard. */
+  const val GLOW_TEXTURE_PX = 128
+  /** Translucent queue order below the panels (-1) and ISDK cursors (0), so glows draw first. */
+  const val GLOW_RENDER_ORDER = -10
+
+  data class OrbitGlow(
+    val name: String,
+    val colorSrgb: Int,
+    val orbitRadiusM: Float,
+    /** Seconds per orbit; the sign sets the direction. */
+    val periodS: Float,
+    /** Orbit plane tilt about X, then turned about Y by [nodeRad]. */
+    val tiltRad: Float,
+    val nodeRad: Float,
+    val phaseRad: Float,
+    /** Billboard width and height. */
+    val diameterM: Float,
+    /** Fraction of the brand color added at the glow's center (kept low-contrast). */
+    val peak: Float,
+  )
+
+  val GLOWS: List<OrbitGlow> = listOf(
+    OrbitGlow("teal", 0x2DD4BF, 9.0f, 150f, 0.35f, 0.0f, 0.0f, 7.0f, 0.16f),
+    OrbitGlow("mint", 0xABEFA3, 10.5f, -190f, -0.60f, 1.2f, 2.1f, 8.0f, 0.12f),
+    OrbitGlow("sky", 0x7DD3FC, 8.0f, 230f, 0.95f, 2.4f, 4.0f, 6.0f, 0.15f),
+    OrbitGlow("purple", 0xA78BFA, 11.5f, -270f, -0.25f, 3.7f, 5.2f, 9.0f, 0.18f),
+  )
+
+  private fun channels(srgb: Int): FloatArray = floatArrayOf(
+    ((srgb shr 16) and 0xFF) / 255f,
+    ((srgb shr 8) and 0xFF) / 255f,
+    (srgb and 0xFF) / 255f,
+  )
+
+  /** Sky `baseColor` in the display (sRGB 0..1) values the SDK expects. */
+  fun skyColor(): FloatArray = channels(SKY_SRGB)
+
+  /**
+   * Radial falloff for normalized radius `r` (0 center, 1 rim): `(1 - r^2)^3`. Gaussian-like,
+   * monotonic, exactly 0 with zero slope at the rim, so the billboard edge is invisible.
+   */
+  fun falloff(r: Float): Float {
+    if (r >= 1f) return 0f
+    val k = 1f - r * r
+    return k * k * k
+  }
+
+  /**
+   * One opaque ARGB texel of a glow texture (additive: black adds nothing). A fixed +/- half
+   * code-value ordered dither keeps the shallow gradient from banding; the rim stays pure black.
+   */
+  fun glowTexel(glow: OrbitGlow, x: Int, y: Int, size: Int = GLOW_TEXTURE_PX): Int {
+    val half = size / 2f
+    val dx = (x + 0.5f - half) / half
+    val dy = (y + 0.5f - half) / half
+    val f = falloff(kotlin.math.sqrt(dx * dx + dy * dy)) * glow.peak
+    if (f <= 0f) return 0xFF000000.toInt()
+    val bayer = intArrayOf(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
+    val dither = (bayer[(y and 3) * 4 + (x and 3)] + 0.5f) / 16f - 0.5f
+    val c = channels(glow.colorSrgb)
+    val rgb = IntArray(3) { (c[it] * f * 255f + dither).roundToInt().coerceIn(0, 255) }
+    return (0xFF shl 24) or (rgb[0] shl 16) or (rgb[1] shl 8) or rgb[2]
+  }
+
+  /** Visual size of a glow as seen from the orbit center. */
+  fun angularDiameterDeg(glow: OrbitGlow): Float =
+    (2.0 * atan2(glow.diameterM / 2.0, glow.orbitRadiusM.toDouble()) * 180.0 / Math.PI).toFloat()
+
+  /** Unit normal of the glow's orbit plane. */
+  fun orbitAxis(glow: OrbitGlow): Vec3 = Vec3(
+    sin(glow.tiltRad) * sin(glow.nodeRad),
+    cos(glow.tiltRad),
+    sin(glow.tiltRad) * cos(glow.nodeRad),
+  )
+
+  /** Degrees per second the glow travels around the viewer. */
+  fun degreesPerSecond(glow: OrbitGlow): Float = 360f / abs(glow.periodS)
+
+  fun position(glow: OrbitGlow, center: Vec3, timeSeconds: Float): Vec3 {
+    val theta = glow.phaseRad + (2.0 * Math.PI * timeSeconds / glow.periodS).toFloat()
+    val cx = cos(theta) * glow.orbitRadiusM
+    val cz = sin(theta) * glow.orbitRadiusM
+    // Tilt about X, then turn about Y.
+    val ty = -cz * sin(glow.tiltRad)
+    val tz = cz * cos(glow.tiltRad)
+    return Vec3(
+      center.x + cx * cos(glow.nodeRad) + tz * sin(glow.nodeRad),
+      center.y + ty,
+      center.z - cx * sin(glow.nodeRad) + tz * cos(glow.nodeRad),
+    )
+  }
+
+  /** Unit direction from a glow toward the orbit center; the billboard's plane faces it. */
+  fun facing(position: Vec3, center: Vec3): Vec3 {
+    val x = center.x - position.x
+    val y = center.y - position.y
+    val z = center.z - position.z
+    val len = kotlin.math.sqrt(x * x + y * y + z * z)
+    return Vec3(x / len, y / len, z / len)
+  }
+
+  /**
+   * A flat square billboard in its local XY plane (faces local +/-Z), UV (0,0) at the top-left,
+   * wound both ways so it shows from either side like the SDK's own panel box.
+   */
+  fun billboard(diameterM: Float): BentPanelMesh {
+    val h = diameterM / 2f
+    val positions = floatArrayOf(-h, h, 0f, h, h, 0f, -h, -h, 0f, h, -h, 0f)
+    val normals = floatArrayOf(0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f)
+    val uvs = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+    val indices = intArrayOf(0, 1, 2, 1, 3, 2, 0, 2, 1, 1, 2, 3)
+    return BentPanelMesh(positions, normals, uvs, indices)
+  }
+
+  /** Advances orbit time; reduced motion holds every glow still (no jump when it resumes). */
+  fun advance(timeSeconds: Float, dtSeconds: Float, reducedMotion: Boolean): Float =
+    if (reducedMotion) timeSeconds else timeSeconds + dtSeconds.coerceIn(0f, 0.1f)
+}
+
+internal enum class ControlsCurveCalibrationMode(val wire: String) {
+  FLAT("flat"),
+  CYLINDER_AXIS("cylinder-axis"),
+  CYLINDER_MIDPOINT("cylinder-midpoint");
+
+  companion object {
+    fun fromWire(value: String?): ControlsCurveCalibrationMode =
+      entries.firstOrNull { it.wire == value } ?: FLAT
+  }
+}
 
 /**
  * Pose and geometry for the flat, upward-tilted control bar panel (`QuadShapeOptions`).
@@ -954,8 +1539,10 @@ internal data class InfieStand(val position: Vec3, val faceX: Float, val faceZ: 
  * the nominal viewer in front of the anchor: Infie lands left of center, the floating
  * messages sit on her right, and the full panel at the end a little further right.
  *
- * Spatial SDK is right-handed with +Y up: for a viewer looking along f, their right
- * is f x up. [PanelPlacement.forwardToViewer] points from the anchor toward the viewer.
+ * [PanelPlacement.forwardToViewer] points from the anchor toward the viewer. Note: Meta's
+ * Spatial SDK docs ("3D objects > Coordinate system and units") state the SDK is left-handed
+ * (+X right, +Y up, +Z away from the viewer), so [viewerRight] actually returns the viewer's
+ * left; the Home yaw constants above already compensate, as confirmed on the headset.
  */
 internal object StageLayout {
   fun viewerRight(front: HorizontalDir): HorizontalDir = HorizontalDir(front.z, -front.x)
@@ -1008,6 +1595,47 @@ internal object StageLayout {
 
   fun homePanel(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.HOME_PANEL_YAW_RAD)
 
+  /** Home Depth left slot: conversation and composer. */
+  fun homeMessages(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.HOME_MESSAGES_YAW_RAD)
+
+  /** Home Depth right slot: Active Projects and New Project row. */
+  fun homeProjects(anchor: PanelPlacement): PanelPlacement = slot(anchor, SpatialHostConfig.HOME_PROJECTS_YAW_RAD)
+
+  /** Home Depth high-center slot for native 3D Infie, clearing both side panels. */
+  fun homeInfie(anchor: PanelPlacement): PanelPlacement {
+    val centered = slot(anchor, SpatialHostConfig.HOME_INFIE_YAW_RAD)
+    return centered.copy(
+      position = Vec3(
+        centered.position.x,
+        anchor.position.y + SpatialHostConfig.HOME_INFIE_LIFT_M,
+        centered.position.z,
+      ),
+    )
+  }
+
+  /** Single Project depth landing card, centered directly in front of the viewer. */
+  fun projectCard(anchor: PanelPlacement): PanelPlacement = anchor
+
+  /** Smoothly interpolates two panel placements along the viewer arc (used for Lesson -> Home). */
+  fun lerpSlot(anchor: PanelPlacement, fromYawRad: Float, toYawRad: Float, t: Float): PanelPlacement {
+    val u = InfieEntrance.smoother(t.coerceIn(0f, 1f))
+    return slot(anchor, fromYawRad + (toYawRad - fromYawRad) * u)
+  }
+
+  /** Smoothly interpolates Infie from Meet Infie landing (-15 deg) to Home high center (0 deg, +lift). */
+  fun lerpInfieToHome(anchor: PanelPlacement, t: Float): PanelPlacement {
+    val u = InfieEntrance.smoother(t.coerceIn(0f, 1f))
+    val yaw = SpatialHostConfig.INFIE_LAND_YAW_RAD + (SpatialHostConfig.HOME_INFIE_YAW_RAD - SpatialHostConfig.INFIE_LAND_YAW_RAD) * u
+    val base = slot(anchor, yaw)
+    return base.copy(
+      position = Vec3(
+        base.position.x,
+        anchor.position.y + SpatialHostConfig.HOME_INFIE_LIFT_M * u,
+        base.position.z,
+      ),
+    )
+  }
+
   /**
    * Centered (`yaw = 0`), lower-FOV flat control bar pitched upward toward the nominal
    * viewer at comfortable direct hand-poke reach.
@@ -1032,6 +1660,46 @@ internal object StageLayout {
       widthMeters = SpatialHostConfig.CONTROLS_WIDTH_M,
       heightMeters = SpatialHostConfig.CONTROLS_HEIGHT_M,
       pitchRad = pitch,
+    )
+  }
+
+  /**
+   * Computes the entity transform origin for the controls panel under a calibration mode:
+   * - [ControlsCurveCalibrationMode.FLAT] and [ControlsCurveCalibrationMode.CYLINDER_MIDPOINT]
+   *   place the entity at [TiltedPanelPlacement.surfaceCenter].
+   * - [ControlsCurveCalibrationMode.CYLINDER_AXIS] places the entity at the cylinder axis
+   *   (`surfaceCenter + frontDir * radiusMeters`) so local `(0, 0, +R)` lands on `surfaceCenter`.
+   */
+  fun controlsCalibrationOrigin(
+    placement: TiltedPanelPlacement,
+    mode: ControlsCurveCalibrationMode,
+    radiusMeters: Float = SpatialHostConfig.CONTROLS_DEBUG_CURVE_RADIUS_M,
+  ): Vec3 = when (mode) {
+    ControlsCurveCalibrationMode.FLAT,
+    ControlsCurveCalibrationMode.CYLINDER_MIDPOINT -> placement.surfaceCenter
+    ControlsCurveCalibrationMode.CYLINDER_AXIS -> Vec3(
+      x = placement.surfaceCenter.x + placement.frontDir.x * radiusMeters,
+      y = placement.surfaceCenter.y + placement.frontDir.y * radiusMeters,
+      z = placement.surfaceCenter.z + placement.frontDir.z * radiusMeters,
+    )
+  }
+
+  /**
+   * Optional debug flat-reference bar placed slightly below the primary controls bar along its
+   * local down axis so curved and flat inputs can be compared side-by-side without overlapping.
+   */
+  fun controlsFlatReference(anchor: PanelPlacement): TiltedPanelPlacement {
+    val primary = controls(anchor)
+    val offset = SpatialHostConfig.CONTROLS_FLAT_REF_OFFSET_M
+    val localUpX = -primary.horizontalFront.x * sin(primary.pitchRad)
+    val localUpY = cos(primary.pitchRad)
+    val localUpZ = -primary.horizontalFront.z * sin(primary.pitchRad)
+    return primary.copy(
+      surfaceCenter = Vec3(
+        x = primary.surfaceCenter.x - localUpX * offset,
+        y = primary.surfaceCenter.y - localUpY * offset,
+        z = primary.surfaceCenter.z - localUpZ * offset,
+      ),
     )
   }
 
@@ -1742,5 +2410,394 @@ internal class YawFollower(
 
   companion object {
     fun horizontalLength(x: Float, z: Float): Float = sqrt(x * x + z * z)
+  }
+}
+
+internal enum class InputSourceKind {
+  CONTROLLER,
+  HAND,
+  OTHER,
+}
+
+internal data class PanelDispatchAction(
+  val allow: Boolean,
+  val changedButtons: Int,
+  val buttonState: Int,
+  val releasePreviousSourceId: Long? = null,
+  val resetDelegateBeforeDispatch: Boolean = false,
+  val stopCurrentSourceBeforeDispatch: Boolean = false,
+  val forwardHoverToPanelHandle: Long? = null,
+  val phantomTriggerCleared: Boolean = false,
+  val suppressedControllerButtonA: Boolean = false,
+  val synthesizedPokeTransition: Boolean = false,
+)
+
+internal data class PointerLifecycleEffect(
+  val cancelSourceId: Long? = null,
+  val clearSceneFocusIfNoOtherSelect: Boolean = false,
+)
+
+internal data class PanelVisibilityEffect(
+  val releasedSourceIds: List<Long>,
+  val sourcesToClearSceneFocus: List<Long>,
+)
+
+/**
+ * Pure input-arbitration state machine shielding Meta Spatial SDK 0.15.0 `PanelInputListener`
+ * and `IsdkSystem` from:
+ * 1) Right-hand index pinch (`ButtonA` from `HandsHSR`) being dropped while physical controller `A`
+ *    still advances Meet Infie without clicking panel UI;
+ * 2) `IsdkSystem.controllerUseCountMap.selectCount` sticking after `PointerEventType.Cancel` or
+ *    panel hides, causing phantom `ButtonTriggerR/L` (`changedButtons == 0`) injection and stuck
+ *    `Scene.lastFocusedSceneObject_` redirects across panels; and
+ * 3) Stale single-owner `lockedInputEntity_` / `hoveringEntity_` locks on one panel (e.g.
+ *    `PROJECTS`) permanently blocking the other hand or physical controllers.
+ */
+internal class PanelInputArbiterLogic {
+  private data class PanelSlot(
+    var visible: Boolean = false,
+    var allowControllerButtonA: Boolean = false,
+    var lockedSourceId: Long? = null,
+    var hoveredSourceId: Long? = null,
+    var hoveredSourceKind: InputSourceKind = InputSourceKind.OTHER,
+    var lastEventMs: Long = 0L,
+  )
+
+  private val panels = mutableMapOf<Long, PanelSlot>()
+  private val activeSelects = mutableMapOf<Long, MutableSet<Long>>()
+  private val selectStartedWithHardware = mutableMapOf<Pair<Long, Long>, Boolean>()
+  private val activeHovers = mutableMapOf<Long, MutableSet<Long>>()
+  private val sourceHardwarePressed = mutableMapOf<Long, Boolean>()
+  private val sourceTriggerBits = mutableMapOf<Long, Int>()
+
+  fun registerPanel(
+    panelHandle: Long,
+    visible: Boolean,
+    allowControllerButtonA: Boolean,
+  ) {
+    val slot = panels.getOrPut(panelHandle) { PanelSlot() }
+    slot.visible = visible
+    slot.allowControllerButtonA = allowControllerButtonA
+  }
+
+  fun updateHardwareState(sourceId: Long, clickHardwarePressed: Boolean) {
+    sourceHardwarePressed[sourceId] = clickHardwarePressed
+    if (!clickHardwarePressed) {
+      val toClear = selectStartedWithHardware.entries
+        .filter { (key, startedWithHw) -> key.second == sourceId && startedWithHw }
+        .map { it.key }
+      for (key in toClear) {
+        selectStartedWithHardware.remove(key)
+        activeSelects[sourceId]?.remove(key.first)
+      }
+    }
+  }
+
+  fun onPointerEvent(
+    panelHandle: Long,
+    sourceId: Long,
+    eventType: Int,
+    handTriggerBit: Int = 0,
+  ): PointerLifecycleEffect {
+    if (handTriggerBit != 0) {
+      sourceTriggerBits[sourceId] = handTriggerBit
+    }
+    return when (eventType) {
+      POINTER_HOVER -> {
+        activeHovers.getOrPut(sourceId) { mutableSetOf() }.add(panelHandle)
+        PointerLifecycleEffect()
+      }
+      POINTER_UNHOVER -> {
+        activeHovers[sourceId]?.remove(panelHandle)
+        PointerLifecycleEffect()
+      }
+      POINTER_SELECT -> {
+        activeSelects.getOrPut(sourceId) { mutableSetOf() }.add(panelHandle)
+        selectStartedWithHardware[panelHandle to sourceId] = sourceHardwarePressed[sourceId] == true
+        PointerLifecycleEffect()
+      }
+      POINTER_UNSELECT -> {
+        activeSelects[sourceId]?.remove(panelHandle)
+        selectStartedWithHardware.remove(panelHandle to sourceId)
+        PointerLifecycleEffect()
+      }
+      POINTER_CANCEL -> {
+        activeSelects[sourceId]?.remove(panelHandle)
+        selectStartedWithHardware.remove(panelHandle to sourceId)
+        activeHovers[sourceId]?.remove(panelHandle)
+        val slot = panels[panelHandle]
+        val wasOwner = slot != null &&
+          (slot.lockedSourceId == sourceId || slot.hoveredSourceId == sourceId)
+        if (slot != null) {
+          if (slot.lockedSourceId == sourceId) slot.lockedSourceId = null
+          if (slot.hoveredSourceId == sourceId) slot.hoveredSourceId = null
+        }
+        PointerLifecycleEffect(
+          cancelSourceId = if (wasOwner) sourceId else null,
+          clearSceneFocusIfNoOtherSelect = activeSelects[sourceId].isNullOrEmpty(),
+        )
+      }
+      else -> PointerLifecycleEffect()
+    }
+  }
+
+  fun onPanelVisibilityChanged(panelHandle: Long, visible: Boolean): PanelVisibilityEffect {
+    val slot = panels.getOrPut(panelHandle) { PanelSlot() }
+    val wasVisible = slot.visible
+    slot.visible = visible
+    if (visible || !wasVisible) {
+      return PanelVisibilityEffect(emptyList(), emptyList())
+    }
+    val released = linkedSetOf<Long>()
+    slot.lockedSourceId?.let { released.add(it) }
+    slot.hoveredSourceId?.let { released.add(it) }
+    slot.lockedSourceId = null
+    slot.hoveredSourceId = null
+    for ((sourceId, panelSet) in activeSelects) {
+      if (panelSet.remove(panelHandle)) {
+        selectStartedWithHardware.remove(panelHandle to sourceId)
+        released.add(sourceId)
+      }
+    }
+    for ((_, panelSet) in activeHovers) {
+      panelSet.remove(panelHandle)
+    }
+    val clearScene = released.filter { src -> activeSelects[src].isNullOrEmpty() }
+    return PanelVisibilityEffect(released.toList(), clearScene)
+  }
+
+  fun onSourceInactive(sourceId: Long): List<Long> {
+    activeSelects.remove(sourceId)
+    activeHovers.remove(sourceId)
+    sourceHardwarePressed.remove(sourceId)
+    sourceTriggerBits.remove(sourceId)
+    selectStartedWithHardware.keys.removeAll { it.second == sourceId }
+    val affected = mutableListOf<Long>()
+    for ((handle, slot) in panels) {
+      if (slot.lockedSourceId == sourceId || slot.hoveredSourceId == sourceId) {
+        if (slot.lockedSourceId == sourceId) slot.lockedSourceId = null
+        if (slot.hoveredSourceId == sourceId) slot.hoveredSourceId = null
+        affected.add(handle)
+      }
+    }
+    return affected
+  }
+
+  fun evaluateDispatch(
+    receiverPanelHandle: Long,
+    hitPanelHandle: Long,
+    sourceId: Long,
+    sourceKind: InputSourceKind,
+    changedButtons: Int,
+    buttonState: Int,
+    hardwareButtonState: Int,
+    clickButtonsMask: Int,
+    buttonABit: Int,
+    handTriggerMask: Int,
+    nowMs: Long,
+  ): PanelDispatchAction {
+    val receiverSlot = panels.getOrPut(receiverPanelHandle) { PanelSlot(visible = true) }
+    val hwClickPressed = (hardwareButtonState and clickButtonsMask) != 0
+    updateHardwareState(sourceId, hwClickPressed)
+
+    var effectiveChanged = changedButtons
+    var effectiveState = buttonState
+    var suppressedControllerButtonA = false
+
+    // Keep physical controller A reserved for Meet Infie "Continue" while letting Hand index-pinch A click panels.
+    if (sourceKind == InputSourceKind.CONTROLLER && !receiverSlot.allowControllerButtonA) {
+      if (((effectiveChanged or effectiveState) and buttonABit) != 0) {
+        suppressedControllerButtonA = true
+      }
+      val mask = buttonABit.inv()
+      effectiveChanged = effectiveChanged and mask
+      effectiveState = effectiveState and mask
+    }
+
+    val panelHasGenuineSelect = activeSelects[sourceId]?.contains(receiverPanelHandle) == true
+    val resolvedHandTriggerBit = (effectiveState and handTriggerMask)
+      .takeIf { it != 0 && (it and (it - 1)) == 0 }
+      ?: sourceTriggerBits[sourceId]
+      ?: 0
+    val hasPhantomTrigger = sourceKind == InputSourceKind.HAND &&
+      effectiveChanged == 0 &&
+      (effectiveState and handTriggerMask) != 0 &&
+      !hwClickPressed &&
+      !panelHasGenuineSelect
+
+    // Scene.onInput sends down==0 && state!=0 hits on another panel back to lastFocusedSceneObject_.
+    if (hitPanelHandle != 0L && receiverPanelHandle != hitPanelHandle) {
+      val receiverHoldsDrag = receiverSlot.visible &&
+        receiverSlot.lockedSourceId == sourceId &&
+        (hwClickPressed || panelHasGenuineSelect)
+      if (!receiverHoldsDrag) {
+        val hadOwner = receiverSlot.lockedSourceId == sourceId || receiverSlot.hoveredSourceId == sourceId
+        if (receiverSlot.lockedSourceId == sourceId) receiverSlot.lockedSourceId = null
+        if (receiverSlot.hoveredSourceId == sourceId) receiverSlot.hoveredSourceId = null
+        val hitVisible = panels[hitPanelHandle]?.visible == true
+        return PanelDispatchAction(
+          allow = false,
+          changedButtons = 0,
+          buttonState = 0,
+          stopCurrentSourceBeforeDispatch = hadOwner,
+          resetDelegateBeforeDispatch = hadOwner,
+          forwardHoverToPanelHandle = if (hitVisible) hitPanelHandle else null,
+          phantomTriggerCleared = hasPhantomTrigger,
+          suppressedControllerButtonA = suppressedControllerButtonA,
+        )
+      }
+    }
+
+    if (!receiverSlot.visible) {
+      val hadOwner = receiverSlot.lockedSourceId == sourceId || receiverSlot.hoveredSourceId == sourceId
+      if (receiverSlot.lockedSourceId == sourceId) receiverSlot.lockedSourceId = null
+      if (receiverSlot.hoveredSourceId == sourceId) receiverSlot.hoveredSourceId = null
+      return PanelDispatchAction(
+        allow = false,
+        changedButtons = 0,
+        buttonState = 0,
+        stopCurrentSourceBeforeDispatch = hadOwner,
+        resetDelegateBeforeDispatch = hadOwner,
+        phantomTriggerCleared = hasPhantomTrigger,
+        suppressedControllerButtonA = suppressedControllerButtonA,
+      )
+    }
+
+    // Recover direct hand poke Select/Unselect edges when IsdkSystem leaks selectCount >= 1
+    // (emitting changedButtons == 0) or Scene.onInput drops/redirects them.
+    var synthesizedPokeTransition = false
+    val isSynthesizedPress = sourceKind == InputSourceKind.HAND &&
+      !hwClickPressed &&
+      panelHasGenuineSelect &&
+      receiverSlot.lockedSourceId != sourceId &&
+      (effectiveChanged and clickButtonsMask) == 0 &&
+      resolvedHandTriggerBit != 0
+    val isSynthesizedRelease = sourceKind == InputSourceKind.HAND &&
+      !hwClickPressed &&
+      !panelHasGenuineSelect &&
+      receiverSlot.lockedSourceId == sourceId &&
+      (effectiveChanged and clickButtonsMask) == 0 &&
+      resolvedHandTriggerBit != 0
+
+    if (isSynthesizedPress) {
+      effectiveChanged = effectiveChanged or resolvedHandTriggerBit
+      effectiveState = effectiveState or resolvedHandTriggerBit
+      synthesizedPokeTransition = true
+    } else if (isSynthesizedRelease) {
+      effectiveChanged = effectiveChanged or resolvedHandTriggerBit
+      effectiveState = effectiveState and handTriggerMask.inv()
+      synthesizedPokeTransition = true
+    } else if (
+      sourceKind == InputSourceKind.HAND &&
+      !hwClickPressed &&
+      panelHasGenuineSelect &&
+      receiverSlot.lockedSourceId == sourceId &&
+      (effectiveState and clickButtonsMask) == 0 &&
+      resolvedHandTriggerBit != 0
+    ) {
+      effectiveState = effectiveState or resolvedHandTriggerBit
+    } else if (hasPhantomTrigger) {
+      effectiveState = effectiveState and handTriggerMask.inv()
+    }
+
+    val isPressedAfterSanitize = (effectiveState and clickButtonsMask) != 0
+    val isFreshPress = (effectiveChanged and effectiveState and clickButtonsMask) != 0
+    val elapsedSinceLastMs = (nowMs - receiverSlot.lastEventMs).coerceAtLeast(0L)
+
+    var stopCurrent = false
+    if (hasPhantomTrigger && !isSynthesizedRelease && receiverSlot.lockedSourceId == sourceId) {
+      receiverSlot.lockedSourceId = null
+      stopCurrent = true
+    }
+
+    var releasePrevId: Long? = null
+    var resetDelegate = false
+
+    val prevLocked = receiverSlot.lockedSourceId
+    if (prevLocked != null && prevLocked != sourceId) {
+      val prevStillActive = activeSelects[prevLocked]?.contains(receiverPanelHandle) == true ||
+        sourceHardwarePressed[prevLocked] == true
+      if (isFreshPress || !prevStillActive || elapsedSinceLastMs >= STALE_LOCK_RELEASE_MS) {
+        releasePrevId = prevLocked
+        resetDelegate = true
+        receiverSlot.lockedSourceId = null
+        if (receiverSlot.hoveredSourceId == prevLocked) {
+          receiverSlot.hoveredSourceId = null
+        }
+      } else {
+        return PanelDispatchAction(
+          allow = false,
+          changedButtons = effectiveChanged,
+          buttonState = effectiveState,
+          phantomTriggerCleared = hasPhantomTrigger,
+          suppressedControllerButtonA = suppressedControllerButtonA,
+        )
+      }
+    } else if (prevLocked == null) {
+      val prevHovered = receiverSlot.hoveredSourceId
+      if (prevHovered != null && prevHovered != sourceId) {
+        val prevStillHovering = activeHovers[prevHovered]?.contains(receiverPanelHandle) == true
+        val kindSwitched = sourceKind != receiverSlot.hoveredSourceKind &&
+          elapsedSinceLastMs >= SOURCE_KIND_SWITCH_MS
+        if (isFreshPress || !prevStillHovering || kindSwitched || elapsedSinceLastMs >= STALE_HOVER_RELEASE_MS) {
+          releasePrevId = prevHovered
+          resetDelegate = true
+          receiverSlot.hoveredSourceId = null
+        } else {
+          return PanelDispatchAction(
+            allow = false,
+            changedButtons = effectiveChanged,
+            buttonState = effectiveState,
+            phantomTriggerCleared = hasPhantomTrigger,
+            suppressedControllerButtonA = suppressedControllerButtonA,
+          )
+        }
+      }
+    }
+
+    receiverSlot.hoveredSourceId = sourceId
+    receiverSlot.hoveredSourceKind = sourceKind
+    receiverSlot.lockedSourceId = if (isPressedAfterSanitize) sourceId else null
+    receiverSlot.lastEventMs = nowMs
+
+    return PanelDispatchAction(
+      allow = true,
+      changedButtons = effectiveChanged,
+      buttonState = effectiveState,
+      releasePreviousSourceId = releasePrevId,
+      resetDelegateBeforeDispatch = resetDelegate,
+      stopCurrentSourceBeforeDispatch = stopCurrent,
+      phantomTriggerCleared = hasPhantomTrigger,
+      suppressedControllerButtonA = suppressedControllerButtonA,
+      synthesizedPokeTransition = synthesizedPokeTransition,
+    )
+  }
+
+  fun onStopInput(panelHandle: Long, sourceId: Long) {
+    val slot = panels[panelHandle] ?: return
+    if (slot.lockedSourceId == sourceId) slot.lockedSourceId = null
+    if (slot.hoveredSourceId == sourceId) slot.hoveredSourceId = null
+    activeSelects[sourceId]?.remove(panelHandle)
+    selectStartedWithHardware.remove(panelHandle to sourceId)
+  }
+
+  fun hasAnyGenuineSelect(sourceId: Long): Boolean = !activeSelects[sourceId].isNullOrEmpty()
+
+  fun activeSelectCount(sourceId: Long): Int = activeSelects[sourceId]?.size ?: 0
+
+  fun isPanelIdle(panelHandle: Long): Boolean {
+    val slot = panels[panelHandle] ?: return true
+    return slot.lockedSourceId == null && slot.hoveredSourceId == null
+  }
+
+  companion object {
+    const val POINTER_HOVER = 0
+    const val POINTER_UNHOVER = 1
+    const val POINTER_SELECT = 2
+    const val POINTER_UNSELECT = 3
+    const val POINTER_CANCEL = 5
+    const val STALE_HOVER_RELEASE_MS = 250L
+    const val STALE_LOCK_RELEASE_MS = 1200L
+    const val SOURCE_KIND_SWITCH_MS = 50L
   }
 }
