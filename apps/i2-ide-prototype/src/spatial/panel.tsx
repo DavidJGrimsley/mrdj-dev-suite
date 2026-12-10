@@ -125,6 +125,8 @@ const SURFACE: Surface = (() => {
   return "main";
 })();
 const BLEND_FADES = SURFACE !== "main" && getQueryParam("blend") === "premultiplied";
+const CURVE_CAL_MODE =
+  SURFACE === "controls" && isDebugModeAllowed() ? getQueryParam("curveCal") : null;
 
 /** Desktop RevealingInfieText's Normal speed. */
 const REVEAL_MS_PER_CHAR = 18;
@@ -1130,25 +1132,32 @@ function ProjectDepthLandingCard({
 function FloatingControlsBar({
   experience,
   messages,
+  depth,
+  activeProjectId,
   reducedMotion,
   connected,
   transitioning,
   revealedIds,
   onCommand,
   onOpenProject,
+  onReturnHome,
   onToggleMotion,
 }: {
   experience: ExperienceState;
   messages: ChatMessage[];
+  depth: LiveDepthContext["depth"];
+  activeProjectId: HomeProjectId | null;
   reducedMotion: boolean;
   connected: boolean;
   transitioning: boolean;
   revealedIds: Record<number, true>;
   onCommand: (message: PanelMessage, blurBefore?: boolean) => void;
   onOpenProject: (projectId: HomeProjectId) => void;
+  onReturnHome: () => void;
   onToggleMotion: () => void;
 }) {
   const inLesson = experience.mode === "meet-infie";
+  const inProjectDepth = !inLesson && depth === "project";
   const step = stepFor(experience.stepId);
   const isLastStep = stepIndex(experience.stepId) === MEET_INFIE_STEPS.length - 1;
   const canContinue = inLesson && gatePassed(experience);
@@ -1191,6 +1200,19 @@ function FloatingControlsBar({
 
   return (
     <div className="controls-shell">
+      {CURVE_CAL_MODE && (
+        <div className="controls-cal-bar" aria-label="Calibration target strip" data-curve-cal={CURVE_CAL_MODE}>
+          <span className="controls-cal-target" data-cal-uv="left">
+            L u=0.05
+          </span>
+          <span className="controls-cal-target" data-cal-uv="center">
+            cal: {CURVE_CAL_MODE} (u=0.50)
+          </span>
+          <span className="controls-cal-target" data-cal-uv="right">
+            R u=0.95
+          </span>
+        </div>
+      )}
       {!inLesson && logoVisible && openTray && (
         <div
           className="controls-tray"
@@ -1209,24 +1231,46 @@ function FloatingControlsBar({
           {openTray === "project" && (
             <div className="controls-tray-projects">
               <span className="controls-tray-label">Projects</span>
-              {HOME_PROJECTS.map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  role="menuitem"
-                  className="controls-tray-action"
-                  data-project-id={project.id}
-                  disabled={!connected || transitioning}
-                  onClick={() => {
-                    setOpenTray(null);
-                    onOpenProject(project.id);
-                  }}
-                >
-                  <Folder size={15} aria-hidden="true" />
-                  <span>{project.name}</span>
-                  <span className="controls-tray-meta">{project.framework}</span>
-                </button>
-              ))}
+              {inProjectDepth ? (
+                <>
+                  <button
+                    type="button"
+                    className="controls-tray-action controls-tray-action--accent"
+                    disabled={!connected || transitioning}
+                    onClick={() => {
+                      setOpenTray(null);
+                      onReturnHome();
+                    }}
+                  >
+                    <ArrowLeft size={15} aria-hidden="true" />
+                    <span>Back to Home</span>
+                  </button>
+                  <span className="controls-tray-status">
+                    {activeProjectId
+                      ? `Viewing ${homeProjectById(activeProjectId).name}. Return Home to open another project.`
+                      : "Return Home to open another project."}
+                  </span>
+                </>
+              ) : (
+                HOME_PROJECTS.map((project) => (
+                  <button
+                    key={project.id}
+                    type="button"
+                    role="menuitem"
+                    className="controls-tray-action"
+                    data-project-id={project.id}
+                    disabled={!connected || transitioning}
+                    onClick={() => {
+                      setOpenTray(null);
+                      onOpenProject(project.id);
+                    }}
+                  >
+                    <Folder size={15} aria-hidden="true" />
+                    <span>{project.name}</span>
+                    <span className="controls-tray-meta">{project.framework}</span>
+                  </button>
+                ))
+              )}
             </div>
           )}
 
@@ -1235,8 +1279,9 @@ function FloatingControlsBar({
               <button
                 type="button"
                 className="controls-tray-action controls-tray-action--accent"
-                disabled={!connected || transitioning}
+                disabled={!connected || transitioning || inProjectDepth}
                 onClick={() => {
+                  if (inProjectDepth) return;
                   setOpenTray(null);
                   onCommand({ version: 1, type: "onboarding.replay" });
                 }}
@@ -1244,7 +1289,11 @@ function FloatingControlsBar({
                 <RotateCcw size={15} aria-hidden="true" />
                 <span>{completed ? "Replay Meet Infie" : "Meet Infie"}</span>
               </button>
-              <span className="controls-tray-status">More tutorials arrive in a later Quest update.</span>
+              <span className="controls-tray-status">
+                {inProjectDepth
+                  ? "Return to Home to replay Meet Infie."
+                  : "More tutorials arrive in a later Quest update."}
+              </span>
             </div>
           )}
 
@@ -1665,7 +1714,7 @@ function SpatialPanel() {
 
   const openProject = useCallback(
     (projectId: HomeProjectId) => {
-      if (transition.active) return;
+      if (transition.active || context.depth !== "home") return;
       const now = performance.now();
       if (lastProjectSelectRef.current.projectId === projectId && now - lastProjectSelectRef.current.at < 450) {
         return;
@@ -1674,7 +1723,7 @@ function SpatialPanel() {
       blurActiveElement();
       send({ version: 1, type: "depth.openProject", projectId });
     },
-    [send, transition.active],
+    [context.depth, send, transition.active],
   );
 
   const returnHome = useCallback(() => {
@@ -1755,6 +1804,7 @@ function SpatialPanel() {
     (activeExperience.mode === "meet-infie" ||
       context.depth === "home" ||
       (transition.active && transition.from === "home"));
+  const controlsSurfaceVisible = stage === "ready" && activeExperience !== null;
   const homeTransitionRole = surfaceTransitionRole("home", transition);
 
   if (SURFACE === "messages") {
@@ -1877,7 +1927,7 @@ function SpatialPanel() {
         data-depth={context.depth}
         data-blend={BLEND_FADES ? "premultiplied" : "masked"}
         data-reveal={lessonReveal ? "true" : "false"}
-        data-depth-transition={homeTransitionRole}
+        data-depth-transition="idle"
         data-transition-calm={transition.calm ? "true" : "false"}
         onFocusCapture={() => setFocused(true)}
         onAnimationEnd={(event) => {
@@ -1891,16 +1941,19 @@ function SpatialPanel() {
             Unable to connect. Please reopen the app.
           </p>
         )}
-        {homeSurfaceVisible && activeExperience && (
+        {controlsSurfaceVisible && activeExperience && (
           <FloatingControlsBar
             experience={activeExperience}
             messages={state?.messages ?? []}
+            depth={context.depth}
+            activeProjectId={context.depth === "project" ? context.projectId : null}
             reducedMotion={reducedMotion}
             connected={state !== null}
-            transitioning={transition.active || context.depth !== "home"}
+            transitioning={transition.active}
             revealedIds={remoteRevealedIds}
             onCommand={sendExperienceCommand}
             onOpenProject={openProject}
+            onReturnHome={returnHome}
             onToggleMotion={toggleReducedMotion}
           />
         )}

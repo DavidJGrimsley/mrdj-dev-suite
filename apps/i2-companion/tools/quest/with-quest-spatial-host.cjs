@@ -2,12 +2,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { withAppBuildGradle, withFinalizedMod } = require('expo/config-plugins');
 
-// Sign-in, floating messages, Home projects, centered control panel, and Project depth landing card.
+// Sign-in, floating messages, Home projects, centered control panel (plus debug flat ref), and Project depth landing card.
 const SPATIAL_HOST_PANEL_IDS = [
   'spatial_host_panel',
   'spatial_host_messages',
   'spatial_host_projects',
   'spatial_host_controls',
+  'spatial_host_controls_flat_ref',
   'spatial_host_project',
 ];
 const idItem = (name) => `<item name="${name}" type="id" />`;

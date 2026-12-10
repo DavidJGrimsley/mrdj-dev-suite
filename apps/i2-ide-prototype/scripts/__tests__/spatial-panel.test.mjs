@@ -407,7 +407,7 @@ function createSharedMockHost({
         }
         break
       case 'onboarding.replay':
-        if (!lesson) {
+        if (!lesson && !transition.active && context.depth === 'home') {
           host.mode = 'meet-infie'; host.replay = true; host.stepId = 'intro'; clearGates()
           startTutorialStream()
           session.stage = 'entrance'
@@ -419,7 +419,7 @@ function createSharedMockHost({
         if (transition.active && host.reducedMotion) transition.calm = true
         break
       case 'depth.openProject':
-        if (!lesson && validProjectIds.has(cmd.projectId) && !transition.active && !(context.depth === 'project' && context.projectId === cmd.projectId)) {
+        if (!lesson && validProjectIds.has(cmd.projectId) && !transition.active && context.depth === 'home') {
           transition.from = context.depth
           transition.to = 'project'
           transition.active = true
@@ -840,8 +840,8 @@ test('browser: separated messages and centered controls surfaces synchronize tut
     settle = host.settle
     // Messages surface: 0.58 x 0.46 m at 760 dp/m -> 441 x 350 px.
     const msgContext = await browser.newContext({ viewport: { width: 441, height: 350 } })
-    // Controls surface: 0.66 x 0.148 m at 1280 dp/m -> 845 x 189 px.
-    const ctrlContext = await browser.newContext({ viewport: { width: 845, height: 189 } })
+    // Controls surface: 0.72 x 0.148 m at 1280 dp/m -> 922 x 189 px.
+    const ctrlContext = await browser.newContext({ viewport: { width: 922, height: 189 } })
     const msgPage = await msgContext.newPage()
     const ctrlPage = await ctrlContext.newPage()
     msgPage.on('pageerror', (err) => pageErrors.push(`messages: ${err.message}`))
@@ -1123,7 +1123,7 @@ test('browser: every Home control bar button and the Select me target take physi
     const host = createSharedMockHost({ status: 'none' })
     settle = host.settle
     const msgContext = await browser.newContext({ viewport: { width: 441, height: 350 }, hasTouch: true })
-    const ctrlContext = await browser.newContext({ viewport: { width: 845, height: 189 }, hasTouch: true })
+    const ctrlContext = await browser.newContext({ viewport: { width: 922, height: 189 }, hasTouch: true })
     const msgPage = await msgContext.newPage()
     const ctrlPage = await ctrlContext.newPage()
     msgPage.on('pageerror', (err) => pageErrors.push(`messages: ${err.message}`))
@@ -1210,7 +1210,7 @@ test('browser: every Home control bar button and the Select me target take physi
     // Bridge initialization after the transition: a controls page that (re)loads in Home starts
     // from panel.ready, receives Home state, and its buttons work immediately.
     await ctrlContext.close()
-    const lateContext = await browser.newContext({ viewport: { width: 845, height: 189 }, hasTouch: true })
+    const lateContext = await browser.newContext({ viewport: { width: 922, height: 189 }, hasTouch: true })
     const latePage = await lateContext.newPage()
     latePage.on('pageerror', (err) => pageErrors.push(`late controls: ${err.message}`))
     const readyBefore = postedFrom(host, 'controls').filter((m) => m.type === 'panel.ready').length
@@ -1275,7 +1275,7 @@ test('browser: every sign-in runs normal tutorial flow (Exit hidden even after s
     for (const status of ['completed', 'skipped']) {
       const host = createSharedMockHost({ status, stage: 'sign-in', reducedMotion: true, revealDelayMs: 80 })
       const msgCtx = await browser.newContext({ viewport: { width: 441, height: 350 } })
-      const ctrlCtx = await browser.newContext({ viewport: { width: 845, height: 189 } })
+      const ctrlCtx = await browser.newContext({ viewport: { width: 922, height: 189 } })
       const msgPage = await msgCtx.newPage()
       const ctrlPage = await ctrlCtx.newPage()
       msgPage.on('pageerror', (err) => pageErrors.push(err.message))
@@ -1378,7 +1378,7 @@ test('browser: Quest Home Depth shows Active Projects, New Project availability,
     const host = createSharedMockHost({ status: 'completed', stage: 'ready', mode: 'home', reducedMotion: false })
     const msgCtx = await browser.newContext({ viewport: { width: 441, height: 350 } })
     const projectsCtx = await browser.newContext({ viewport: { width: 576, height: 414 } })
-    const ctrlCtx = await browser.newContext({ viewport: { width: 845, height: 189 } })
+    const ctrlCtx = await browser.newContext({ viewport: { width: 922, height: 189 } })
     const projectCtx = await browser.newContext({ viewport: { width: 486, height: 319 } })
 
     const msgPage = await msgCtx.newPage()
@@ -1442,8 +1442,14 @@ test('browser: Quest Home Depth shows Active Projects, New Project availability,
     }
 
     // 4. Selecting Pet Show and Tell from Active Projects carries stable ID "pet" through Motion transition -> single card.
+    // Control bar DOM stays mounted and never fades during the transition.
+    await ctrlPage.evaluate(() => { window.__dockNode = document.querySelector('.controls-dock') })
     await petCard.click()
     await waitUntil(() => host.context.depth === 'project' && host.context.projectId === 'pet', host.settle, 'open pet')
+    assert.equal(await ctrlPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'idle')
+    assert.equal(await ctrlPage.locator('.floating-surface').evaluate((el) => getComputedStyle(el).animationName), 'none')
+    assert.equal(await ctrlPage.locator('.controls-dock').count(), 1)
+    assert.equal(await projectsPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'exiting')
     // Duplicate click during transition is ignored (only 1 depth.openProject sent).
     await hotdogCard.click({ force: true }).catch(() => {})
     assert.equal(
@@ -1457,13 +1463,45 @@ test('browser: Quest Home Depth shows Active Projects, New Project availability,
     assert.equal(await landingCard.locator(':scope > *').count(), 2, 'placeholder contains only its title and Back to Home action')
     assert.deepEqual(await maskedAlphaOffenders(projectPage), [], 'project landing card must stay opaque')
     await shot(projectPage, '11-project-depth-pet.png')
-    // Home panels are hidden once settled in Project depth.
+    // Home side panels are hidden once settled in Project depth, while the Control Panel stays mounted & interactive!
     assert.equal(await projectsPage.locator('.home-projects-panel').count(), 0)
-    assert.equal(await ctrlPage.locator('.controls-dock').count(), 0)
+    assert.equal(await msgPage.locator('.floating-lesson').count(), 0)
+    assert.equal(await ctrlPage.locator('.controls-dock').count(), 1)
+    assert.equal(await ctrlPage.evaluate(() => document.querySelector('.controls-dock') === window.__dockNode), true)
 
-    // 5. Return Home, switch to Calm mode, and select Not Hotdog via Header Project action -> same landing via calm fade.
-    await projectPage.getByRole('button', { name: 'Back to Home' }).click()
-    await waitUntil(() => host.context.depth === 'home' && !host.transition.active, host.settle, 'returned Home')
+    // 4b. In Project depth: Motion, Settings, and status controls remain active; Project & Learn/Replay act safely (no Project-to-Project or Replay).
+    await ctrlPage.getByRole('button', { name: 'Reduce motion' }).click()
+    await waitUntil(() => host.host.reducedMotion === true, host.settle, 'calm mode enabled in project depth')
+    await ctrlPage.getByRole('button', { name: 'Enable motion' }).click()
+    await waitUntil(() => host.host.reducedMotion === false, host.settle, 'motion mode restored in project depth')
+    for (const [action, expected] of [
+      ['session', /Session depth is not available on Quest yet/],
+      ['widgets', /Widgets gallery is not available on Quest yet/],
+      ['games', /Games unlock at Level 5!/],
+      ['notifications', /Notifications are not available on Quest yet/],
+      ['settings', /Calm mode:/],
+    ]) {
+      await ctrlPage.locator(`[data-header-action="${action}"]`).click()
+      const tray = ctrlPage.locator(`.controls-tray[data-tray="${action}"]`)
+      await tray.waitFor({ state: 'visible' })
+      assert.match(await tray.textContent(), expected)
+    }
+    await ctrlPage.locator('[data-header-action="learn"]').click()
+    const projectLearnTray = ctrlPage.locator('.controls-tray[data-tray="learn"]')
+    await projectLearnTray.waitFor({ state: 'visible' })
+    assert.equal(await projectLearnTray.getByRole('button', { name: /Replay Meet Infie/ }).isDisabled(), true)
+    assert.match(await projectLearnTray.textContent(), /Return to Home to replay Meet Infie/)
+    await ctrlPage.locator('[data-header-action="project"]').click()
+    const projectDepthTray = ctrlPage.locator('.controls-tray[data-tray="project"]')
+    await projectDepthTray.waitFor({ state: 'visible' })
+    assert.equal(await projectDepthTray.locator('[data-project-id]').count(), 0)
+    assert.match(await projectDepthTray.textContent(), /Viewing Pet Show and Tell\. Return Home to open another project/)
+    await projectDepthTray.getByRole('button', { name: 'Back to Home' }).click()
+    await waitUntil(() => host.context.depth === 'home', host.settle, 'return Home from controls Project tray')
+    assert.equal(await ctrlPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'idle')
+    await waitUntil(() => !host.transition.active, host.settle, 'return Home settled')
+
+    // 5. Switch to Calm mode, and select Not Hotdog via Header Project action -> same landing via calm fade with controls kept visible.
     await ctrlPage.getByRole('button', { name: 'Reduce motion' }).click()
     await waitUntil(() => host.host.reducedMotion === true, host.settle, 'calm mode enabled')
     await ctrlPage.locator('[data-header-action="project"]').click()
@@ -1475,11 +1513,24 @@ test('browser: Quest Home Depth shows Active Projects, New Project availability,
     await projectTray.locator('[data-project-id="nothotdog"]').click()
     await waitUntil(() => host.context.depth === 'project' && host.context.projectId === 'nothotdog', host.settle, 'open nothotdog via header Project')
     assert.equal(host.transition.calm, true)
+    assert.equal(await ctrlPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'idle')
     await waitUntil(() => !host.transition.active, host.settle, 'nothotdog calm transition settled')
+    assert.equal(await ctrlPage.locator('.controls-dock').count(), 1)
     const hotdogLanding = projectPage.locator('.project-landing-card[data-project-id="nothotdog"]')
     await hotdogLanding.waitFor({ state: 'visible' })
     assert.equal((await hotdogLanding.locator('.project-landing-title').textContent()).trim(), 'Project depth for Not Hotdog')
     assert.equal(await hotdogLanding.locator(':scope > *').count(), 2, 'placeholder contains only its title and Back to Home action')
+
+    // 6. Debug-only curve calibration strip only renders under debugMode=1&curveCal=... and stays opaque.
+    assert.equal(await ctrlPage.locator('.controls-cal-bar').count(), 0)
+    const calPage = await ctrlCtx.newPage()
+    calPage.on('pageerror', (err) => pageErrors.push(`cal: ${err.message}`))
+    await host.attachPage('controls', calPage)
+    await calPage.goto(`http://127.0.0.1:${port}/index.html?surface=controls&blend=premultiplied&debugMode=1&curveCal=cylinder-axis`, { waitUntil: 'networkidle' })
+    await host.settle()
+    await calPage.locator('.controls-cal-bar[data-curve-cal="cylinder-axis"]').waitFor({ state: 'visible' })
+    assert.deepEqual(await maskedAlphaOffenders(calPage), [], 'calibration bar must stay opaque')
+    await calPage.close()
 
     assert.deepEqual(pageErrors, [])
     await Promise.all([msgCtx.close(), projectsCtx.close(), ctrlCtx.close(), projectCtx.close()])

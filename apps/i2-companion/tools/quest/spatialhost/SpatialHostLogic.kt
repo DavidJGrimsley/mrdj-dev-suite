@@ -54,9 +54,13 @@ internal object SpatialHostConfig {
   const val EXPERIENCE_YAW_RAD = 0.3141593f // 18 degrees right
   const val MESSAGES_YAW_RAD = EXPERIENCE_YAW_RAD
   const val HOME_PANEL_YAW_RAD = EXPERIENCE_YAW_RAD
-  /** Home Depth spatial slots: chat left, projects right, 3D Infie high near center. */
-  const val HOME_MESSAGES_YAW_RAD = -0.4537856f // 26 degrees left of center
-  const val HOME_PROJECTS_YAW_RAD = 0.4712389f // 27 degrees right of center
+  /**
+   * Home Depth spatial slots: preserving the shared viewerRight convention, +26 deg places
+   * chat at world -X (viewer-left when facing +Z) and -27 deg places projects at world +X
+   * (viewer-right when facing +Z), with 3D Infie high near center.
+   */
+  const val HOME_MESSAGES_YAW_RAD = 0.4537856f // +26 degrees (viewer-left)
+  const val HOME_PROJECTS_YAW_RAD = -0.4712389f // -27 degrees (viewer-right)
   const val HOME_INFIE_YAW_RAD = 0f // centered horizontally
   /** Raises Infie above the 0.46 m side panels (bottom clears panel tops at +0.23 m). */
   const val HOME_INFIE_LIFT_M = 0.32f
@@ -75,17 +79,20 @@ internal object SpatialHostConfig {
    * upward toward the viewer at comfortable direct hand-poke reach (0.50 m). It uses the same
    * flat-quad panel input path as the messages and sign-in panels (device-proven for both the
    * controller ray and direct hand poke, and confirmed working on the headset by the user).
-   * At 1280 dp/m, 0.66 x 0.148 m provides 845 x 189 CSS px for the 7 desktop Header actions,
-   * inline upper tray, and >= 48 mm tall hand-poke targets while preserving >= 3 deg angular
+   * At 1280 dp/m, 0.72 x 0.148 m provides 922 x 189 CSS px for the 7 desktop Header actions,
+   * inline upper tray, and >= 42 mm tall hand-poke targets while preserving >= 3 deg angular
    * clearance below the left/right panels and >= 8 cm clearance below Infie.
    */
-  const val CONTROLS_WIDTH_M = 0.66f
+  const val CONTROLS_WIDTH_M = 0.72f
   const val CONTROLS_HEIGHT_M = 0.148f
   const val CONTROLS_DP_PER_M = 1280f
   const val CONTROLS_RESOLUTION_SCALE = 1.5f
   const val CONTROLS_DISTANCE_M = 0.50f
   const val CONTROLS_BELOW_EYE_M = 0.34f
   const val CONTROLS_PITCH_RAD = 0.41887903f // 24 degrees tilted upward toward viewer
+  /** Debug-only standard SDK cylinder calibration parameters (flat quad remains default). */
+  const val CONTROLS_DEBUG_CURVE_RADIUS_M = 2.0f
+  const val CONTROLS_FLAT_REF_OFFSET_M = 0.18f
   /** Smooth glide when transitioning from Meet Infie slots into Home Depth layout. */
   const val HOME_SETTLE_GLIDE_S = 0.60f
   /** Home <-> Project depth transition timings and spatial motion bounds. */
@@ -94,7 +101,8 @@ internal object SpatialHostConfig {
   const val DEPTH_TRANSITION_ENTER_START_S = 0.15f
   const val DEPTH_TRANSITION_CALM_S = 0.36f
   const val DEPTH_PASS_BEHIND_M = 1.65f
-  const val DEPTH_PASS_SPREAD_M = 0.42f
+  const val DEPTH_PASS_SPREAD_M = 0.48f
+  const val DEPTH_PASS_LIFT_M = 0.26f
   const val DEPTH_CARD_START_M = 2.80f
   /**
    * Render order offset within Meta Spatial SDK 0.15.0's documented -3..+3 range so
@@ -407,7 +415,7 @@ internal enum class HostLayout {
 
   val showsMessages: Boolean get() = this == LESSON || this == HOME
   val showsProjects: Boolean get() = this == HOME
-  val showsControls: Boolean get() = this == LESSON || this == HOME
+  val showsControls: Boolean get() = this == LESSON || this == HOME || this == PROJECT
   val showsProjectCard: Boolean get() = this == PROJECT
 
   companion object {
@@ -475,8 +483,7 @@ internal class DepthNavigator {
   @Synchronized
   fun openProject(id: String, reducedMotion: Boolean): Boolean {
     if (!HomeProjects.isValid(id)) return false
-    if (active) return false
-    if (depth == DepthMode.PROJECT && projectId == id) return false
+    if (active || depth != DepthMode.HOME) return false
     from = depth
     to = DepthMode.PROJECT
     depth = DepthMode.PROJECT
@@ -581,23 +588,22 @@ internal class DepthNavigator {
     val enterU = InfieEntrance.smoother(((elapsedSeconds - enterStart) / (total - enterStart)).coerceIn(0f, 1f))
 
     if (leavingHome) {
-      // Home elements pass backward behind the viewer with gentle outward spread so nothing crosses the face.
+      // Home elements pass backward and slightly upward behind the viewer with outward spread
+      // along each slot's side (+right for chat, -right for projects) so nothing crosses the face
+      // or crowds the stationary control bar.
       val back = SpatialHostConfig.DEPTH_PASS_BEHIND_M * exitU
-      val spread = SpatialHostConfig.DEPTH_PASS_SPREAD_M * exitU
+      val arc = 1f - (1f - exitU) * (1f - exitU) * (1f - exitU)
+      val spread = SpatialHostConfig.DEPTH_PASS_SPREAD_M * arc
+      val lift = SpatialHostConfig.DEPTH_PASS_LIFT_M * arc
       val msgPos = Vec3(
-        homeMsg.position.x - ahead.x * back - right.x * spread,
-        homeMsg.position.y,
-        homeMsg.position.z - ahead.z * back - right.z * spread,
+        homeMsg.position.x - ahead.x * back + right.x * spread,
+        homeMsg.position.y + lift,
+        homeMsg.position.z - ahead.z * back + right.z * spread,
       )
       val prjPos = Vec3(
-        homePrj.position.x - ahead.x * back + right.x * spread,
-        homePrj.position.y,
-        homePrj.position.z - ahead.z * back + right.z * spread,
-      )
-      val ctrlPos = Vec3(
-        homeCtrl.surfaceCenter.x - ahead.x * back,
-        homeCtrl.surfaceCenter.y - 0.14f * exitU,
-        homeCtrl.surfaceCenter.z - ahead.z * back,
+        homePrj.position.x - ahead.x * back - right.x * spread,
+        homePrj.position.y + lift,
+        homePrj.position.z - ahead.z * back - right.z * spread,
       )
       val infiePos = Vec3(
         homeInfie.position.x - ahead.x * back,
@@ -616,14 +622,15 @@ internal class DepthNavigator {
         projectVisible = elapsedSeconds >= enterStart,
         messagesPlacement = homeMsg.copy(position = msgPos),
         projectsPlacement = homePrj.copy(position = prjPos),
-        controlsPlacement = homeCtrl.copy(surfaceCenter = ctrlPos),
+        controlsPlacement = homeCtrl,
         projectPlacement = targetCard.copy(position = cardPos),
         infieStand = InfiePlacementCalculator.stand(infiePos, homeInfie.forwardToViewer, 0f, liveViewer),
         infieOpacity = (1f - exitU).coerceIn(0f, 1f),
       )
     }
 
-    // Returning Project -> Home: project card recedes ahead while Home glides back into place.
+    // Returning Project -> Home: project card recedes ahead while Home glides back into place
+    // around the stationary control bar.
     val recedeDist = SpatialHostConfig.WORKSPACE_DISTANCE_M +
       (SpatialHostConfig.DEPTH_CARD_START_M - SpatialHostConfig.WORKSPACE_DISTANCE_M) * exitU
     val cardPos = Vec3(
@@ -631,22 +638,20 @@ internal class DepthNavigator {
       targetCard.position.y,
       nominal.z + ahead.z * recedeDist,
     )
-    val returnBack = SpatialHostConfig.DEPTH_PASS_BEHIND_M * (1f - enterU) * 0.65f
-    val returnSpread = SpatialHostConfig.DEPTH_PASS_SPREAD_M * (1f - enterU) * 0.65f
+    val returnU = (1f - enterU) * 0.65f
+    val returnArc = 1f - (1f - returnU) * (1f - returnU) * (1f - returnU)
+    val returnBack = SpatialHostConfig.DEPTH_PASS_BEHIND_M * returnU
+    val returnSpread = SpatialHostConfig.DEPTH_PASS_SPREAD_M * returnArc
+    val returnLift = SpatialHostConfig.DEPTH_PASS_LIFT_M * returnArc
     val msgPos = Vec3(
-      homeMsg.position.x - ahead.x * returnBack - right.x * returnSpread,
-      homeMsg.position.y,
-      homeMsg.position.z - ahead.z * returnBack - right.z * returnSpread,
+      homeMsg.position.x - ahead.x * returnBack + right.x * returnSpread,
+      homeMsg.position.y + returnLift,
+      homeMsg.position.z - ahead.z * returnBack + right.z * returnSpread,
     )
     val prjPos = Vec3(
-      homePrj.position.x - ahead.x * returnBack + right.x * returnSpread,
-      homePrj.position.y,
-      homePrj.position.z - ahead.z * returnBack + right.z * returnSpread,
-    )
-    val ctrlPos = Vec3(
-      homeCtrl.surfaceCenter.x - ahead.x * returnBack,
-      homeCtrl.surfaceCenter.y - 0.10f * (1f - enterU),
-      homeCtrl.surfaceCenter.z - ahead.z * returnBack,
+      homePrj.position.x - ahead.x * returnBack - right.x * returnSpread,
+      homePrj.position.y + returnLift,
+      homePrj.position.z - ahead.z * returnBack - right.z * returnSpread,
     )
     val infiePos = Vec3(
       homeInfie.position.x - ahead.x * returnBack,
@@ -658,7 +663,7 @@ internal class DepthNavigator {
       projectVisible = elapsedSeconds < exitEnd,
       messagesPlacement = homeMsg.copy(position = msgPos),
       projectsPlacement = homePrj.copy(position = prjPos),
-      controlsPlacement = homeCtrl.copy(surfaceCenter = ctrlPos),
+      controlsPlacement = homeCtrl,
       projectPlacement = targetCard.copy(position = cardPos),
       infieStand = InfiePlacementCalculator.stand(infiePos, homeInfie.forwardToViewer, 0f, liveViewer),
       infieOpacity = enterU.coerceIn(0f, 1f),
@@ -1195,6 +1200,17 @@ internal data class PanelPlacement(
   val forwardToViewer: HorizontalDir,
 )
 
+internal enum class ControlsCurveCalibrationMode(val wire: String) {
+  FLAT("flat"),
+  CYLINDER_AXIS("cylinder-axis"),
+  CYLINDER_MIDPOINT("cylinder-midpoint");
+
+  companion object {
+    fun fromWire(value: String?): ControlsCurveCalibrationMode =
+      entries.firstOrNull { it.wire == value } ?: FLAT
+  }
+}
+
 /**
  * Pose and geometry for the flat, upward-tilted control bar panel (`QuadShapeOptions`).
  *
@@ -1400,6 +1416,46 @@ internal object StageLayout {
       widthMeters = SpatialHostConfig.CONTROLS_WIDTH_M,
       heightMeters = SpatialHostConfig.CONTROLS_HEIGHT_M,
       pitchRad = pitch,
+    )
+  }
+
+  /**
+   * Computes the entity transform origin for the controls panel under a calibration mode:
+   * - [ControlsCurveCalibrationMode.FLAT] and [ControlsCurveCalibrationMode.CYLINDER_MIDPOINT]
+   *   place the entity at [TiltedPanelPlacement.surfaceCenter].
+   * - [ControlsCurveCalibrationMode.CYLINDER_AXIS] places the entity at the cylinder axis
+   *   (`surfaceCenter + frontDir * radiusMeters`) so local `(0, 0, +R)` lands on `surfaceCenter`.
+   */
+  fun controlsCalibrationOrigin(
+    placement: TiltedPanelPlacement,
+    mode: ControlsCurveCalibrationMode,
+    radiusMeters: Float = SpatialHostConfig.CONTROLS_DEBUG_CURVE_RADIUS_M,
+  ): Vec3 = when (mode) {
+    ControlsCurveCalibrationMode.FLAT,
+    ControlsCurveCalibrationMode.CYLINDER_MIDPOINT -> placement.surfaceCenter
+    ControlsCurveCalibrationMode.CYLINDER_AXIS -> Vec3(
+      x = placement.surfaceCenter.x + placement.frontDir.x * radiusMeters,
+      y = placement.surfaceCenter.y + placement.frontDir.y * radiusMeters,
+      z = placement.surfaceCenter.z + placement.frontDir.z * radiusMeters,
+    )
+  }
+
+  /**
+   * Optional debug flat-reference bar placed slightly below the primary controls bar along its
+   * local down axis so curved and flat inputs can be compared side-by-side without overlapping.
+   */
+  fun controlsFlatReference(anchor: PanelPlacement): TiltedPanelPlacement {
+    val primary = controls(anchor)
+    val offset = SpatialHostConfig.CONTROLS_FLAT_REF_OFFSET_M
+    val localUpX = -primary.horizontalFront.x * sin(primary.pitchRad)
+    val localUpY = cos(primary.pitchRad)
+    val localUpZ = -primary.horizontalFront.z * sin(primary.pitchRad)
+    return primary.copy(
+      surfaceCenter = Vec3(
+        x = primary.surfaceCenter.x - localUpX * offset,
+        y = primary.surfaceCenter.y - localUpY * offset,
+        z = primary.surfaceCenter.z - localUpZ * offset,
+      ),
     )
   }
 
@@ -2110,5 +2166,394 @@ internal class YawFollower(
 
   companion object {
     fun horizontalLength(x: Float, z: Float): Float = sqrt(x * x + z * z)
+  }
+}
+
+internal enum class InputSourceKind {
+  CONTROLLER,
+  HAND,
+  OTHER,
+}
+
+internal data class PanelDispatchAction(
+  val allow: Boolean,
+  val changedButtons: Int,
+  val buttonState: Int,
+  val releasePreviousSourceId: Long? = null,
+  val resetDelegateBeforeDispatch: Boolean = false,
+  val stopCurrentSourceBeforeDispatch: Boolean = false,
+  val forwardHoverToPanelHandle: Long? = null,
+  val phantomTriggerCleared: Boolean = false,
+  val suppressedControllerButtonA: Boolean = false,
+  val synthesizedPokeTransition: Boolean = false,
+)
+
+internal data class PointerLifecycleEffect(
+  val cancelSourceId: Long? = null,
+  val clearSceneFocusIfNoOtherSelect: Boolean = false,
+)
+
+internal data class PanelVisibilityEffect(
+  val releasedSourceIds: List<Long>,
+  val sourcesToClearSceneFocus: List<Long>,
+)
+
+/**
+ * Pure input-arbitration state machine shielding Meta Spatial SDK 0.15.0 `PanelInputListener`
+ * and `IsdkSystem` from:
+ * 1) Right-hand index pinch (`ButtonA` from `HandsHSR`) being dropped while physical controller `A`
+ *    still advances Meet Infie without clicking panel UI;
+ * 2) `IsdkSystem.controllerUseCountMap.selectCount` sticking after `PointerEventType.Cancel` or
+ *    panel hides, causing phantom `ButtonTriggerR/L` (`changedButtons == 0`) injection and stuck
+ *    `Scene.lastFocusedSceneObject_` redirects across panels; and
+ * 3) Stale single-owner `lockedInputEntity_` / `hoveringEntity_` locks on one panel (e.g.
+ *    `PROJECTS`) permanently blocking the other hand or physical controllers.
+ */
+internal class PanelInputArbiterLogic {
+  private data class PanelSlot(
+    var visible: Boolean = false,
+    var allowControllerButtonA: Boolean = false,
+    var lockedSourceId: Long? = null,
+    var hoveredSourceId: Long? = null,
+    var hoveredSourceKind: InputSourceKind = InputSourceKind.OTHER,
+    var lastEventMs: Long = 0L,
+  )
+
+  private val panels = mutableMapOf<Long, PanelSlot>()
+  private val activeSelects = mutableMapOf<Long, MutableSet<Long>>()
+  private val selectStartedWithHardware = mutableMapOf<Pair<Long, Long>, Boolean>()
+  private val activeHovers = mutableMapOf<Long, MutableSet<Long>>()
+  private val sourceHardwarePressed = mutableMapOf<Long, Boolean>()
+  private val sourceTriggerBits = mutableMapOf<Long, Int>()
+
+  fun registerPanel(
+    panelHandle: Long,
+    visible: Boolean,
+    allowControllerButtonA: Boolean,
+  ) {
+    val slot = panels.getOrPut(panelHandle) { PanelSlot() }
+    slot.visible = visible
+    slot.allowControllerButtonA = allowControllerButtonA
+  }
+
+  fun updateHardwareState(sourceId: Long, clickHardwarePressed: Boolean) {
+    sourceHardwarePressed[sourceId] = clickHardwarePressed
+    if (!clickHardwarePressed) {
+      val toClear = selectStartedWithHardware.entries
+        .filter { (key, startedWithHw) -> key.second == sourceId && startedWithHw }
+        .map { it.key }
+      for (key in toClear) {
+        selectStartedWithHardware.remove(key)
+        activeSelects[sourceId]?.remove(key.first)
+      }
+    }
+  }
+
+  fun onPointerEvent(
+    panelHandle: Long,
+    sourceId: Long,
+    eventType: Int,
+    handTriggerBit: Int = 0,
+  ): PointerLifecycleEffect {
+    if (handTriggerBit != 0) {
+      sourceTriggerBits[sourceId] = handTriggerBit
+    }
+    return when (eventType) {
+      POINTER_HOVER -> {
+        activeHovers.getOrPut(sourceId) { mutableSetOf() }.add(panelHandle)
+        PointerLifecycleEffect()
+      }
+      POINTER_UNHOVER -> {
+        activeHovers[sourceId]?.remove(panelHandle)
+        PointerLifecycleEffect()
+      }
+      POINTER_SELECT -> {
+        activeSelects.getOrPut(sourceId) { mutableSetOf() }.add(panelHandle)
+        selectStartedWithHardware[panelHandle to sourceId] = sourceHardwarePressed[sourceId] == true
+        PointerLifecycleEffect()
+      }
+      POINTER_UNSELECT -> {
+        activeSelects[sourceId]?.remove(panelHandle)
+        selectStartedWithHardware.remove(panelHandle to sourceId)
+        PointerLifecycleEffect()
+      }
+      POINTER_CANCEL -> {
+        activeSelects[sourceId]?.remove(panelHandle)
+        selectStartedWithHardware.remove(panelHandle to sourceId)
+        activeHovers[sourceId]?.remove(panelHandle)
+        val slot = panels[panelHandle]
+        val wasOwner = slot != null &&
+          (slot.lockedSourceId == sourceId || slot.hoveredSourceId == sourceId)
+        if (slot != null) {
+          if (slot.lockedSourceId == sourceId) slot.lockedSourceId = null
+          if (slot.hoveredSourceId == sourceId) slot.hoveredSourceId = null
+        }
+        PointerLifecycleEffect(
+          cancelSourceId = if (wasOwner) sourceId else null,
+          clearSceneFocusIfNoOtherSelect = activeSelects[sourceId].isNullOrEmpty(),
+        )
+      }
+      else -> PointerLifecycleEffect()
+    }
+  }
+
+  fun onPanelVisibilityChanged(panelHandle: Long, visible: Boolean): PanelVisibilityEffect {
+    val slot = panels.getOrPut(panelHandle) { PanelSlot() }
+    val wasVisible = slot.visible
+    slot.visible = visible
+    if (visible || !wasVisible) {
+      return PanelVisibilityEffect(emptyList(), emptyList())
+    }
+    val released = linkedSetOf<Long>()
+    slot.lockedSourceId?.let { released.add(it) }
+    slot.hoveredSourceId?.let { released.add(it) }
+    slot.lockedSourceId = null
+    slot.hoveredSourceId = null
+    for ((sourceId, panelSet) in activeSelects) {
+      if (panelSet.remove(panelHandle)) {
+        selectStartedWithHardware.remove(panelHandle to sourceId)
+        released.add(sourceId)
+      }
+    }
+    for ((_, panelSet) in activeHovers) {
+      panelSet.remove(panelHandle)
+    }
+    val clearScene = released.filter { src -> activeSelects[src].isNullOrEmpty() }
+    return PanelVisibilityEffect(released.toList(), clearScene)
+  }
+
+  fun onSourceInactive(sourceId: Long): List<Long> {
+    activeSelects.remove(sourceId)
+    activeHovers.remove(sourceId)
+    sourceHardwarePressed.remove(sourceId)
+    sourceTriggerBits.remove(sourceId)
+    selectStartedWithHardware.keys.removeAll { it.second == sourceId }
+    val affected = mutableListOf<Long>()
+    for ((handle, slot) in panels) {
+      if (slot.lockedSourceId == sourceId || slot.hoveredSourceId == sourceId) {
+        if (slot.lockedSourceId == sourceId) slot.lockedSourceId = null
+        if (slot.hoveredSourceId == sourceId) slot.hoveredSourceId = null
+        affected.add(handle)
+      }
+    }
+    return affected
+  }
+
+  fun evaluateDispatch(
+    receiverPanelHandle: Long,
+    hitPanelHandle: Long,
+    sourceId: Long,
+    sourceKind: InputSourceKind,
+    changedButtons: Int,
+    buttonState: Int,
+    hardwareButtonState: Int,
+    clickButtonsMask: Int,
+    buttonABit: Int,
+    handTriggerMask: Int,
+    nowMs: Long,
+  ): PanelDispatchAction {
+    val receiverSlot = panels.getOrPut(receiverPanelHandle) { PanelSlot(visible = true) }
+    val hwClickPressed = (hardwareButtonState and clickButtonsMask) != 0
+    updateHardwareState(sourceId, hwClickPressed)
+
+    var effectiveChanged = changedButtons
+    var effectiveState = buttonState
+    var suppressedControllerButtonA = false
+
+    // Keep physical controller A reserved for Meet Infie "Continue" while letting Hand index-pinch A click panels.
+    if (sourceKind == InputSourceKind.CONTROLLER && !receiverSlot.allowControllerButtonA) {
+      if (((effectiveChanged or effectiveState) and buttonABit) != 0) {
+        suppressedControllerButtonA = true
+      }
+      val mask = buttonABit.inv()
+      effectiveChanged = effectiveChanged and mask
+      effectiveState = effectiveState and mask
+    }
+
+    val panelHasGenuineSelect = activeSelects[sourceId]?.contains(receiverPanelHandle) == true
+    val resolvedHandTriggerBit = (effectiveState and handTriggerMask)
+      .takeIf { it != 0 && (it and (it - 1)) == 0 }
+      ?: sourceTriggerBits[sourceId]
+      ?: 0
+    val hasPhantomTrigger = sourceKind == InputSourceKind.HAND &&
+      effectiveChanged == 0 &&
+      (effectiveState and handTriggerMask) != 0 &&
+      !hwClickPressed &&
+      !panelHasGenuineSelect
+
+    // Scene.onInput sends down==0 && state!=0 hits on another panel back to lastFocusedSceneObject_.
+    if (hitPanelHandle != 0L && receiverPanelHandle != hitPanelHandle) {
+      val receiverHoldsDrag = receiverSlot.visible &&
+        receiverSlot.lockedSourceId == sourceId &&
+        (hwClickPressed || panelHasGenuineSelect)
+      if (!receiverHoldsDrag) {
+        val hadOwner = receiverSlot.lockedSourceId == sourceId || receiverSlot.hoveredSourceId == sourceId
+        if (receiverSlot.lockedSourceId == sourceId) receiverSlot.lockedSourceId = null
+        if (receiverSlot.hoveredSourceId == sourceId) receiverSlot.hoveredSourceId = null
+        val hitVisible = panels[hitPanelHandle]?.visible == true
+        return PanelDispatchAction(
+          allow = false,
+          changedButtons = 0,
+          buttonState = 0,
+          stopCurrentSourceBeforeDispatch = hadOwner,
+          resetDelegateBeforeDispatch = hadOwner,
+          forwardHoverToPanelHandle = if (hitVisible) hitPanelHandle else null,
+          phantomTriggerCleared = hasPhantomTrigger,
+          suppressedControllerButtonA = suppressedControllerButtonA,
+        )
+      }
+    }
+
+    if (!receiverSlot.visible) {
+      val hadOwner = receiverSlot.lockedSourceId == sourceId || receiverSlot.hoveredSourceId == sourceId
+      if (receiverSlot.lockedSourceId == sourceId) receiverSlot.lockedSourceId = null
+      if (receiverSlot.hoveredSourceId == sourceId) receiverSlot.hoveredSourceId = null
+      return PanelDispatchAction(
+        allow = false,
+        changedButtons = 0,
+        buttonState = 0,
+        stopCurrentSourceBeforeDispatch = hadOwner,
+        resetDelegateBeforeDispatch = hadOwner,
+        phantomTriggerCleared = hasPhantomTrigger,
+        suppressedControllerButtonA = suppressedControllerButtonA,
+      )
+    }
+
+    // Recover direct hand poke Select/Unselect edges when IsdkSystem leaks selectCount >= 1
+    // (emitting changedButtons == 0) or Scene.onInput drops/redirects them.
+    var synthesizedPokeTransition = false
+    val isSynthesizedPress = sourceKind == InputSourceKind.HAND &&
+      !hwClickPressed &&
+      panelHasGenuineSelect &&
+      receiverSlot.lockedSourceId != sourceId &&
+      (effectiveChanged and clickButtonsMask) == 0 &&
+      resolvedHandTriggerBit != 0
+    val isSynthesizedRelease = sourceKind == InputSourceKind.HAND &&
+      !hwClickPressed &&
+      !panelHasGenuineSelect &&
+      receiverSlot.lockedSourceId == sourceId &&
+      (effectiveChanged and clickButtonsMask) == 0 &&
+      resolvedHandTriggerBit != 0
+
+    if (isSynthesizedPress) {
+      effectiveChanged = effectiveChanged or resolvedHandTriggerBit
+      effectiveState = effectiveState or resolvedHandTriggerBit
+      synthesizedPokeTransition = true
+    } else if (isSynthesizedRelease) {
+      effectiveChanged = effectiveChanged or resolvedHandTriggerBit
+      effectiveState = effectiveState and handTriggerMask.inv()
+      synthesizedPokeTransition = true
+    } else if (
+      sourceKind == InputSourceKind.HAND &&
+      !hwClickPressed &&
+      panelHasGenuineSelect &&
+      receiverSlot.lockedSourceId == sourceId &&
+      (effectiveState and clickButtonsMask) == 0 &&
+      resolvedHandTriggerBit != 0
+    ) {
+      effectiveState = effectiveState or resolvedHandTriggerBit
+    } else if (hasPhantomTrigger) {
+      effectiveState = effectiveState and handTriggerMask.inv()
+    }
+
+    val isPressedAfterSanitize = (effectiveState and clickButtonsMask) != 0
+    val isFreshPress = (effectiveChanged and effectiveState and clickButtonsMask) != 0
+    val elapsedSinceLastMs = (nowMs - receiverSlot.lastEventMs).coerceAtLeast(0L)
+
+    var stopCurrent = false
+    if (hasPhantomTrigger && !isSynthesizedRelease && receiverSlot.lockedSourceId == sourceId) {
+      receiverSlot.lockedSourceId = null
+      stopCurrent = true
+    }
+
+    var releasePrevId: Long? = null
+    var resetDelegate = false
+
+    val prevLocked = receiverSlot.lockedSourceId
+    if (prevLocked != null && prevLocked != sourceId) {
+      val prevStillActive = activeSelects[prevLocked]?.contains(receiverPanelHandle) == true ||
+        sourceHardwarePressed[prevLocked] == true
+      if (isFreshPress || !prevStillActive || elapsedSinceLastMs >= STALE_LOCK_RELEASE_MS) {
+        releasePrevId = prevLocked
+        resetDelegate = true
+        receiverSlot.lockedSourceId = null
+        if (receiverSlot.hoveredSourceId == prevLocked) {
+          receiverSlot.hoveredSourceId = null
+        }
+      } else {
+        return PanelDispatchAction(
+          allow = false,
+          changedButtons = effectiveChanged,
+          buttonState = effectiveState,
+          phantomTriggerCleared = hasPhantomTrigger,
+          suppressedControllerButtonA = suppressedControllerButtonA,
+        )
+      }
+    } else if (prevLocked == null) {
+      val prevHovered = receiverSlot.hoveredSourceId
+      if (prevHovered != null && prevHovered != sourceId) {
+        val prevStillHovering = activeHovers[prevHovered]?.contains(receiverPanelHandle) == true
+        val kindSwitched = sourceKind != receiverSlot.hoveredSourceKind &&
+          elapsedSinceLastMs >= SOURCE_KIND_SWITCH_MS
+        if (isFreshPress || !prevStillHovering || kindSwitched || elapsedSinceLastMs >= STALE_HOVER_RELEASE_MS) {
+          releasePrevId = prevHovered
+          resetDelegate = true
+          receiverSlot.hoveredSourceId = null
+        } else {
+          return PanelDispatchAction(
+            allow = false,
+            changedButtons = effectiveChanged,
+            buttonState = effectiveState,
+            phantomTriggerCleared = hasPhantomTrigger,
+            suppressedControllerButtonA = suppressedControllerButtonA,
+          )
+        }
+      }
+    }
+
+    receiverSlot.hoveredSourceId = sourceId
+    receiverSlot.hoveredSourceKind = sourceKind
+    receiverSlot.lockedSourceId = if (isPressedAfterSanitize) sourceId else null
+    receiverSlot.lastEventMs = nowMs
+
+    return PanelDispatchAction(
+      allow = true,
+      changedButtons = effectiveChanged,
+      buttonState = effectiveState,
+      releasePreviousSourceId = releasePrevId,
+      resetDelegateBeforeDispatch = resetDelegate,
+      stopCurrentSourceBeforeDispatch = stopCurrent,
+      phantomTriggerCleared = hasPhantomTrigger,
+      suppressedControllerButtonA = suppressedControllerButtonA,
+      synthesizedPokeTransition = synthesizedPokeTransition,
+    )
+  }
+
+  fun onStopInput(panelHandle: Long, sourceId: Long) {
+    val slot = panels[panelHandle] ?: return
+    if (slot.lockedSourceId == sourceId) slot.lockedSourceId = null
+    if (slot.hoveredSourceId == sourceId) slot.hoveredSourceId = null
+    activeSelects[sourceId]?.remove(panelHandle)
+    selectStartedWithHardware.remove(panelHandle to sourceId)
+  }
+
+  fun hasAnyGenuineSelect(sourceId: Long): Boolean = !activeSelects[sourceId].isNullOrEmpty()
+
+  fun activeSelectCount(sourceId: Long): Int = activeSelects[sourceId]?.size ?: 0
+
+  fun isPanelIdle(panelHandle: Long): Boolean {
+    val slot = panels[panelHandle] ?: return true
+    return slot.lockedSourceId == null && slot.hoveredSourceId == null
+  }
+
+  companion object {
+    const val POINTER_HOVER = 0
+    const val POINTER_UNHOVER = 1
+    const val POINTER_SELECT = 2
+    const val POINTER_UNSELECT = 3
+    const val POINTER_CANCEL = 5
+    const val STALE_HOVER_RELEASE_MS = 250L
+    const val STALE_LOCK_RELEASE_MS = 1200L
+    const val SOURCE_KIND_SWITCH_MS = 50L
   }
 }

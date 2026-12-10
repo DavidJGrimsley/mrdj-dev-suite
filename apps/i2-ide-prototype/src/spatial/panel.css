@@ -681,12 +681,12 @@ html[data-surface="project"] body {
   }
 }
 
-/* Independent centered, low-FOV tap-friendly Control Panel (845 x 189 px on 0.66 x 0.148 m). */
+/* Independent centered, low-FOV tap-friendly Control Panel (922 x 189 px on 0.72 x 0.148 m). */
 .controls-surface {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 6px 8px 8px;
+  padding: 6px 10px 8px;
 }
 
 .controls-shell {
@@ -697,6 +697,27 @@ html[data-surface="project"] body {
   justify-content: flex-end;
   align-items: stretch;
   gap: 8px;
+}
+
+.controls-cal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #0a0814;
+  border: 1px solid #1f8f84;
+  color: #2dd4bf;
+  font: 700 11px/1.2 "Space Grotesk", sans-serif;
+}
+
+.controls-cal-target {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #102a29;
+  border: 1px solid #1f8f84;
+  color: #dff7f3;
 }
 
 .controls-tray {
@@ -751,6 +772,13 @@ html[data-surface="project"] body {
   flex-shrink: 0;
 }
 
+.controls-tray-action:disabled {
+  border-color: #24222d;
+  background: #13111c;
+  color: #6b6a72;
+  cursor: default;
+}
+
 .controls-tray-action:hover:not(:disabled) {
   border-color: #2dd4bf;
   background: #16302a;
@@ -796,10 +824,10 @@ html[data-surface="project"] body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   height: 82px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-radius: 999px;
   background: #0a0814;
   border: 1px solid #1d4e4a;
@@ -819,7 +847,7 @@ html[data-surface="project"] body {
 .controls-dock-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -943,7 +971,7 @@ html[data-surface="project"] body {
 .controls-header-pill {
   min-height: 56px;
   min-width: 68px;
-  padding: 0 14px;
+  padding: 0 15px;
   border-radius: 12px;
   border-color: #274438;
   background: #162620;
@@ -966,7 +994,7 @@ html[data-surface="project"] body {
 .controls-header-link {
   min-height: 56px;
   min-width: 60px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-radius: 12px;
   border-color: #252333;
   background: #12101e;

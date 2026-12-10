@@ -287,10 +287,11 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
       'utf8'
     );
     assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
-    // Floating messages, Home projects, centered controls, and Project depth landing card.
+    // Floating messages, Home projects, centered controls (plus debug flat ref), and Project depth landing card.
     assert.equal(idsXml.split('name="spatial_host_messages"').length, 2);
     assert.equal(idsXml.split('name="spatial_host_projects"').length, 2);
     assert.equal(idsXml.split('name="spatial_host_controls"').length, 2);
+    assert.equal(idsXml.split('name="spatial_host_controls_flat_ref"').length, 2);
     assert.equal(idsXml.split('name="spatial_host_project"').length, 2);
     assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
 
@@ -753,12 +754,15 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /"premultiplied" -> AlphaMode\.PREMULTIPLIED/);
   assert.match(activity, /includeGlass = false/);
   assert.match(activity, /alphaMode = MESSAGES_ALPHA_MODE/);
-  // The control bar is a flat quad on the device-proven panel input path (see the dedicated
-  // routing test below); the cylinder panel that swallowed Home presses is gone.
-  assert.doesNotMatch(
+  // The default control bar is a flat quad on the device-proven panel input path; standard SDK
+  // CylinderShapeOptions calibration is strictly gated behind BuildConfig.DEBUG, with no custom
+  // cylinder mesh creator, no manual IsdkCurvedPanel override, and no priority override.
+  assert.doesNotMatch(activity, /cylinderSurface|PanelShapeType\.CYLINDER|IsdkCurvedPanel\(/);
+  assert.match(
     activity,
-    /CylinderShapeOptions|PanelShapeType\.CYLINDER|cylinderSurface|IsdkCurvedPanel/
+    /if \(BuildConfig\.DEBUG && curveMode != ControlsCurveCalibrationMode\.FLAT\)/
   );
+  assert.match(activity, /if \(!BuildConfig\.DEBUG\) return ControlsCurveCalibrationMode\.FLAT/);
   assert.match(activity, /registerInteractableObserver\(controls\)/);
   assert.match(activity, /unregisterInteractableObserver\(handle\)/);
   assert.match(activity, /PointerEventType\.Select\.id/);
@@ -781,10 +785,36 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     activity,
     /private fun invalidateSurface\(surface: Surface\) \{\r?\n\s+runOnUiThread \{/
   );
+  assert.match(activity, /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS,/);
+  assert.doesNotMatch(activity, /DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/);
   assert.match(
     activity,
-    /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/
+    /installPanelInputArbiter\(sceneObject, "messages", allowControllerButtonA = false\)/
   );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "projects", allowControllerButtonA = false\)/
+  );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "controls", allowControllerButtonA = false\)/
+  );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "project", allowControllerButtonA = false\)/
+  );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "main", allowControllerButtonA = true\)/
+  );
+  assert.match(activity, /sceneObject\.removeInputListener\(0L\)/);
+  assert.match(activity, /sceneObject\.addInputListener\(arbiter\)/);
+  assert.match(activity, /private inner class PanelInputArbiter/);
+  assert.match(activity, /syncPanelInputVisibility\(\)/);
+  assert.match(activity, /pollControllerInputHealth\(\)/);
+  assert.match(activity, /flushPendingPointerDispatches\(\)/);
+  assert.match(activity, /reconcileIsdkSelectCount\(/);
+  assert.match(activity, /scene\.onNoIntersectionInput\(/);
   // The real controller A and controls-bar Continue tap share one thread-safe debounce gate.
   assert.match(activity, /controller\.isPressed\(ButtonBits\.ButtonA\)/);
   assert.match(activity, /controller\.type == ControllerType\.CONTROLLER/);
@@ -1014,7 +1044,7 @@ test('Home control bar presses route through the proven flat panel input path to
     'utf8'
   );
   const classBody = (name: string): string => {
-    const start = activity.indexOf(`private inner class ${name} : PanelSettings {`);
+    const start = activity.indexOf(`private inner class ${name}`);
     assert.ok(start >= 0, `${name} must exist`);
     const end = activity.indexOf('\n  }\n', start);
     assert.ok(end > start, `${name} must close`);
@@ -1025,31 +1055,41 @@ test('Home control bar presses route through the proven flat panel input path to
   const projects = classBody('FloatingProjectsPanelSettings');
   const projectCard = classBody('FloatingProjectCardPanelSettings');
 
-  // 1. Physical input routing: all floating panels are flat quads configured identically on the
-  // device-proven panel input path. A cylinder shape, custom mesh creator, or collision priority override fails here.
-  for (const body of [controls, messages, projects, projectCard]) {
+  // 1. Physical input routing: messages, projects, and projectCard are always flat quads;
+  // controls defaults to QuadShapeOptions (with debug-only standard SDK CylinderShapeOptions
+  // calibration), with zero custom mesh creator or collision priority override.
+  for (const body of [messages, projects, projectCard]) {
     assert.match(body, /shape = QuadShapeOptions\(/);
+    assert.doesNotMatch(body, /sceneMeshCreator =|panelShapeType|Cylinder|cylinder/);
+  }
+  assert.match(
+    controls,
+    /curveMode: ControlsCurveCalibrationMode = ControlsCurveCalibrationMode\.FLAT/
+  );
+  assert.match(controls, /QuadShapeOptions\(/);
+  assert.match(controls, /CylinderShapeOptions\(/);
+  assert.doesNotMatch(controls, /sceneMeshCreator =|cylinderSurface/);
+  for (const body of [controls, messages, projects, projectCard]) {
     assert.match(body, /renderMode = PanelRenderMode\.Mesh\(\)/);
     assert.match(
       body,
-      /input = PanelInputOptions\(\s*clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\),\s*\)/
+      /input = PanelInputOptions\(\s*clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS,\s*\)/
     );
     assert.match(body, /includeGlass = false/);
     assert.match(body, /alphaMode = MESSAGES_ALPHA_MODE/);
     assert.match(body, /return withPanelRenderOrder\(options\)/);
-    assert.doesNotMatch(body, /sceneMeshCreator =|panelShapeType|Cylinder|cylinder/);
   }
   assert.match(controls, /width = SpatialHostConfig\.CONTROLS_WIDTH_M/);
   assert.match(controls, /height = SpatialHostConfig\.CONTROLS_HEIGHT_M/);
   assert.doesNotMatch(activity, /setPanelCollisionPriority/);
   assert.doesNotMatch(logic, /CONTROLS_RADIUS_M|CurvedPanelPlacement/);
-  // The flat bar sits centered on its entity origin (no offset cylinder axis).
-  assert.match(activity, /Transform\(tiltedPanelPose\(StageLayout\.controls\(anchor\)\)\)/);
+  // Default FLAT bar sits centered on its entity origin (CYLINDER_AXIS only shifts in debug calibration).
+  assert.match(activity, /Transform\(controlsEntityPose\(controlsPlacement\)\)/);
   assert.match(
     activity,
-    /private fun tiltedPanelPose\(placement: TiltedPanelPlacement\): Pose \{\n\s+val c = placement\.surfaceCenter/
+    /val origin = StageLayout\.controlsCalibrationOrigin\(placement, controlsCurveMode\(\)\)/
   );
-  assert.doesNotMatch(activity, /curvedPanelPose|entityOrigin/);
+  assert.doesNotMatch(activity, /curvedPanelPose/);
 
   // 2. Every surface, including the controls page, gets the same bridge and its own reply proxy.
   assert.match(
@@ -1062,7 +1102,7 @@ test('Home control bar presses route through the proven flat panel input path to
   // the current snapshot (and the controls page the latest reveal), whatever the layout.
   assert.match(
     activity,
-    /PanelCommand\.Ready -> \{\n\s+publishSnapshot\(\)\n\s+if \(surface == Surface\.CONTROLS && revealedMessageId > 0\) \{/
+    /PanelCommand\.Ready -> \{\r?\n\s+publishSnapshot\(\)\r?\n\s+if \(\(surface == Surface\.CONTROLS \|\| surface == Surface\.CONTROLS_FLAT_REF\) && revealedMessageId > 0\) \{/
   );
   assert.match(
     activity,
