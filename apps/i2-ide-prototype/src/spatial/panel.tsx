@@ -51,17 +51,20 @@ import {
   FRAMEWORK_PICKER_ITEMS,
   FRAMEWORK_SHORT_LABELS,
   HEADER_STATUS_COPY,
+  HOME_INFIE_ACTIONS,
   HOME_PROJECTS,
   IMPORT_PROJECT_AVAILABILITY,
   SUPPORT_FRAMEWORK_AVAILABILITY,
   generateAvailabilityMessage,
+  headerDepthTiles,
   homeProjectById,
   projectDepthHeading,
   type HeaderActionId,
+  type HeaderDepthTile,
+  type InfieActionId,
   type ProjectFrameworkId,
 } from "./homeData";
 import {
-  CHAT_SESSION_NOTICE,
   HOME_ARRIVED_LINE,
   HOME_PROMPT_LINE,
   MEET_INFIE_STEPS,
@@ -567,6 +570,70 @@ function useHomeChoreography(
 }
 
 /**
+ * Home-only row of Infie action previews styled after the desktop Home "What's Next" and
+ * "Approve Plan" buttons. Quest has no planning backend, so a press only shows where the real
+ * action lives; it never posts chat messages, scans projects, or approves anything.
+ */
+function InfieActionPreviews({ disabled }: { disabled: boolean }) {
+  const [noticeFor, setNoticeFor] = useState<InfieActionId | null>(null);
+  const noticeId = useId();
+  const notice = noticeFor ? HOME_INFIE_ACTIONS.find((action) => action.id === noticeFor) ?? null : null;
+
+  useEffect(() => {
+    if (disabled) setNoticeFor(null);
+  }, [disabled]);
+
+  return (
+    <div className="infie-actions" data-testid="infie-action-previews">
+      <div className="infie-actions-row" role="group" aria-label="Infie actions (preview)">
+        {HOME_INFIE_ACTIONS.map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            className={action.detail ? "infie-action infie-action--expanded" : "infie-action"}
+            data-infie-action={action.id}
+            aria-describedby={notice?.id === action.id ? noticeId : undefined}
+            disabled={disabled}
+            onClick={() => setNoticeFor((current) => (current === action.id ? null : action.id))}
+          >
+            <Sparkles size={14} aria-hidden="true" className="infie-action-spark" />
+            <span className="infie-action-text">
+              <span className="infie-action-label">
+                {action.label}
+                {action.detail && (
+                  <span className="infie-action-session">
+                    <Package size={11} aria-hidden="true" />
+                    {action.detail.session}
+                  </span>
+                )}
+              </span>
+              {action.detail && (
+                <span className="infie-action-detail">
+                  {action.detail.status} · {action.detail.project}
+                </span>
+              )}
+            </span>
+          </button>
+        ))}
+      </div>
+      {notice && (
+        <div className="infie-actions-notice" role="status" aria-live="polite" id={noticeId}>
+          <span className="infie-actions-notice-text">{notice.availability}</span>
+          <button
+            type="button"
+            className="infie-actions-dismiss"
+            aria-label="Dismiss preview notice"
+            onClick={() => setNoticeFor(null)}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * Floating conversation & composer surface for BOTH Meet Infie and Home on Surface.MESSAGES:
  * - Same physical panel size, same persistent DOM container, same rolling 3-message stack.
  * - Dissolves the oldest message smoothly when a 4th arrives (instant under reduced motion).
@@ -579,6 +646,7 @@ function FloatingExperience({
   composer,
   notices,
   reducedMotion,
+  actionsDisabled,
   continueInput,
   onCommand,
 }: {
@@ -587,6 +655,7 @@ function FloatingExperience({
   composer: ReactNode;
   notices: ReactNode;
   reducedMotion: boolean;
+  actionsDisabled: boolean;
   continueInput: MutableRefObject<((source: "button" | "tap") => void) | null>;
   onCommand: (message: PanelMessage, blurBefore?: boolean) => void;
 }) {
@@ -832,6 +901,7 @@ function FloatingExperience({
       </div>
 
       <div className="floating-dock">
+        {!inLesson && homePhase === "ready" && <InfieActionPreviews disabled={actionsDisabled} />}
         {notices}
         {composerVisible && <div className="floating-composer-wrap">{composer}</div>}
       </div>
@@ -1123,11 +1193,69 @@ function ProjectDepthLandingCard({
 }
 
 /**
+ * One of the i² / Project / Session tiles. Every tile shares the i² tile's size, radius and
+ * tint; only the tile for the host's real depth is mint. The open Project shows its name and
+ * folder glyph like the desktop Header. Tray state is shown with an outline, never mint.
+ */
+function DepthTileButton({
+  tile,
+  trayOpen,
+  disabled,
+  onPress,
+}: {
+  tile: HeaderDepthTile;
+  trayOpen: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const isHome = tile.id === "home";
+  return (
+    <button
+      type="button"
+      className={isHome ? "controls-depth-tile controls-brand floating-brand" : "controls-depth-tile"}
+      data-depth-tile={tile.id}
+      data-depth-active={tile.active ? "true" : "false"}
+      data-header-action={isHome ? undefined : tile.id}
+      data-logo-visible={isHome ? "true" : undefined}
+      aria-current={tile.active ? "page" : undefined}
+      aria-label={isHome ? (tile.active ? "i² Home" : "Back to i² Home") : undefined}
+      aria-expanded={isHome ? undefined : trayOpen}
+      aria-haspopup={tile.id === "project" ? "menu" : undefined}
+      data-tray-open={trayOpen ? "true" : "false"}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {isHome ? (
+        <>
+          <span className="brand-glyph" aria-hidden="true">
+            <InfinityIcon size={18} strokeWidth={2.5} />
+          </span>
+          <span className="brand-wordmark" aria-hidden="true">
+            i<sup className="brand-sup">2</sup>
+          </span>
+        </>
+      ) : (
+        <>
+          {tile.showIcon &&
+            (tile.id === "project" ? (
+              <FolderOpen size={16} aria-hidden="true" className="controls-depth-icon" />
+            ) : (
+              <Package size={16} aria-hidden="true" className="controls-depth-icon" />
+            ))}
+          <span className="controls-depth-label">{tile.label}</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+/**
  * Independent centered, low-FOV tap-friendly Control Panel (`?surface=controls`).
  * - During Meet Infie: preserves the focused lesson bar (Back / Exit / Lvl / Motion / Continue).
  * - In Home Depth: hosts all seven desktop Header actions (Project, Session, Learn, Widgets,
- *   Games, Notifications, Settings) plus i2 brand pill, Motion/Calm, and Lvl. 1, with an
- *   inline upper tray for Project routing, Learn (Replay Meet Infie), Settings, and statuses.
+ *   Games, Notifications, Settings) plus the i² Home tile and Lvl. 1, with an inline upper tray
+ *   for Project routing, Learn (Replay Meet Infie), Settings (including Motion/Calm), and statuses.
+ *   Exactly one of i² / Project / Session is mint: the host's actual depth.
  */
 function FloatingControlsBar({
   experience,
@@ -1193,6 +1321,7 @@ function FloatingControlsBar({
   const latestRevealed =
     latestAssistantId === null || reducedMotion || Boolean(revealedIds[latestAssistantId]);
   const motionLabel = reducedMotion ? "Enable motion" : "Reduce motion";
+  const depthTiles = headerDepthTiles(inProjectDepth ? "project" : "home", activeProjectId);
   const toggleTray = (action: HeaderActionId) => {
     if (transitioning) return;
     setOpenTray((current) => (current === action ? null : action));
@@ -1344,35 +1473,22 @@ function FloatingControlsBar({
         {!inLesson && logoVisible ? (
           <>
             <div className="controls-dock-left">
-              <div className="brand-pill floating-brand controls-brand" aria-label="i2" data-logo-visible="true">
-                <span className="brand-glyph" aria-hidden="true">
-                  <InfinityIcon size={18} strokeWidth={2.5} />
-                </span>
-                <span className="brand-wordmark">i2</span>
-              </div>
-              <button
-                type="button"
-                className="controls-button controls-header-pill"
-                aria-expanded={openTray === "project"}
-                aria-haspopup="menu"
-                data-header-action="project"
-                data-active={openTray === "project" ? "true" : "false"}
-                disabled={!connected || transitioning}
-                onClick={() => toggleTray("project")}
-              >
-                <span>Project</span>
-              </button>
-              <button
-                type="button"
-                className="controls-button controls-header-pill"
-                aria-expanded={openTray === "session"}
-                data-header-action="session"
-                data-active={openTray === "session" ? "true" : "false"}
-                disabled={!connected || transitioning}
-                onClick={() => toggleTray("session")}
-              >
-                <span>Session</span>
-              </button>
+              {depthTiles.map((tile) => (
+                <DepthTileButton
+                  key={tile.id}
+                  tile={tile}
+                  trayOpen={openTray === tile.id}
+                  disabled={!connected || transitioning}
+                  onPress={() => {
+                    if (tile.id === "home") {
+                      setOpenTray(null);
+                      if (!tile.active) onReturnHome();
+                      return;
+                    }
+                    toggleTray(tile.id);
+                  }}
+                />
+              ))}
             </div>
 
             <div className="controls-dock-center">
@@ -1435,17 +1551,6 @@ function FloatingControlsBar({
                 onClick={() => toggleTray("settings")}
               >
                 <Settings size={17} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="controls-button controls-motion"
-                aria-label={motionLabel}
-                aria-pressed={reducedMotion}
-                disabled={!connected || transitioning}
-                onClick={onToggleMotion}
-              >
-                {reducedMotion ? <Pause size={17} aria-hidden="true" /> : <Sparkles size={17} aria-hidden="true" />}
-                <span>{reducedMotion ? "Calm" : "Motion"}</span>
               </button>
               {showLevelPill && (
                 <span className="level-pill controls-level" data-earned={levelEarned ? "true" : "false"}>
@@ -1770,8 +1875,6 @@ function SpatialPanel() {
     />
   );
 
-  const showSessionNotice = activeExperience !== null && showsComposer(activeExperience) && !validationNotice;
-
   const notices = (
     <>
       {!state && (
@@ -1779,7 +1882,6 @@ function SpatialPanel() {
           {error ? "Unable to connect. Please reopen the app." : "Connecting…"}
         </p>
       )}
-      {showSessionNotice && <p className="notice">{CHAT_SESSION_NOTICE}</p>}
       {validationNotice && (
         <p role="alert" className="notice notice--error">
           {validationNotice}
@@ -1838,6 +1940,7 @@ function SpatialPanel() {
             composer={composer}
             notices={notices}
             reducedMotion={reducedMotion}
+            actionsDisabled={!state || transition.active || context.depth !== "home"}
             continueInput={continueInput}
             onCommand={sendExperienceCommand}
           />

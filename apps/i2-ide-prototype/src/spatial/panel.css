@@ -628,6 +628,120 @@ html[data-surface="project"] body {
   width: 100%;
 }
 
+/* Desktop Home "What's Next" / "Approve Plan" previews (teal glowing-glass, flattened opaque). */
+.infie-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.infie-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.infie-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid #1f8f84;
+  background: #0d2422;
+  color: #ffffff;
+  font: 700 13.5px/1.15 "Space Grotesk", sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.infie-action:hover:not(:disabled) {
+  background: #113330;
+  border-color: #2dd4bf;
+}
+
+.infie-action:disabled {
+  border-color: #24222d;
+  background: #13111c;
+  color: #6b6a72;
+  cursor: default;
+}
+
+.infie-action:focus-visible,
+.infie-actions-dismiss:focus-visible {
+  outline: 2px solid #2dd4bf;
+  outline-offset: 2px;
+}
+
+.infie-action-spark {
+  color: #2dd4bf;
+  flex-shrink: 0;
+}
+
+.infie-action-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.infie-action-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.infie-action-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 400 11px/1 "Rounded Mplus 1c", sans-serif;
+  color: #abefa3;
+}
+
+.infie-action-detail {
+  font: 400 10.5px/1.2 "Rounded Mplus 1c", sans-serif;
+  color: #c5c5c5;
+  white-space: nowrap;
+}
+
+.infie-actions-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 10px;
+  background: #122226;
+  border: 1px solid #1f8f84;
+  color: #dff7f3;
+  font: 400 11.5px/1.35 "Rounded Mplus 1c", sans-serif;
+}
+
+.infie-actions-notice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.infie-actions-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 999px;
+  border: 1px solid #1f8f84;
+  background: #0d2a29;
+  color: #2dd4bf;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .floating-lesson .home-chat-composer {
   padding: 0;
   border-top: 0;
@@ -681,12 +795,12 @@ html[data-surface="project"] body {
   }
 }
 
-/* Independent centered, low-FOV tap-friendly Control Panel (922 x 189 px on 0.72 x 0.148 m). */
+/* Independent centered, low-FOV tap-friendly Control Panel (1024 x 189 px on 0.80 x 0.148 m). */
 .controls-surface {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 6px 10px 8px;
+  padding: 6px 12px 8px;
 }
 
 .controls-shell {
@@ -824,10 +938,10 @@ html[data-surface="project"] body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 18px;
   width: 100%;
   height: 82px;
-  padding: 0 14px;
+  padding: 0 20px;
   border-radius: 999px;
   background: #0a0814;
   border: 1px solid #1d4e4a;
@@ -847,7 +961,7 @@ html[data-surface="project"] body {
 .controls-dock-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -861,15 +975,104 @@ html[data-surface="project"] body {
   flex-shrink: 0;
 }
 
-.controls-brand {
-  height: 48px;
-  padding: 0 16px;
-  border-radius: 999px;
-  gap: 7px;
+/*
+ * Learn / Widgets / Games hug the fixed right cluster (Notifications, Settings, Lvl.), as on
+ * the desktop Header, so they never move when the Project tile grows to show a project name.
+ * All free space sits between the depth tiles and this group.
+ */
+.controls-dock-center {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
-.controls-brand .brand-wordmark {
-  font-size: 18px;
+.controls-dock-center + .controls-dock-right {
+  margin-left: 0;
+}
+
+/*
+ * i² / Project / Session depth tiles: one shared size, radius and tint (desktop Header,
+ * brand kit "logo tile corners are 30% of size"). Only the real depth is mint (#abefa3).
+ * Inactive tiles use the desktop rgba(171,239,163,0.16) tint, flattened over #0a0814 so
+ * premultiplied panels stay crisp. Tray state uses a teal outline instead of mint.
+ */
+.controls-depth-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 56px;
+  min-width: 76px;
+  max-width: 230px;
+  padding: 0 16px;
+  border-radius: 16px;
+  border: 1px solid #242d2b;
+  background: #242d2b;
+  color: #d6dcd9;
+  font: 700 16px/1 "Space Grotesk", sans-serif;
+  letter-spacing: -0.3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 110ms ease;
+}
+
+.controls-depth-tile:hover:not(:disabled) {
+  background: #324238;
+  border-color: #324238;
+  color: #ffffff;
+}
+
+.controls-depth-tile:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.controls-depth-tile[data-tray-open="true"] {
+  border-color: #2dd4bf;
+}
+
+.controls-depth-tile[data-depth-active="true"],
+.controls-depth-tile[data-depth-active="true"]:hover:not(:disabled) {
+  background: #abefa3;
+  border-color: #abefa3;
+  color: #061413;
+}
+
+.controls-depth-tile[data-depth-active="true"][data-tray-open="true"] {
+  border-color: #2dd4bf;
+}
+
+.controls-depth-tile:disabled {
+  cursor: default;
+}
+
+.controls-depth-tile:focus-visible {
+  outline: 2px solid #2dd4bf;
+  outline-offset: 2px;
+}
+
+.controls-depth-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.controls-depth-icon {
+  flex-shrink: 0;
+}
+
+.controls-depth-tile .brand-glyph,
+.controls-depth-tile .brand-wordmark {
+  color: inherit;
+}
+
+.controls-depth-tile .brand-wordmark {
+  font-size: 19px;
+}
+
+.brand-sup {
+  font-size: 0.62em;
+  line-height: 0;
+  vertical-align: 0.62em;
+  margin-left: 1px;
 }
 
 .controls-level {
@@ -966,29 +1169,6 @@ html[data-surface="project"] body {
 .controls-motion:disabled {
   color: #6b6a72;
   cursor: default;
-}
-
-.controls-header-pill {
-  min-height: 56px;
-  min-width: 68px;
-  padding: 0 15px;
-  border-radius: 12px;
-  border-color: #274438;
-  background: #162620;
-  color: #e4f4ea;
-  font: 700 15px/1 "Space Grotesk", sans-serif;
-}
-
-.controls-header-pill:hover:not(:disabled) {
-  border-color: #3d6b56;
-  background: #1d332a;
-}
-
-.controls-header-pill[data-active="true"],
-.controls-header-pill[data-active="true"]:hover:not(:disabled) {
-  border-color: #abefa3;
-  background: #abefa3;
-  color: #061413;
 }
 
 .controls-header-link {
@@ -1309,6 +1489,7 @@ html[data-surface="project"] body {
   align-items: stretch;
   gap: 12px;
   width: 100%;
+  margin-top: 14px;
 }
 
 .generate-split {

@@ -163,3 +163,220 @@
 
 - Subsequent replace install of the direct-poke build on Quest 3S succeeded (APK SHA256 `3021FA4835931DDD1AAC5AB70557B2FBCEF573C3548D9B518FD88B83CE9B03F5`). Cold launch reached focused and idle, with no crash signal in a five-second scan. Worn-hand and navigation testing remains pending; unbuffered device input logging continues in `F:/SoftwareDev/mrdj-dev-suite-i2Workspace/generated/quest-input-recording-unbuffered-2026-12-09.log`.
 - User reported the installed build "seems to be working" and requested pushing the changes. This is encouraging headset feedback; it does not establish exhaustive input, keyboard, or curved-panel acceptance.
+
+## Follow-up 3: Quest Home refinements (2026-12-10, Claude Opus 5.5 JamSession)
+
+- Starting commit: `a1eae523` on `feat/quest-home-depth` (clean). No staging, commits, pushes, branch switches or resets; no delegation.
+- Inputs inspected: `AGENTS.md`, `docs/quest/AGENT_WORKFLOW.md`, this worksheet, `generated/curvedControlPanelReport.md`, owner Quest captures (`codex-clipboard-3c0c030b…png` Home with three green tiles + session-only notice; `codex-clipboard-88f42737…png` Project depth), desktop captures (`Screenshot 2026-11-23 165637.png` Home with What's Next / Approve Plan; `171712.png` Project header), `brand-kit-preview-v0.2.png`, desktop `Header` / `HomeWhatsNext` source in `apps/i2-ide-prototype/src/app/`.
+
+### Changed requirements (owner)
+
+1. Remove "Messages are kept for this session only." — removed from `meetInfie.ts` and `panel.tsx`.
+2. More space above Generate/Import — `.new-project-row` `margin-top: 14px` (≥ 28 px measured gap).
+3. Row of fake Infie actions inspired by desktop What's Next / Approve Plan, without pretending a backend exists — `HOME_INFIE_ACTIONS` + `InfieActionPreviews` in Home only; a press shows an "is a preview on Quest … i2 desktop app" status and never posts to the host or adds chat messages.
+4. Background tinted to the IDE/brand ink with four faint lights orbiting on different axes, slow speeds, comfort/perf/reduced-motion considered — `AmbientBackdrop` + `mesh://skybox` / `mesh://sphere`.
+5. Wider bar — `CONTROLS_WIDTH_M` 0.72 → 0.80 m (1024 × 189 CSS px), more dock padding/gaps.
+6. Motion removed from the Home bar, kept in Settings ("Calm mode: On/Off"). Decision: the Meet Infie lesson bar keeps its Motion/Calm toggle because Settings does not exist during the tutorial (the most motion-heavy part); flag for owner if that should go too.
+7. Exactly one of i² / Project / Session is mint, by actual depth; icons on active Project/Session; same tile size/radius/tint as i² — `headerDepthTiles()` + `DepthTileButton`. Quest has no Session depth, so Session is never active (no invented Session depth/backend). Tray-open state is a teal outline, not mint.
+8. Open Project shows its real name on the bar (`Pet Show and Tell` / `Not Hotdog`) with the FolderOpen glyph.
+9. i² uses a superscript two; pressing it from Project depth sends one `depth.home`; at Home it is a no-op (`aria-current="page"`).
+10. Make the real bar slightly curved (not debug-only) while treating input as a separate proof.
+
+### Curved bar: investigation and decision
+
+- Prior report: the Session 8 cylinder (`CylinderShapeOptions` + `IsdkCurvedPanel` + priority 1) delivered no controls input; leading hypothesis is a visual/input frame mismatch inside the SDK's cylinder path, never proven either way.
+- New evidence this session:
+  - Meta docs (`metavr docs search 'spatial sdk coordinate system handedness'` → "3D objects > Coordinate system and units"): Spatial SDK is **left-handed**, +X right, +Y up, +Z away from the viewer. (The `StageLayout` comment that called it right-handed was corrected; the Home yaw constants already compensated.)
+  - Device log `generated/quest-poke-failure-evidence-2026-12-09.log`: ISDK hit UVs map to WebView pixels as u → x (left→right) and v → y (top→bottom), e.g. `u=0.7956 v=0.6655` → `x=1979 y=340`; right hand pokes land at high u.
+  - SDK 0.15.0 bytecode (`PanelShapeConfig.quadMeshCreator`): with `includeGlass = false` the stock panel is `SceneMesh.box(±w/2, ±h/2, ±1e-5)` with `panelSceneMaterial(texture)` = `SceneMaterial(texture, alphaMode, panelShader)` + `setUnlit` + `setStereoMode`. `SceneMesh.meshWithMaterials(positions, normals, uvs, colors, indices, materialRanges, materials, createBVH)` is documented in the 0.15.0 reference.
+  - ISDK flat panels take their input surface from `IsdkPanelDimensions` (derived from the shape config), not from the drawn mesh (`IsdkComponentExtensionsKt.updateIsdkComponentProperties`).
+- Decision: keep the device-proven flat `QuadShapeOptions` **input** surface and bend only the **drawn mesh** (`ControlsBentSurface`, `withBentControlsMesh`). R = 4.0 m over the 0.80 m chord (20 mm end rise). Each mesh column keeps the flat panel's local X for its u, so there is no sideways error; the flat input plane sits at mid-depth, so the drawn surface is ≤ 10 mm behind it (center) or in front of it (ends). Mesh is double-sided like the stock box; on any mesh-creation exception it falls back to the SDK flat mesh (`controls_bent_mesh_failed fallback=flat`). Debug builds can disable the bend with intent extra `controlsBend=false`; the debug cylinder calibration (`controlsCurve=cylinder-axis|cylinder-midpoint`) and flat reference remain, and the flat reference keeps the stock mesh.
+- What this does **not** prove: drawn texture orientation (UV/handedness reasoning above is from docs + logs, not a headset look), finger-limiting feel with up to 10 mm drawn/collision depth offset, and ray/poke acceptance. Those need the worn checks below.
+
+### Panel rendering mode (owner question)
+
+- Current UI does **not** use compositor layers. Every panel (`SignInPanelSettings`, `FloatingMessagesPanelSettings`, `FloatingProjectsPanelSettings`, `FloatingProjectCardPanelSettings`, `FloatingControlsPanelSettings`) sets `rendering = UIPanelRenderOptions(renderMode = PanelRenderMode.Mesh())` in `SpatialHostActivity.kt`, and the sign-in comment records why ("The compositor quad was invisible even while its WebView was drawing"). Setup logs report `hasLayer=${sceneObject.layer != null}`.
+- Meta's "Layer and mesh rendering modes" doc (`spatial-sdk-2dpanel-layers`): layers (`PanelRenderMode.Layer()`) are the default and recommended for crisp text; mesh rendering "is not recommended for panels with text or complex UI. They will appear low-resolution compared to layers." Moving to layers is a separate, device-verified change (it would also change how a curved bar is drawn); not attempted here.
+
+### Validation (this follow-up)
+
+- Geometry fallout from widening: the first Quest JVM run failed `centeredFlatControlBarPoseTiltNonOverlapAndRecenterHoldAcrossHeadings`. At 0.80 m the flat bar's far corner reached radial 0.664 m, less than the 10 cm clearance from the Messages arc (limit 0.65 m). Moving the bar closer (`CONTROLS_DISTANCE_M` 0.50 → 0.48 m) fixed that. It then left the eye-line gap below Messages at 2.994°, just under the 3° limit, so `CONTROLS_BELOW_EYE_M` went 0.34 → 0.345 m. The clearance test itself was not loosened. Eye-to-bar reach is now about 0.59 m, inside the test's 0.50–0.65 m comfort range.
+- Browser panel (`apps/i2-ide-prototype`):
+  - `npm run build:spatial` — PASS.
+  - `node --test scripts/__tests__/spatial-panel.test.mjs` — PASS, 6/6. Covers: no session notice; depth tiles (exactly one mint tile, equal size and radius, i² superscript, icon on the active Project tile, real project name, i² → one `depth.home`, active i² is a no-op); no Motion on the Home bar and Calm only through Settings; Generate row gap ≥ 28 px; Infie previews post nothing to the host; dock fits 1024 px. Captures are in `generated/quest-home-refinements-2026-12-10/`.
+- Companion (`apps/i2-companion`):
+  - `npm run test:unit` — PASS, 38/38, rerun after the geometry fix.
+  - `npm run typecheck` — PASS.
+  - `npm run lint` — 0 errors. The 10 warnings were already there before this work, and Prettier is clean.
+  - `npx mds doctor --fast` — 95/100, 0 errors, 1 warning that predates this work (SEO metadata).
+- Quest native, with `QUEST_BUILD=1` and `QUEST_CXX_ROOT=D:\QuestHomeDepthCxx`:
+  - `npx expo prebuild --platform android --no-install` — PASS.
+  - `.\gradlew.bat :app:testSpatialhostUnitTest :app:assembleSpatialhost -I ..\tools\quest\short-cmake.gradle --no-build-cache` — BUILD SUCCESSFUL. 53/53 JVM tests pass (51 existing + the 2 new bent-surface and backdrop tests).
+  - APK `apps/i2-companion/android/app/build/outputs/apk/spatialhost/app-spatialhost.apk`: 197,031,316 bytes, SHA-256 `a6c4dc048f225ca86d5f39abb1e1be8b882bec36f7ce2bf6198f2784e681059d`.
+- Device (Quest 3S `3487C10J3706TQ`):
+  - Before installing, the headset was `mWakefulness=Asleep` and the only resumed activity was i²'s own `SpatialHostActivity`, so the install interrupted no user work.
+  - `adb install -r` — Success (`lastUpdateTime=2026-12-10 01:13:14`).
+  - `am start -S -W` cold launch: process 19385 is alive. `I2SpatialHost` logged `controls_calibration mode=flat … width=0.8`, `activity_created`, and `activity_post_resume_complete`. No AndroidRuntime or FATAL lines.
+  - Because the headset is asleep, the spatial view never became ready (`Failed to get next predicted state for spatial view`). `onSceneReady` did not run, so `controls_panel_config`, the bent mesh, `ambient_backdrop` and every panel were **not exercised on the device**.
+  - Repo hygiene: `git diff --check` — clean. Nothing staged or committed.
+
+### Headset verification status
+
+Not done in the headset this session: nothing visual or interactive. No hand or controller input was accepted or claimed.
+
+Owner follow-up while wearing the headset:
+
+1. Run `adb logcat -s I2SpatialHost` and confirm:
+   - `controls_panel_config … shape=quad-input+bent-mesh bend=true bendRadius=4.0`
+   - `ambient_backdrop`
+   - no `controls_bent_mesh_failed`
+2. Bent bar look:
+   - The text reads correctly: not mirrored, not upside down.
+   - The curve is visible but subtle: ends about 2 cm toward you.
+   - Edges are crisp.
+3. Bar input with the controller ray:
+   - Ray clicks land on the intended tile at the center and both ends.
+4. Bar input by hand:
+   - Direct poke with **both** hands at the center and both ends; the drawn surface can be up to 10 mm off the input plane.
+   - Pinch works.
+   - Hover lands where expected.
+5. The new reach: the bar is 2 cm closer and 5 mm lower. Check it is comfortable and clears Messages and Infie.
+6. Tiles:
+   - Exactly one mint tile at Home and at Project depth.
+   - Pressing i² from Project returns Home.
+   - The real project name shows.
+   - The tray outline is distinct from the mint tile.
+7. Infie preview row:
+   - The notice and Dismiss work.
+   - Nothing is approved or sent.
+8. Backdrop:
+   - The ink colour matches the IDE.
+   - The four lights are faint, slow, and comfortable over a few minutes.
+   - The lights freeze with Calm mode on.
+   - No frame-time regression.
+9. Regression pass: keyboard focus, transitions, onboarding, recenter, pause/resume.
+10. Optional A/B in a debug build:
+    - `controlsBend=false` (flat) vs default.
+    - If the bent bar misbehaves, release builds can return to flat by making `controlsBendEnabled()` return false.
+
+Worksheet stays ACTIVE until those worn checks are done.
+
+## Follow-up 4: Visual corrections — nav alignment and soft navy backdrop (2026-12-10, Claude Opus 5.5)
+
+- Same branch and working tree, building on the uncommitted Follow-up 3 changes, which are all preserved. No staging, commits, pushes, branch switches, resets or delegation.
+- Owner inputs:
+  - `codex-clipboard-4e871b65…png`: current headset capture. Black backdrop and tiny hard dot lights.
+  - `codex-clipboard-082e8a66…png`: desktop gradient and Header nav alignment.
+  - The previously supplied desktop captures and brand kit.
+
+### Changed requirements
+
+1. Learn / Widgets / Games hug the right side next to the fixed Notifications / Settings / Lvl. cluster. Their positions must not move when the Project tile expands to a project name. Left depth tiles and right controls stay as they are, with no overlap or clipping at Home, with Pet Show and Tell or Not Hotdog, and with i² or Project active. Prove it by real layout measurement, and keep the tap-target sizes.
+2. Replace the discrete point/sphere lights with broad, soft, low-contrast radial glows like the desktop's, over a visibly dark navy sky. Keep four glows on different axes and speeds, frozen by Calm mode. Prove that the immersive scene actually shows the backdrop. Keep VR comfort and performance, never intercept input, and avoid bright points, streaks, strobing or fast motion. Keep the curved bar and all existing interaction.
+
+### Finding: why the headset backdrop was black
+
+- I sampled the owner's headset capture with pngjs:
+  - The sky is (1,1,1) everywhere.
+  - The teal light is (1,27,25) and the purple light is (18,12,50).
+- Follow-up 3 passed `srgbToLinear(...)` values to `Material.baseColor`. If the SDK uses `baseColor` as display sRGB, the predicted output is `linear × 255`:
+  - sky `#0a0814` → (0.8, 0.6, 1.8), observed (1,1,1)
+  - teal → (2.5, 28, 24), observed (1,27,25)
+  - purple → (18, 13, 45), observed (18,12,50)
+- All three match. So the skybox **did render**: depth, viewer placement and the opaque sky were fine. The colour was effectively black because the sRGB→linear conversion was applied twice.
+- SDK 0.15.0 bytecode agrees. `Material` is a plain component with no colour conversion on the JVM side (`MaterialLoader` only parses floats into `Color4`), and the conversion happens in native code. Meta's "Create an environment" doc (`spatial-sdk-environment`) shows a solid-colour skybox as `Material().apply { baseColor = Color4(1f, 1f, 0f, 1f) }` with no linear step, and `unlit = true` for skyboxes.
+- Fix: the sky is now navy `#0d1630`, passed as sRGB/255 with no conversion. `srgbToLinear` was removed, and the test asserts that blue leads and that the blue channel is at least 40/255.
+- The "faint lights" from Follow-up 3 were 6–9 cm unlit spheres at 8–11.5 m, about 0.5° across, which is why they read as hard points.
+
+### Backdrop implementation
+
+- SDK APIs checked by `javap` on 0.15.0:
+  - `SceneTexture(Bitmap, SamplerConfig)` copies the bitmap into a direct buffer.
+  - `SamplerConfig` defaults to LINEAR filtering with REPEAT addressing.
+  - `SceneMaterial(texture, AlphaMode, shader)` with `setBlendMode`, `setDepthWrite`, `setSortOrder`, `setRenderOrder`.
+  - `SceneMaterial.TEXTURED_UNLIT_SHADER` = `data/shaders/unlit/textured`.
+  - `AppSystemCommon.registerMeshCreator(String, (Entity) -> SceneMesh)`.
+  - `Quaternion.fromDirection`.
+- Each of the four glows is a `mesh://i2glow<name>` billboard: a 4-vertex quad wound both ways, built without a BVH.
+  - Texture: 128 px generated at runtime. Falloff is `(1 − r²)³` times a low peak of 12–18% of the brand colour; the rim is pure black, and a 4×4 ordered dither prevents banding.
+  - Sampling: LINEAR with CLAMP_TO_EDGE.
+  - Material: textured-unlit, `AlphaMode.ADDITIVE` + `BlendMode.ADDITIVE`, `DepthWrite.DISABLE`, `SortOrder.TRANSLUCENT`, render order −10 (panels are −1, ISDK cursors 0).
+  - Entity: `MeshCollision.NoCollision`.
+- What this means for the viewer:
+  - Glows add light only and have no visible edges.
+  - Draw order cannot cause popping, because additive blending gives the same result in any order.
+  - Glows never occlude anything, and opaque Infie, hands and controllers still draw in front of them.
+  - Panels draw over them, and they cannot be hit.
+- Size and motion: 6–9 m across at 8–11.5 m, about 41–43°. Orbits, periods (150–270 s, ≤ 2.4°/s), directions and tilts are unchanged. Each glow faces the nominal viewer every frame and stays well below the zenith. Calm mode freezes them via `AmbientBackdrop.advance`.
+- Cost: one opaque sky plus four quads, about 1 MB of RGBA texture in total, and one transform per glow per frame.
+- If a glow mesh fails to build, it logs `ambient_glow_failed` / `ambient_glow_mesh_failed` and the sky still shows. The setup log line is: `ambient_backdrop sky=#0d1630 space=srgb glows=4 texture=128 blend=additive depthWrite=off order=-10`.
+
+### Nav implementation
+
+- `.controls-dock-center { margin-left: auto; flex-shrink: 0 }` and `.controls-dock-center + .controls-dock-right { margin-left: 0 }`. All the free space now sits between the depth tiles and Learn, as on the desktop Header. The lesson-bar layout (left + right only) is unchanged.
+- New browser helper `assertHomeDockLayout` measures `getBoundingClientRect` and asserts:
+  - depth tiles at least 18 px clear of Learn
+  - Learn/Widgets/Games exactly 18 px from the right cluster
+  - every target inside the dock, with no overlaps
+  - no truncated labels, including the full "Pet Show and Tell"
+  - every target at least 54 px tall
+- It returns the x positions of Learn, Widgets, Games, Notifications and Settings. Those positions are asserted identical across these states:
+  - Home with the Session tray open
+  - Home with trays closed
+  - Pet Show and Tell active
+  - Not Hotdog active (in Calm mode)
+  - back Home via the i² tile
+- Negative control: with the new CSS rule reverted, the suite fails at "Learn/Widgets/Games hug the right cluster". The fix was then restored and rebuilt.
+
+### Validation (Follow-up 4)
+
+- Browser panel (`apps/i2-ide-prototype`):
+  - `npm run build:spatial` — PASS.
+  - `SPATIAL_SHOT_DIR=…/generated/quest-home-visual-corrections-2026-12-10 node --test scripts/__tests__/spatial-panel.test.mjs` — PASS, 6/6.
+  - Captures in that folder include `09-home-controls.png` and `11-project-depth-controls.png`. I inspected both: the nav hugs the right cluster at Home and with "Pet Show and Tell" active.
+- Companion (`apps/i2-companion`):
+  - `npm run test:unit` — PASS, 38/38. Backdrop source assertions now cover: skybox and `skyColor()`, glow mesh registration, the additive textured-unlit material, depth write off, render order −10 below panel −1, LINEAR filtering, no BVH, NoCollision, no sphere and no `srgbToLinear`.
+  - `npm run typecheck` — PASS.
+  - `npm run lint` — 0 errors. The 10 warnings were already there before this work.
+  - `npx mds doctor --fast` — 95/100, 0 errors.
+- Quest native, with `QUEST_BUILD=1` and `QUEST_CXX_ROOT=D:\QuestHomeDepthCxx`:
+  - prebuild, then `.\gradlew.bat :app:testSpatialhostUnitTest :app:assembleSpatialhost -I ..\tools\quest\short-cmake.gradle --no-build-cache` — BUILD SUCCESSFUL.
+  - JVM tests 53/53, including the rewritten `ambientBackdropIsNavyWithFourBroadSoftSlowGlowsOnDistinctAxesAndHoldsForReducedMotion`. It checks:
+    - the navy sky values
+    - falloff that is monotonic, zero at the rim with zero slope there, and broad in the core
+    - every texel opaque, the texture rim black, values within the peak, the centre brightest, and neighbouring texels at most 2 code values apart
+    - an angular size of 30–50°
+    - distance, orbit plane, facing the viewer, below the zenith, a per-frame step under 2 cm, periodicity, distinct speeds and directions
+    - Calm freeze
+  - APK: 197,031,332 bytes, SHA-256 `5a2b88915089821a6297b200511075da3923c9eed78046a2631a51a2b13d59cc`.
+- Device, Quest 3S `3487C10J3706TQ`:
+  - Before installing, it was `mWakefulness=Asleep` with only i²'s `SpatialHostActivity` resumed, so the install interrupted no user work.
+  - `adb install -r` — Success (`lastUpdateTime=2026-12-10 02:08:22`). App data was not cleared.
+  - `am start -S -W` — Status ok. PID 6358 logged `controls_calibration … width=0.8`, `activity_created` and `activity_post_resume_complete`, with no AndroidRuntime errors.
+  - The headset is asleep, so the renderer reports `Failed to get next predicted state for spatial view`. `onSceneReady` did not run.
+  - App logs from the owner's earlier session had already rotated out of logcat.
+- Repo hygiene: `git diff --check` is clean.
+
+### Rendered result: not verified in the headset
+
+- The only headset rendering evidence is the owner's capture of the **previous** build, which this follow-up used to diagnose the colour space.
+- The new navy sky and soft glows have **not** been seen rendered in the headset. The headset never woke during this session, and earlier sessions found Android `screencap` and MetaCam returned black for this app.
+- No hand or controller input was exercised.
+
+Owner headset checks:
+
+1. Run `adb logcat -s I2SpatialHost` and look for:
+   - `ambient_backdrop sky=#0d1630 space=srgb glows=4 …`
+   - no `ambient_glow_failed` or `ambient_glow_mesh_failed`
+   - `controls_panel_config … bend=true`
+2. The sky reads as dark navy, not black, and compares well with `codex-clipboard-082e8a66…png`.
+3. The glows:
+   - broad and soft, with no visible square edges, points, banding or streaks
+   - slow and comfortable over a few minutes, with no flicker when two overlap
+   - frozen in Calm mode
+4. Panels, Infie, hands and controllers draw over the glows. Rays and pokes pass through the glows to panels behind them.
+5. On the bar, Learn/Widgets/Games stay put when opening Pet Show and Tell and Not Hotdog, and nothing is clipped.
+6. Repeat the Follow-up 3 checks: bent-bar orientation, ray and both-hand poke at the centre and ends, pinch, keyboard, transitions, onboarding, recenter, pause/resume.
+7. If the glows look too strong or too faint, tune `AmbientBackdrop.GLOWS[*].peak` (0.12–0.18) and `SKY_SRGB`. The unit tests bound peak at 0.08–0.20.
+
+Worksheet stays ACTIVE until those worn checks are done.

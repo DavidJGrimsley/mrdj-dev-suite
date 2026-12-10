@@ -969,10 +969,9 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     meetInfieTs,
     /I'm going to teach you how to use this VR experience and build projects in a whole new way\./
   );
-  assert.match(
-    meetInfieTs,
-    /export const CHAT_SESSION_NOTICE = "Messages are kept for this session only\.";/
-  );
+  // The session-only chat notice was removed at the owner's request.
+  assert.doesNotMatch(meetInfieTs, /CHAT_SESSION_NOTICE|kept for this session only/);
+  assert.doesNotMatch(panelTsx, /CHAT_SESSION_NOTICE|kept for this session only/);
   assert.match(meetInfieTs, /export const HOME_ARRIVED_LINE = "And now we're Home";/);
   assert.match(
     meetInfieTs,
@@ -1077,8 +1076,68 @@ test('Home control bar presses route through the proven flat panel input path to
     );
     assert.match(body, /includeGlass = false/);
     assert.match(body, /alphaMode = MESSAGES_ALPHA_MODE/);
+  }
+  for (const body of [messages, projects, projectCard]) {
     assert.match(body, /return withPanelRenderOrder\(options\)/);
   }
+  // The production bar keeps the flat QuadShapeOptions input surface and only bends its drawn
+  // mesh; the debug cylinder path and the flat reference keep the SDK's own mesh.
+  assert.match(
+    controls,
+    /return if \(shape is QuadShapeOptions && bendVisual\) \{\s+withBentControlsMesh\(options\)\s+\} else \{\s+withPanelRenderOrder\(options\)\s+\}/
+  );
+  const bentHelper = activity.slice(
+    activity.indexOf('private fun withBentControlsMesh('),
+    activity.indexOf('private fun applyPanelRenderOrder(')
+  );
+  assert.match(bentHelper, /ControlsBentSurface\.build\(\)/);
+  assert.match(bentHelper, /SceneMesh\.meshWithMaterials\(/);
+  assert.match(bentHelper, /SceneMaterial\(texture, config\.alphaMode, config\.panelShader\)/);
+  assert.match(bentHelper, /setRenderOrder\(order\)/);
+  assert.match(bentHelper, /controls_bent_mesh_failed fallback=flat/);
+  assert.doesNotMatch(bentHelper, /panelShapeType|IsdkCurvedPanel|cylinderSurface|Cylinder/);
+  assert.match(
+    activity,
+    /FloatingControlsPanelSettings\(ControlsCurveCalibrationMode\.FLAT, bendVisual = false\)/
+  );
+  // Backdrop: navy skybox (display-sRGB baseColor, no linear conversion) plus four soft,
+  // additive, non-hittable glow billboards drawn before the panels without writing depth,
+  // advanced from the frame loop and held still under reduced motion (see AmbientBackdrop).
+  const backdrop = activity.slice(
+    activity.indexOf('private fun createAmbientBackdrop()'),
+    activity.indexOf('override fun onDestroy()')
+  );
+  assert.match(
+    backdrop,
+    /Mesh\(Uri\.parse\("mesh:\/\/skybox"\), hittable = MeshCollision\.NoCollision\)/
+  );
+  assert.match(backdrop, /AmbientBackdrop\.skyColor\(\)/);
+  assert.match(backdrop, /unlit = true/);
+  assert.match(backdrop, /Mesh\(Uri\.parse\(uri\), hittable = MeshCollision\.NoCollision\)/);
+  assert.match(backdrop, /registerMeshCreator\(uri\)/);
+  assert.match(
+    backdrop,
+    /SceneMaterial\(texture, AlphaMode\.ADDITIVE, SceneMaterial\.TEXTURED_UNLIT_SHADER\)/
+  );
+  assert.match(backdrop, /setBlendMode\(BlendMode\.ADDITIVE\)/);
+  assert.match(backdrop, /setDepthWrite\(DepthWrite\.DISABLE\)/);
+  assert.match(backdrop, /setRenderOrder\(AmbientBackdrop\.GLOW_RENDER_ORDER\)/);
+  assert.match(backdrop, /Filter\.LINEAR/);
+  assert.match(backdrop, /arrayOf\(material\),\s+false,/, 'glow meshes build no BVH');
+  assert.doesNotMatch(backdrop, /mesh:\/\/sphere|Sphere\(|srgbToLinear/);
+  assert.match(logic, /const val GLOW_RENDER_ORDER = -10/);
+  assert.match(logic, /const val PANEL_MESH_RENDER_ORDER = -1/);
+  assert.match(backdrop, /AmbientBackdrop\.advance\(ambientSeconds, dt, reducedMotion\)/);
+  assert.match(
+    activity,
+    /createAmbientBackdrop\(\)\r?\n\s+systemManager\.findSystem<AvatarSystem>\(\)/
+  );
+  assert.match(activity, /updateAmbientBackdrop\(dt\)/);
+  assert.match(logic, /const val SKY_SRGB = 0x0D1630/);
+  assert.match(
+    activity,
+    /if \(!BuildConfig\.DEBUG\) return true\r?\n\s+return intent\?\.getBooleanExtra\("controlsBend", true\) != false/
+  );
   assert.match(controls, /width = SpatialHostConfig\.CONTROLS_WIDTH_M/);
   assert.match(controls, /height = SpatialHostConfig\.CONTROLS_HEIGHT_M/);
   assert.doesNotMatch(activity, /setPanelCollisionPriority/);

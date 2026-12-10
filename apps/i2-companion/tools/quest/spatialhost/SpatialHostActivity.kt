@@ -2,6 +2,7 @@ package com.mrdj.i2companion
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -30,6 +31,7 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.meta.spatial.core.Color4
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
@@ -43,10 +45,12 @@ import com.meta.spatial.isdk.IsdkCurvedPanel
 import com.meta.spatial.isdk.IsdkDefaultCursorSystem
 import com.meta.spatial.isdk.IsdkPanelDimensions
 import com.meta.spatial.isdk.IsdkSystem
+import com.meta.spatial.runtime.AddressMode
 import com.meta.spatial.runtime.AlphaMode
 import com.meta.spatial.runtime.BlendMode
 import com.meta.spatial.runtime.ButtonBits
 import com.meta.spatial.runtime.DepthWrite
+import com.meta.spatial.runtime.Filter
 import com.meta.spatial.runtime.HitInfo
 import com.meta.spatial.runtime.InputListener
 import com.meta.spatial.runtime.PanelConfigOptions
@@ -54,8 +58,12 @@ import com.meta.spatial.runtime.PanelInputListener
 import com.meta.spatial.runtime.PointerEvent
 import com.meta.spatial.runtime.PointerEventType
 import com.meta.spatial.runtime.ReferenceSpace
+import com.meta.spatial.runtime.SamplerConfig
 import com.meta.spatial.runtime.SceneMaterial
+import com.meta.spatial.runtime.SceneMesh
 import com.meta.spatial.runtime.SceneObject
+import com.meta.spatial.runtime.SceneTexture
+import com.meta.spatial.runtime.SortOrder
 import com.meta.spatial.toolkit.Animated
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.AvatarSystem
@@ -63,6 +71,7 @@ import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.ControllerType
 import com.meta.spatial.toolkit.CylinderShapeOptions
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
+import com.meta.spatial.toolkit.Material
 import com.meta.spatial.toolkit.Mesh
 import com.meta.spatial.toolkit.MeshCollision
 import com.meta.spatial.toolkit.Panel
@@ -215,6 +224,48 @@ class SpatialHostActivity : AppSystemActivity() {
     return options
   }
 
+  /**
+   * Production control bar mesh: draws the panel texture on [ControlsBentSurface] (a gentle
+   * concave bend) while the panel keeps its `QuadShapeOptions` shape, so ISDK's ray and poke
+   * surface remains the device-proven flat plane. The material mirrors the SDK's own panel
+   * material (texture, alpha mode, shader, unlit, stereo) with the shared render order. If the
+   * custom mesh cannot be created the SDK's flat mesh is used instead.
+   */
+  @OptIn(SpatialSDKExperimentalAPI::class)
+  private fun withBentControlsMesh(
+    options: PanelConfigOptions,
+    order: Int = SpatialHostConfig.PANEL_MESH_RENDER_ORDER,
+  ): PanelConfigOptions {
+    val baseCreator = options.generateSceneMeshCreator()
+    val bent = ControlsBentSurface.build()
+    val white = IntArray(bent.vertexCount) { -1 }
+    options.sceneMeshCreator = { texture ->
+      val config = this
+      try {
+        val material = SceneMaterial(texture, config.alphaMode, config.panelShader)
+        material.setUnlit(config.unlit)
+        material.setStereoMode(config.stereoMode)
+        material.setRenderOrder(order)
+        SceneMesh.meshWithMaterials(
+          bent.positions,
+          bent.normals,
+          bent.uvs,
+          white,
+          bent.indices,
+          intArrayOf(0, bent.indices.size),
+          arrayOf(material),
+          true,
+        )
+      } catch (error: Throwable) {
+        Log.e(TAG, "controls_bent_mesh_failed fallback=flat", error)
+        baseCreator(config, texture).also { mesh ->
+          mesh.materials?.forEach { it.setRenderOrder(order) }
+        }
+      }
+    }
+    return options
+  }
+
   @OptIn(SpatialSDKExperimentalAPI::class)
   private fun applyPanelRenderOrder(
     sceneObject: SceneObject,
@@ -268,14 +319,16 @@ class SpatialHostActivity : AppSystemActivity() {
   }
 
   /**
-   * Centered, low-FOV control bar, flat quad by default (the device-proven panel input path
-   * confirmed working on the headset for both controller ray and direct hand poke). In debug
-   * calibration builds only (`BuildConfig.DEBUG` + `controlsCurve` intent extra), supports
-   * standard SDK `CylinderShapeOptions(radius = 2.0f, width = 0.72f, height = 0.148f)` with
-   * no custom mesh creator and no collision priority override.
+   * Centered, low-FOV control bar. Its input shape is always the flat quad (the device-proven
+   * panel input path for both controller ray and direct hand poke); in production its drawn
+   * mesh is gently bent by [withBentControlsMesh]. In debug calibration builds only
+   * (`BuildConfig.DEBUG` + `controlsCurve` intent extra), supports standard SDK
+   * `CylinderShapeOptions(radius = 2.0f, width = 0.80f, height = 0.148f)` with no custom mesh
+   * creator and no collision priority override.
    */
   private inner class FloatingControlsPanelSettings(
     private val curveMode: ControlsCurveCalibrationMode = ControlsCurveCalibrationMode.FLAT,
+    private val bendVisual: Boolean = true,
   ) : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
       val shape = if (BuildConfig.DEBUG && curveMode != ControlsCurveCalibrationMode.FLAT) {
@@ -305,7 +358,11 @@ class SpatialHostActivity : AppSystemActivity() {
         includeGlass = false
         alphaMode = MESSAGES_ALPHA_MODE
       }
-      return withPanelRenderOrder(options)
+      return if (shape is QuadShapeOptions && bendVisual) {
+        withBentControlsMesh(options)
+      } else {
+        withPanelRenderOrder(options)
+      }
     }
   }
 
@@ -388,6 +445,10 @@ class SpatialHostActivity : AppSystemActivity() {
   @Volatile private var controlsFlatRefEntity: Entity? = null
   @Volatile private var projectEntity: Entity? = null
   @Volatile private var infieEntity: Entity? = null
+  /** Soft orbiting backdrop glows, in [AmbientBackdrop.GLOWS] order. */
+  private val ambientGlows = mutableListOf<Pair<AmbientBackdrop.OrbitGlow, Entity>>()
+  private var ambientSeconds = 0f
+  private var ambientCenter: Vec3? = null
   private var controlsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
   private var controlsFlatRefObserverHandle: IsdkSystem.InteractableObserverHandle? = null
   private var projectsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
@@ -614,7 +675,7 @@ class SpatialHostActivity : AppSystemActivity() {
       ViewPanelRegistration(
         registrationId = R.id.spatial_host_controls,
         dynamicViewCreator = { _, context -> createPanelView(context, Surface.CONTROLS) },
-        settingsCreator = { FloatingControlsPanelSettings(controlsCurveMode()) },
+        settingsCreator = { FloatingControlsPanelSettings(controlsCurveMode(), controlsBendEnabled()) },
         panelSetupWithRootView = { rootView, sceneObject, _ ->
           rootView.setBackgroundColor(Color.TRANSPARENT)
           sceneObject.display?.presentation?.window?.setBackgroundDrawable(
@@ -623,7 +684,11 @@ class SpatialHostActivity : AppSystemActivity() {
           applyPanelRenderOrder(sceneObject, "controls")
           installPanelInputArbiter(sceneObject, "controls", allowControllerButtonA = false)
           val curveMode = controlsCurveMode()
-          val shapeName = if (curveMode == ControlsCurveCalibrationMode.FLAT) "quad" else "cylinder"
+          val shapeName = when {
+            curveMode != ControlsCurveCalibrationMode.FLAT -> "cylinder"
+            controlsBendEnabled() -> "quad-input+bent-mesh"
+            else -> "quad"
+          }
           Log.i(
             TAG,
             "panel_setup_complete surface=controls mode=mesh shape=$shapeName curveCal=${curveMode.wire} " +
@@ -635,14 +700,21 @@ class SpatialHostActivity : AppSystemActivity() {
               "width=${SpatialHostConfig.CONTROLS_WIDTH_M} " +
               "height=${SpatialHostConfig.CONTROLS_HEIGHT_M} pitchRad=${SpatialHostConfig.CONTROLS_PITCH_RAD} " +
               "dpPerMeter=${SpatialHostConfig.CONTROLS_DP_PER_M} renderOrder=${SpatialHostConfig.PANEL_MESH_RENDER_ORDER} " +
-              "curveMode=${curveMode.wire}",
+              "curveMode=${curveMode.wire} bend=${controlsBendEnabled()} " +
+              "bendRadius=${SpatialHostConfig.CONTROLS_CURVE_RADIUS_M} maxDeviationM=" +
+              ControlsBentSurface.maxDepthDeviation(
+                SpatialHostConfig.CONTROLS_WIDTH_M,
+                SpatialHostConfig.CONTROLS_CURVE_RADIUS_M,
+              ),
           )
         },
       ),
       ViewPanelRegistration(
         registrationId = R.id.spatial_host_controls_flat_ref,
         dynamicViewCreator = { _, context -> createPanelView(context, Surface.CONTROLS_FLAT_REF) },
-        settingsCreator = { FloatingControlsPanelSettings(ControlsCurveCalibrationMode.FLAT) },
+        settingsCreator = {
+          FloatingControlsPanelSettings(ControlsCurveCalibrationMode.FLAT, bendVisual = false)
+        },
         panelSetupWithRootView = { rootView, sceneObject, _ ->
           rootView.setBackgroundColor(Color.TRANSPARENT)
           sceneObject.display?.presentation?.window?.setBackgroundDrawable(
@@ -688,6 +760,7 @@ class SpatialHostActivity : AppSystemActivity() {
       sunDirection = -Vector3(1.0f, 3.0f, -2.0f),
       environmentIntensity = 1.0f,
     )
+    createAmbientBackdrop()
     systemManager.findSystem<AvatarSystem>().apply {
       setShowControllers(true)
       setShowHands(true)
@@ -850,6 +923,107 @@ class SpatialHostActivity : AppSystemActivity() {
     infieIdleSeconds = 0f
     sceneReady = true
     Log.i(TAG, "scene_ready referenceSpace=LOCAL_FLOOR")
+  }
+
+  /**
+   * Navy sky plus four soft orbiting glows (see [AmbientBackdrop]).
+   *
+   * Sky: the SDK's `mesh://skybox` (a 950 m sphere around the origin) with an unlit solid
+   * `Material`, as in Meta's "Create an environment" doc; `baseColor` is given in display sRGB.
+   *
+   * Glows: each is a registered 4-vertex billboard mesh whose `SceneMaterial` uses the SDK's
+   * textured-unlit shader with a small generated radial-gradient texture, additive blending,
+   * depth writes off (so it never occludes anything), and translucent render order
+   * [AmbientBackdrop.GLOW_RENDER_ORDER], below the panels (-1) and ISDK cursors (0). Opaque
+   * content (Infie, hands, controllers) still depth-tests in front of it. Entities use
+   * `MeshCollision.NoCollision` and the mesh is built without a BVH, so no ray or poke can hit
+   * a glow. If a glow cannot be built, the sky still shows and the failure is logged.
+   */
+  @OptIn(SpatialSDKExperimentalAPI::class)
+  private fun createAmbientBackdrop() {
+    val sky = AmbientBackdrop.skyColor()
+    Entity.create(
+      Mesh(Uri.parse("mesh://skybox"), hittable = MeshCollision.NoCollision),
+      Material(baseColor = Color4(sky[0], sky[1], sky[2], 1f), unlit = true),
+    )
+    val center = StageLayout.nominalViewer(stageAnchor)
+    val sampler = SamplerConfig(
+      Filter.LINEAR,
+      Filter.LINEAR,
+      Filter.LINEAR,
+      AddressMode.CLAMP_TO_EDGE,
+      AddressMode.CLAMP_TO_EDGE,
+      0f,
+    )
+    AmbientBackdrop.GLOWS.forEach { glow ->
+      val uri = "mesh://i2glow${glow.name}"
+      try {
+        registerMeshCreator(uri) { _: Entity ->
+          try {
+            val size = AmbientBackdrop.GLOW_TEXTURE_PX
+            val pixels = IntArray(size * size) { i -> AmbientBackdrop.glowTexel(glow, i % size, i / size, size) }
+            val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+            val texture = SceneTexture(bitmap, sampler)
+            bitmap.recycle()
+            val material = SceneMaterial(texture, AlphaMode.ADDITIVE, SceneMaterial.TEXTURED_UNLIT_SHADER)
+            material.setUnlit(true)
+            material.setBlendMode(BlendMode.ADDITIVE)
+            material.setDepthWrite(DepthWrite.DISABLE)
+            material.setSortOrder(SortOrder.TRANSLUCENT)
+            material.setRenderOrder(AmbientBackdrop.GLOW_RENDER_ORDER)
+            val quad = AmbientBackdrop.billboard(glow.diameterM)
+            SceneMesh.meshWithMaterials(
+              quad.positions,
+              quad.normals,
+              quad.uvs,
+              IntArray(quad.vertexCount) { -1 },
+              quad.indices,
+              intArrayOf(0, quad.indices.size),
+              arrayOf(material),
+              false,
+            )
+          } catch (error: Throwable) {
+            Log.e(TAG, "ambient_glow_mesh_failed name=${glow.name}", error)
+            throw error
+          }
+        }
+        val p = AmbientBackdrop.position(glow, center, ambientSeconds)
+        val entity = Entity.create(
+          Mesh(Uri.parse(uri), hittable = MeshCollision.NoCollision),
+          Transform(glowPose(p, center)),
+          Visible(true),
+        )
+        ambientGlows.add(glow to entity)
+      } catch (error: Throwable) {
+        Log.e(TAG, "ambient_glow_failed name=${glow.name}", error)
+      }
+    }
+    Log.i(
+      TAG,
+      "ambient_backdrop sky=#${"%06x".format(AmbientBackdrop.SKY_SRGB)} space=srgb glows=${ambientGlows.size} " +
+        "texture=${AmbientBackdrop.GLOW_TEXTURE_PX} blend=additive depthWrite=off order=${AmbientBackdrop.GLOW_RENDER_ORDER} " +
+        "reduced=$reducedMotion",
+    )
+  }
+
+  /** A glow billboard at [p] whose plane faces the orbit center (the nominal viewer). */
+  private fun glowPose(p: Vec3, center: Vec3): Pose {
+    val f = AmbientBackdrop.facing(p, center)
+    return Pose(Vector3(p.x, p.y, p.z), Quaternion.fromDirection(f.x, f.y, f.z).normalize())
+  }
+
+  /** Moves the backdrop glows along their orbits around the current stage. System thread. */
+  private fun updateAmbientBackdrop(dt: Float) {
+    if (ambientGlows.isEmpty()) return
+    val next = AmbientBackdrop.advance(ambientSeconds, dt, reducedMotion)
+    val center = StageLayout.nominalViewer(stageAnchor)
+    // Frozen (reduced motion) glows still follow a recentered stage, but are not rewritten.
+    if (next == ambientSeconds && center == ambientCenter) return
+    ambientSeconds = next
+    ambientCenter = center
+    ambientGlows.forEach { (glow, entity) ->
+      entity.setComponent(Transform(glowPose(AmbientBackdrop.position(glow, center, ambientSeconds), center)))
+    }
   }
 
   override fun onDestroy() {
@@ -1602,6 +1776,15 @@ class SpatialHostActivity : AppSystemActivity() {
   private fun controlsCurveMode(): ControlsCurveCalibrationMode {
     if (!BuildConfig.DEBUG) return ControlsCurveCalibrationMode.FLAT
     return ControlsCurveCalibrationMode.fromWire(intent?.getStringExtra("controlsCurve"))
+  }
+
+  /**
+   * The production bar draws the bent mesh. Debug builds can turn it off with the
+   * `controlsBend=false` intent extra for a side-by-side headset comparison.
+   */
+  private fun controlsBendEnabled(): Boolean {
+    if (!BuildConfig.DEBUG) return true
+    return intent?.getBooleanExtra("controlsBend", true) != false
   }
 
   private fun controlsFlatRefEnabled(): Boolean {
@@ -2391,6 +2574,7 @@ class SpatialHostActivity : AppSystemActivity() {
     pollControllerInputHealth()
     val viewer = scene.getViewerPose()
     updateInfie(viewer, viewerIsTracked(viewer), dt)
+    updateAmbientBackdrop(dt)
     pollContinueButton()
   }
 

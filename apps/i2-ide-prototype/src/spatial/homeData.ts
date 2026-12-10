@@ -134,3 +134,70 @@ export const HEADER_STATUS_COPY: Record<
     body: "Notifications are not available on Quest yet. Open Global To-Do in the i2 desktop app.",
   },
 };
+
+/** The depth the Quest host can actually be in. Session depth exists only on desktop. */
+export type HeaderDepthId = "home" | "project" | "session";
+
+export type HeaderDepthTile = {
+  id: HeaderDepthId;
+  /** Visible tile text. The Home tile renders "i" with a superscript two. */
+  label: string;
+  /** Exactly one tile is active: the host's real current depth. */
+  active: boolean;
+  /** Desktop Header shows the folder/package glyph only on the active Project/Session tile. */
+  showIcon: boolean;
+};
+
+/**
+ * The i² / Project / Session tiles for the Quest control bar, mirroring the desktop Header:
+ * only the tile for the host's actual depth is mint, and an open Project shows its name.
+ * Quest has no Session depth, so Session stays an inactive tile that explains availability.
+ */
+export function headerDepthTiles(
+  depth: "home" | "project",
+  activeProjectId: HomeProjectId | null,
+): HeaderDepthTile[] {
+  const projectName = depth === "project" && activeProjectId ? homeProjectById(activeProjectId).name : null;
+  return [
+    { id: "home", label: "i²", active: depth === "home", showIcon: false },
+    {
+      id: "project",
+      label: projectName ?? "Project",
+      active: depth === "project",
+      showIcon: depth === "project",
+    },
+    { id: "session", label: "Session", active: false, showIcon: false },
+  ];
+}
+
+export type InfieActionId = "whats-next" | "approve-plan";
+
+export type InfieAction = {
+  id: InfieActionId;
+  label: string;
+  /** Desktop's Approve Plan carries the session, project and status it applies to. */
+  detail?: { session: string; project: string; status: string };
+  /** Shown instead of performing the action: Quest has no planning or session backend. */
+  availability: string;
+};
+
+/**
+ * Visual previews of the desktop Home "What's Next" and "Approve Plan" Infie actions.
+ * They never scan projects, approve plans, or post chat messages on Quest; pressing one
+ * only explains where the real action lives.
+ */
+export const HOME_INFIE_ACTIONS: readonly InfieAction[] = [
+  {
+    id: "whats-next",
+    label: "What's Next",
+    availability:
+      "What's Next is a preview on Quest. Infie scans your open projects for next steps in the i2 desktop app.",
+  },
+  {
+    id: "approve-plan",
+    label: "Approve Plan",
+    detail: { session: "Add Comments", project: "Pet Show and Tell", status: "PLAN REVIEW" },
+    availability:
+      "Approve Plan is a preview on Quest. Review and approve session plans in the i2 desktop app; nothing was approved.",
+  },
+];
