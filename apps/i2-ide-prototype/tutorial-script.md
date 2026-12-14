@@ -209,7 +209,7 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 
 **After the first completed choice:** The instruction line above is replaced in place by the developer environment message while the provider choices stay visible and Continue becomes enabled. This is copy only; no environment updates actually run.
 
-**Infie:** “Checking your developer environment... Node.js and Python could use updates. I can update them and all your agent skills now, and keep them updated nightly if you'd like.”
+**Infie:** “Checking your developer environment (simulated)... Node.js and Python could use updates. I can update them and all your agent skills now, and keep them updated nightly if you'd like.”
 
 **Gate:** Continue retires the provider choices and advances to B11. The Preference Sliders explanation and Speed slider preview are in Widgets & Whatnot.
 
@@ -251,7 +251,7 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 
 ### B20 — Learn, feedback and level-up
 
-**Infie:** “Learn has the other tutorials whenever you're ready. You can also give me feedback, and I'll send it to the right place and give you a ticket to follow up. Now go build cool shit.”
+**Infie:** “Learn has the other tutorials whenever you're ready. Send feedback any time. Now go build cool stuff.”
 
 **Reveal:** Learn glows in the header while this line is up.
 
@@ -261,7 +261,7 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 
 **Stage:** Level-up animation: Lvl. indicator floats from its place to the middle of the screen while growing to take up around 20% of the screen. Then the view shakes and glows increasingly, 0 rolls to 1 rolodex-style, glows Infie teal for a moment, then everything returns to normal and the level indicator returns to its docked destination.
 
-**Infie:** “Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.”
+**Infie:** “Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (in good vibes). Toodles for now.”
 
 **Stage:** On the final acknowledgement, mark Meet Infie complete in place on i² Home (the level already changed from 0 to 1 during the level-up animation above). This is the prototype's completion reward, not a verified backend leveling rule. Retire the final message and its temporary Continue control. Release the tutorial interaction gate in place. Infie settles into her normal Home presence. Do not navigate to an end screen. Award the first level and show the existing plan choice only on the first completion; a replay restores the user's real level, profile and model choices instead.
 
@@ -407,7 +407,7 @@ Introduce each file separately. The four file labels (info.md, todo.md, style.md
 
 **Infie:** “These forms boost your level while you work. Corrections go back to iSquared, not your codebase. How many open Sessions you can leave unsubmitted depends on your level and plan.”
 
-**Infie:** “We're also exploring quantum machine learning alongside the regular analysis. It's research; nothing you build depends on it. Forms, donors, and paid users help keep i² running, and my creator is grateful to the open-source and free-education communities.”
+**Infie:** “We're exploring quantum machine learning as research; nothing you build depends on it. Forms, donors, and paid users help keep i² running, and my creator is grateful to the open-source and free-education communities.”
 
 **Gate:** Continue between every explanation turn but the last (two Continues for the three turns above); Submit appears and enables only after the final explanation turn. Implementations must derive the number of turns from the explanation list, not hard-coded constants. Keep the form visible throughout without revealing new fields. Auto-submit-on-merge is mentioned only: no settings walkthrough, no new toggle, and no UI is added in the tutorial. The tutorial demonstrates manual Submit and must not bypass Submit or auto-submit this demo session on its already-completed (demo) merge; auto-submit satisfies required completion forms for future sessions only. Submission is local demo behavior and marks the demo Session complete. Do not add sharing opt-outs, a consent pitch, account-closure threats or broader data promises.
 

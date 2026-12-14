@@ -75,7 +75,7 @@ test('Meet Infie auto-advances B06 joystick and B07 orchestrator while preservin
     ['B12', 3, 'You can also start new projects or onboard existing ones to iSquared.'],
     ['B12', 4, "Here you can talk with me about whatever you want, or use our conversation in a project. I can also help you manage our Global To-Do list: it includes open project tasks and reminders like ‘Update SSL certificates on MyWebsite.com.’"],
     ['B12', 5, ACTION_BUTTONS],
-    ['B20', 0, 'Learn has the other tutorials whenever you\'re ready. You can also give me feedback, and I\'ll send it to the right place and give you a ticket to follow up. Now go build cool shit.'],
+    ['B20', 0, 'Learn has the other tutorials whenever you\'re ready. Send feedback any time. Now go build cool stuff.'],
     ['B06', 1, KEYBOARD],
     ['B06', 2, GAMEPAD],
     ['B06', 3, JOYSTICK],

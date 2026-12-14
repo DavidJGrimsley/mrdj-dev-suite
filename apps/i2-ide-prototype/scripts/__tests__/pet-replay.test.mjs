@@ -393,6 +393,25 @@ test('Pet preview handler falls back to the root document for client routes but 
   }
 })
 
+test('committed Pet web exports use the hosted base and the pinned Add Comments refs', () => {
+  const exportScript = fs.readFileSync(path.join(APP_ROOT, 'scripts', 'export-pet-previews.mjs'), 'utf8')
+  assert.match(exportScript, /6e177950bfbfb36a8769e67fac72d838a791da8e/)
+  assert.match(exportScript, /77cba3db22ff204c86a6398b3922367c85286fa5/)
+  for (const version of ['v1', 'v2']) {
+    const webDir = path.join(APP_ROOT, 'pet-web-exports', version, 'web')
+    const indexHtml = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8')
+    const metadata = JSON.parse(fs.readFileSync(path.join(webDir, 'metadata.json'), 'utf8'))
+    assert.equal(typeof metadata, 'object')
+    const base = `/prototype/preview/pet-show-and-tell/${version}/`
+    for (const match of indexHtml.matchAll(/\b(?:src|href)=["']([^"']+)["']/g)) {
+      const url = match[1]
+      if (/^(?:[a-z][a-z0-9+.-]*:|#|data:)/i.test(url) || url.startsWith('//')) continue
+      assert.ok(url.startsWith(base), `${version} asset ${url} is outside ${base}`)
+    }
+    assert.equal(indexHtml.includes('/iSquared/'), false)
+  }
+})
+
 test('source contracts keep unguided Home/GlobalToDo clean, Not Hotdog at 0 sessions, and tutorial frozen', () => {
   const sim = fs.readFileSync(path.join(APP_ROOT, 'src', 'app', 'widgets', 'simulator.tsx'), 'utf8')
   const files = fs.readFileSync(path.join(APP_ROOT, 'src', 'app', 'widgets', 'workspaceFiles.tsx'), 'utf8')
@@ -400,6 +419,12 @@ test('source contracts keep unguided Home/GlobalToDo clean, Not Hotdog at 0 sess
 
   assert.match(sim, /PET_WEB_PREVIEW_V1[\s\S]*?\/iSquared\/preview\/pet-show-and-tell\/v1\/index\.html/)
   assert.match(sim, /PET_WEB_PREVIEW_V2[\s\S]*?\/iSquared\/preview\/pet-show-and-tell\/v2\/index\.html/)
+  assert.match(sim, /export function resolvePetWebPreview/)
+  assert.match(sim, /demoPlaceholder: true/)
+  assert.match(sim, /VITE_PET_WEB_PREVIEW === "1"/)
+  assert.match(sim, /preview\/pet-show-and-tell\/\$\{version\}\/index\.html/)
+  assert.match(app, /resolvePetWebPreview\(/)
+  assert.doesNotMatch(app, /PET_WEB_PREVIEW_V1|PET_WEB_PREVIEW_V2/)
   assert.match(files, /if \(projectId === "tutorial-demo"\)[\s\S]*?"feature\/add-comments"[\s\S]*?folders: \["main", "add-comments", "project"\]/)
   assert.match(app, /id: "pet"[\s\S]*?sessions: 1[\s\S]*?id: "nothotdog"[\s\S]*?sessions: 0/)
   assert.match(app, /PROTOTYPE_SESSIONS: ProtoSession\[\] = \[\s*\{\s*id: PET_REPLAY_SESSION_ID[\s\S]*?initial: "PLAN REVIEW"/)
@@ -425,7 +450,7 @@ test('source contracts: Pet path uses Wrap up / Merge / blank report / Update Ma
   assert.match(app, /testId="project-update-main-button"[\s\S]*?label="Update Main"[\s\S]*?petSession\.updateMain\(\)/)
   assert.match(app, /testId="project-reconcile-button"[\s\S]*?label="Reconcile"[\s\S]*?petSession\.reconcile\(\)/)
   // The Experimemo lesson form keeps its learnings variant (no blank notice)
-  assert.match(app, /data-testid="lesson-form"[\s\S]*?<SessionCompletionForm\s+key=[^\n]+\s+submitEnabled\s+summaryDefault=\{xs\.lessonSummary\}/)
+  assert.match(app, /data-testid="lesson-form"[\s\S]*?<SessionCompletionForm\s+key=[^\n]+\s+sessionName=\{session\.name\}\s+submitEnabled\s+summaryDefault=\{xs\.lessonSummary\}/)
   assert.match(form, /submitLabel = "Submit"/)
   assert.match(form, /blankNotice \? "" : summaryDefault/)
 })

@@ -11,8 +11,11 @@ export interface PricingTier {
   featured?: boolean;
 }
 
+export const ILLUSTRATIVE_PRICING_NOTE =
+  "Illustrative pricing: nothing is for sale in this prototype.";
+
 export const HOME_PRICING_REPLY =
-  "You can review plans on the pricing page — Free to get going, Premium for unlimited sessions, or Team/Enterprise for your org.";
+  `${ILLUSTRATIVE_PRICING_NOTE} You can review plans on the pricing page — Free to get going, Premium for unlimited sessions, or Team/Enterprise for your org.`;
 
 export const PERSONAL_TIERS: PricingTier[] = [
   {

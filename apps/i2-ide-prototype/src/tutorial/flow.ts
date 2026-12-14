@@ -1445,7 +1445,7 @@ export function getSessionActions(
     return [{ key: "cleanup", label: "Clean up Session", preset: "teal" }];
   }
   if (session.status === "COMPLETE" && session.cleanupPhase === "confirm") {
-    return [{ key: "confirm-cleanup", label: "Confirm", preset: "red" }];
+    return [{ key: "confirm-cleanup", label: "Delete worktree and branch", preset: "red" }];
   }
   return [];
 }

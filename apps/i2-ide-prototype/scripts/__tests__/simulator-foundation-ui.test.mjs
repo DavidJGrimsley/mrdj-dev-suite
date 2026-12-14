@@ -101,27 +101,30 @@ test('App.tsx connects SimulatorPreview to the Android device frame', () => {
 // 2. Behavioral Tests: Actual UI Unauthenticated & Disabled Cases
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('Behavioral: Actual UI Unauthenticated Case displays required login alert without leaking secrets', () => {
-  // When an unauthenticated visitor accesses the simulator preview, HTTP 401 produces an error
-  const unauthHtml = ReactDOMServer.renderToStaticMarkup(
+test('Behavioral: static demo preview does not surface private-beta or HTTP 404 errors', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'src/app/components/SimulatorPreview.tsx'), 'utf8');
+  assert.equal(source.includes('Private beta session required'), false);
+  assert.equal(source.includes('Simulator status check returned HTTP'), false);
+  assert.match(source, /isStaticSimulatorHost/);
+  assert.match(source, /Demo mode: simulated Android preview/);
+
+  const idleHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(SimulatorPreview, {
       projectId: 'pet-show-and-tell',
       platform: 'android',
       initialLoading: false,
-      initialError: 'Private beta session required. Sign in with access code to use simulator preview.',
       initialProvider: { available: true, simulated: true },
       initialBudget: null,
       initialSession: null,
     })
   );
 
-  // Verifies the authentication gate is actively presented to the user
-  assert.match(unauthHtml, /Private beta session required\. Sign in with access code to use simulator preview\./);
-  assert.match(unauthHtml, /Pet Show and Tell/);
-  assert.match(unauthHtml, /Start Preview \(5 min max\)/);
-
-  // Verifies no internal secrets or tokens are rendered
-  assert.doesNotMatch(unauthHtml, /bearer|secret|cookie|token/i);
+  assert.match(idleHtml, /Demo mode: simulated Android preview/);
+  assert.match(idleHtml, /Pet Show and Tell/);
+  assert.match(idleHtml, /Start Preview \(5 min max\)/);
+  assert.doesNotMatch(idleHtml, /Private beta session required/);
+  assert.doesNotMatch(idleHtml, /HTTP 404/);
+  assert.doesNotMatch(idleHtml, /bearer|secret|cookie|token/i);
 });
 
 test('Behavioral: Actual UI Provider Disabled by Default Case renders disabled badge and fallback action', () => {
@@ -141,13 +144,17 @@ test('Behavioral: Actual UI Provider Disabled by Default Case renders disabled b
     })
   );
 
-  // Must render the explicit disabled-by-default explanation
-  assert.match(disabledHtml, /Provider Disabled by Default/);
-  assert.match(disabledHtml, /EAS Cloud Simulator Unavailable/);
-  assert.match(disabledHtml, /Official EAS Android Simulator requires an Expo account, project linkage, and explicit operator authorization\./);
+  // Demo card replaces the Expo-account / operator-authorization wording.
+  assert.match(disabledHtml, /Demo mode: simulated Android preview/);
+  assert.doesNotMatch(disabledHtml, /Expo account/);
+  assert.doesNotMatch(disabledHtml, /operator authorization/);
 
-  // Must offer the labeled fallback button
-  assert.match(disabledHtml, /Use Labeled Simulated Fallback/);
+  // Choosing the preview is remembered for the next time the widget opens.
+  assert.match(
+    fs.readFileSync(path.join(ROOT, 'src/app/components/SimulatorPreview.tsx'), 'utf8'),
+    /rememberDemoFallback/,
+  );
+  assert.match(disabledHtml, /Open simulated preview/);
 
   // Must NOT render any active iframe or live preview URL
   assert.doesNotMatch(disabledHtml, /<iframe/);

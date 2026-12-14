@@ -59,9 +59,10 @@ async function audioState(page) {
 test('browser: Music widget is framed with actions from the start of its Home move; audio is continuous', async (t) => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
-  assert.ok(fs.existsSync(chromePath), `Chrome missing at ${chromePath}`)
-  assert.ok(fs.existsSync(pwPath), `playwright-core missing at ${pwPath}`)
-  assert.ok(fs.existsSync(path.join(webDir, 'index.html')), `Build missing at ${webDir}`)
+  if (!fs.existsSync(chromePath) || !fs.existsSync(pwPath) || !fs.existsSync(path.join(webDir, 'index.html'))) {
+    t.skip('Chrome, playwright-core, or hosted build not available on host')
+    return
+  }
 
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
   const server = createStaticServer(webDir)
@@ -271,9 +272,10 @@ const QUIET_LINE = 'Your music player will be right here when you want it'
 test('browser: Meet Infie replay B05 follows the real audio — playing, paused mid-gate, and paused from the start', async (t) => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
-  assert.ok(fs.existsSync(chromePath), `Chrome missing at ${chromePath}`)
-  assert.ok(fs.existsSync(pwPath), `playwright-core missing at ${pwPath}`)
-  assert.ok(fs.existsSync(path.join(webDir, 'index.html')), `Build missing at ${webDir}`)
+  if (!fs.existsSync(chromePath) || !fs.existsSync(pwPath) || !fs.existsSync(path.join(webDir, 'index.html'))) {
+    t.skip('Chrome, playwright-core, or hosted build not available on host')
+    return
+  }
 
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
   const server = createStaticServer(webDir)

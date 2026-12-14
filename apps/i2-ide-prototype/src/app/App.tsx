@@ -101,7 +101,14 @@ import { FileViewerProvider, WorkspaceExplorer, useFileViewer, useOpenProjectFil
 import { InfiePreferencesProvider, RevealingInfieText, usePrefersReducedMotion, useTextRevealGate } from "./widgets/infiePreferencesContext";
 import { InfiePreferencesWidget } from "./widgets/InfiePreferencesWidget";
 import { PrototypeLimitProvider, usePrototypeLimit, useRegisterPrototypeLimitNav, TUTORIAL_CHAT_LIMIT, importedProjectLimit, notHotdogLimit } from "./widgets/prototypeLimit";
-import { HOME_PRICING_REPLY, PERSONAL_TIERS, BUSINESS_TIERS, type PricingTier } from "./home/pricing";
+import { HOME_PRICING_REPLY, ILLUSTRATIVE_PRICING_NOTE, PERSONAL_TIERS, BUSINESS_TIERS, type PricingTier } from "./home/pricing";
+import {
+  DEMO_SIGN_IN_EMAIL,
+  DEMO_SIGN_IN_PASSWORD,
+  demoSignInError,
+  hasMetInfie,
+  rememberDemoAccount,
+} from "./auth/demoAccount";
 import { ACTIVE_PROJECTS_FIXED_HEIGHT_CLASS, HOME_BOTTOM_PADDING_CLASS, WIDGET_HEADER_CLICK_MS, activeProjectsFit, headerClickAction } from "./home/homeLayout";
 import { ImportProjectFlow, ImportedExplorer } from "./home/ImportProjectFlow";
 import { scanOpenProjects, type WhatsNextDestination, type WhatsNextScan } from "./home/whatsNext";
@@ -123,9 +130,7 @@ import {
   SimulatorTargetProvider,
   SimulatorTargetPicker,
   useSimulatorTargets,
-  PET_WEB_PREVIEW,
-  PET_WEB_PREVIEW_V1,
-  PET_WEB_PREVIEW_V2,
+  resolvePetWebPreview,
   type SimOption,
 } from "./widgets/simulator";
 import { PetSessionProvider, usePetSession } from "./pet/PetSessionContext";
@@ -3280,7 +3285,7 @@ function Header({
             type="button"
             onClick={(!disabled || highlightHomeNav) && activeLevel !== "home" ? onHome : undefined}
             disabled={disabled && !highlightHomeNav}
-            title={disabled && !highlightHomeNav ? undefined : activeLevel !== "home" ? "Back to i2 Home" : "i2 Home"}
+            title={disabled && !highlightHomeNav ? undefined : activeLevel !== "home" ? "Back to i² Home" : "i² Home"}
             className={`content-stretch flex gap-[8px] h-[30px] items-center justify-center relative rounded-[9px] shrink-0 w-[57px] transition-all ${
               highlightHomeNav
                 ? "infie-glow bg-[rgba(45,212,191,0.22)] border border-[#2dd4bf] cursor-pointer"
@@ -3308,7 +3313,7 @@ function Header({
               }`}
               data-node-id="200:9"
             >
-              i2
+              i²
             </p>
           </button>
         </div>
@@ -3629,6 +3634,17 @@ function Header({
             Games
           </p>
         </button>
+        <a
+          href="https://isquared.dev/feedback/"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="send-feedback-link"
+          className="content-stretch flex flex-col items-center justify-center px-[12px] py-[4px] relative rounded-[7px] shrink-0 hover:bg-white/5 cursor-pointer"
+        >
+          <span className="font-['Space_Grotesk',sans-serif] text-[13px] text-[rgba(255,255,255,0.55)] hover:text-white/80 whitespace-nowrap">
+            Send feedback
+          </span>
+        </a>
       </div>
     </SpotlightToDock>
   ) : null;
@@ -4036,7 +4052,7 @@ function I2Logo({ size = 30 }: { size?: number }) {
       <div style={{ width: size, height: size, borderRadius: size * 0.3, background: "#abefa3", display: "flex", alignItems: "center", justifyContent: "center" }}>
         <InfinityIcon size={size * 0.6} strokeWidth={2.5} style={{ color: "#0a0814" }} />
       </div>
-      <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 18, fontWeight: 700, color: "#fff", letterSpacing: "-0.03em" }}>i2</span>
+      <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 18, fontWeight: 700, color: "#fff", letterSpacing: "-0.03em" }}>i²</span>
     </div>
   );
 }
@@ -5070,11 +5086,11 @@ function useSimPreview(projectId: string | null, lockedSessionId?: string): {
     web = { kind: "exact", version: target === "main" && tutorial.session ? "v1" : tutorial.previewVersion };
   } else if (isFrozenTutorial) {
     petVersion = "v1";
-    web = { kind: "source", source: PET_WEB_PREVIEW_V1 };
+    web = { kind: "source", source: resolvePetWebPreview("v1") };
     if (target !== "main") note = `The ${target === "test" ? "test branch" : "session"} build isn't snapshotted in this prototype, so this is main.`;
   } else if (dataProjectId === "pet") {
     petVersion = petSession.previewVersionFor(target);
-    web = { kind: "source", source: petVersion === "v2" ? PET_WEB_PREVIEW_V2 : PET_WEB_PREVIEW_V1 };
+    web = { kind: "source", source: resolvePetWebPreview(petVersion === "v2" ? "v2" : "v1") };
   } else if (dataProjectId) {
     web = { kind: "none" };
   }
@@ -5292,6 +5308,7 @@ function EmulatorScreen({ projectId, lockedSessionId, projects, onEnlarge }: {
   const needsProjectChoice = !projectId && Boolean(projects && projects.length > 0);
   const simProjectId = projectId ?? (needsProjectChoice ? simCtx.homeProjectId ?? projects![0].id : null);
   const sim = useSimPreview(simProjectId, lockedSessionId);
+  const demoWeb = sim.web.kind === "source" && Boolean(sim.web.source.demoPlaceholder);
   const real = sim.web.kind === "exact" || sim.web.kind === "source";
   return (
     <div data-testid="emulator-screen" data-pet-preview-version={sim.petVersion} className="flex-1 flex flex-col overflow-hidden min-h-0 relative z-10">
@@ -5314,7 +5331,11 @@ function EmulatorScreen({ projectId, lockedSessionId, projects, onEnlarge }: {
         <div className="flex items-center gap-1.5 ml-auto">
           <div className={`w-1.5 h-1.5 rounded-full ${real ? "bg-[#abefa3]" : "bg-[#444]"}`} />
           <span className="font-['Rounded_Mplus_1c',sans-serif] text-[11px] text-[#666]">
-            {real ? "Web preview live · device shells simulated" : "Device shells simulated"}
+            {demoWeb
+              ? "Demo web preview · device shells simulated"
+              : real
+                ? "Web preview live · device shells simulated"
+                : "Device shells simulated"}
           </span>
         </div>
       </div>
@@ -7518,7 +7539,7 @@ function SessionScreen({
       data-project-id={project.id}
       data-active-tab={isExperimemo ? activeAgentTab : undefined}
       data-session-status={isExperimemo ? xs?.status : activeStatus}
-      className="size-full flex flex-col relative overflow-hidden"
+      className="size-full min-h-0 h-full flex flex-col relative overflow-hidden"
       style={{ background: "#0a0814" }}
     >
       <AnimatedGlows />
@@ -7628,13 +7649,13 @@ function SessionScreen({
 
         {/* ── CENTER (splits into Chat + PR Review when reviewOpen is active), with the widget
              panel underneath ── */}
-        <div data-dock-center className="flex-1 min-w-0 min-h-0 flex flex-col overflow-visible">
+        <div data-dock-center className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         <div
           data-testid="session-center-workspace"
           data-review-open={isExperimemo && xs?.reviewOpen ? "true" : "false"}
           className={`flex-1 min-w-0 min-h-0 flex ${isExperimemo && xs?.reviewOpen ? "flex-col md:flex-row gap-[10px]" : "flex-col"}`}
         >
-        <div data-dock-chat style={{ minHeight: 0 }} className={`${isExperimemo && xs?.reviewOpen ? "flex-1 md:w-1/2 min-h-[240px]" : "flex-1"} min-w-0 flex flex-col rounded-tl-[6px] rounded-tr-[6px] overflow-hidden border border-[rgba(255,255,255,0.05)]`}>
+        <div data-dock-chat style={{ minHeight: 240 }} className={`${isExperimemo && xs?.reviewOpen ? "flex-1 md:w-1/2" : "flex-1"} min-w-0 flex flex-col rounded-tl-[6px] rounded-tr-[6px] overflow-hidden border border-[rgba(255,255,255,0.05)]`}>
           {/* Tab bar */}
           {isExperimemo ? (
             <div
@@ -7897,6 +7918,7 @@ function SessionScreen({
                 exit={{ opacity: 0, height: 0, transition: { duration: 0.35, ease: "easeInOut" } }}
               >
                 <SessionCompletionForm
+                  sessionName="Add Comments"
                   submitEnabled={turnIndex >= B17_EXPLANATIONS.length - 1}
                   onSubmit={() => {
                     // Local demo submission: marks the demo Session complete, then Infie
@@ -7911,9 +7933,10 @@ function SessionScreen({
 
           {/* Experimemo: completion form is strictly gated until Auto-merge moves session to MERGED with lesson === "form". */}
           {isExperimemo && xs?.status === "MERGED" && xs?.lesson === "form" && (
-            <div data-testid="lesson-form" className="shrink-0 bg-[#0a0814]">
+            <div data-testid="lesson-form" data-dock-chrome="skip" className="shrink-0 max-h-[42%] overflow-y-auto bg-[#0a0814]">
               <SessionCompletionForm
                 key={`${xs.status}-${xs.lesson}`}
+                sessionName={session.name}
                 submitEnabled
                 summaryDefault={xs.lessonSummary}
                 correctedActionDefault={xs.lessonAction}
@@ -7934,6 +7957,7 @@ function SessionScreen({
             <div className="shrink-0 bg-[#0a0814]">
               <SessionCompletionForm
                 testId="pet-completion-report"
+                sessionName={session.name}
                 submitEnabled
                 blankNotice={PET_BLANK_REPORT_NOTICE}
                 submitLabel="Submit Blank Report"
@@ -8769,6 +8793,17 @@ function I2HomeScreen({
                                   />
                                 ) : (
                                   m.text
+                                )}
+                                {isLatest && currentBeat === "B20" && (
+                                  <a
+                                    href="https://isquared.dev/feedback/"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid="send-feedback-link"
+                                    className="mt-2 inline-flex text-[12px] text-[#2dd4bf] underline"
+                                  >
+                                    Send feedback
+                                  </a>
                                 )}
                               </div>
                             </motion.div>
@@ -9843,20 +9878,27 @@ function I2Canvas({ children }: { children: React.ReactNode }) {
 
 // ─── Auth screen ────────────────────────────────────────────────────────────
 
-function AuthScreen({ onSignIn, onSignUp }: { onSignIn: () => void; onSignUp: () => void }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+function AuthScreen({ onEnter }: { onEnter: (firstTime: boolean) => void }) {
+  const [email, setEmail] = useState(DEMO_SIGN_IN_EMAIL);
+  const [password, setPassword] = useState(DEMO_SIGN_IN_PASSWORD);
   const [error, setError] = useState<string | null>(null);
   const errorId = "auth-signin-error";
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (email.trim().toLowerCase() !== "dev@i2.app" || password !== "password") {
-      setError("Invalid email or password.");
+  const enter = () => {
+    const message = demoSignInError(email, password);
+    if (message) {
+      setError(message);
       return;
     }
+    const firstTime = !hasMetInfie(window.localStorage);
+    rememberDemoAccount(email, window.localStorage);
     setError(null);
-    onSignIn();
+    onEnter(firstTime);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    enter();
   };
 
   return (
@@ -9880,6 +9922,9 @@ function AuthScreen({ onSignIn, onSignUp }: { onSignIn: () => void; onSignUp: ()
           style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 20, padding: 28 }}
         >
           <p style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 20, fontWeight: 600, color: "#fff" }}>Welcome back</p>
+          <p data-testid="demo-account-note" style={{ fontFamily: "'Rounded Mplus 1c',sans-serif", fontSize: 12, color: "rgba(255,255,255,0.62)", lineHeight: 1.45 }}>
+            This is a demo. Nothing is emailed, and everything stays in this browser. You can type your own.
+          </p>
 
           <div className="flex flex-col gap-3 mt-1">
             <input
@@ -9937,13 +9982,14 @@ function AuthScreen({ onSignIn, onSignUp }: { onSignIn: () => void; onSignUp: ()
 
           <div className="flex items-center gap-3 my-1">
             <div className="flex-1 border-t border-white/12" />
-            <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 11, color: "rgba(255,255,255,0.52)" }}>new to i2?</span>
+            <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 11, color: "rgba(255,255,255,0.52)" }}>new to i²?</span>
             <div className="flex-1 border-t border-white/12" />
           </div>
 
           <button
             type="button"
-            onClick={onSignUp}
+            data-testid="create-account-button"
+            onClick={enter}
             className="w-full flex items-center justify-center gap-2 transition-all hover:bg-white/[0.08] hover:border-white/25 cursor-pointer"
             style={{ padding: "12px", borderRadius: 10, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.14)", fontFamily: "'Space Grotesk',sans-serif", fontSize: 14, color: "rgba(255,255,255,0.9)" }}
           >
@@ -10145,43 +10191,12 @@ function PricingOverlay({
                   You&apos;re all set
                 </h2>
                 <p
+                  data-testid="plan-remember-note"
                   className="mt-3 max-w-md"
                   style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 15, color: "rgba(255,255,255,0.82)", lineHeight: 1.5 }}
                 >
-                  Write down this email and password so you can bypass the tutorial in the future.
+                  This browser remembers that you already met Infie. The next visit here skips that introduction, whichever email you type.
                 </p>
-
-                <div
-                  className="w-full mt-6 rounded-[16px] p-5 flex flex-col gap-3 text-left"
-                  style={{
-                    background: "rgba(4, 0, 28, 0.72)",
-                    border: "1px solid rgba(45, 212, 191, 0.35)",
-                    backdropFilter: "blur(10px)",
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-3 py-1.5 border-b border-white/10">
-                    <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 12, color: "rgba(255,255,255,0.58)" }}>
-                      Email
-                    </span>
-                    <code
-                      data-testid="reward-email"
-                      style={{ fontFamily: "monospace", fontSize: 14, fontWeight: 600, color: "#abefa3" }}
-                    >
-                      dev@i2.app
-                    </code>
-                  </div>
-                  <div className="flex items-center justify-between gap-3 py-1.5">
-                    <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 12, color: "rgba(255,255,255,0.58)" }}>
-                      Password
-                    </span>
-                    <code
-                      data-testid="reward-password"
-                      style={{ fontFamily: "monospace", fontSize: 14, fontWeight: 600, color: "#abefa3" }}
-                    >
-                      password
-                    </code>
-                  </div>
-                </div>
 
                 <button
                   ref={continueBtnRef}
@@ -10210,6 +10225,9 @@ function PricingOverlay({
                 >
                   Choose your plan
                 </h2>
+                <p data-testid="pricing-illustrative" style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 14, color: "#2dd4bf", marginTop: 10, textAlign: "center", maxWidth: 520 }}>
+                  {ILLUSTRATIVE_PRICING_NOTE}
+                </p>
                 <p style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 15, color: "rgba(255,255,255,0.58)", marginTop: 8, textAlign: "center" }}>
                   Start free and scale your orchestration as you grow.
                 </p>
@@ -10370,6 +10388,18 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
     (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("plan") === "1"),
   );
   const shownPlanForRunRef = useRef<number | null>(null);
+  // Illustrative pricing waits until Project & Session Flow finishes (or its offer is dismissed).
+  const holdPricingForProjectTourRef = useRef(false);
+  const [pricingRelease, setPricingRelease] = useState(0);
+  const releasePricingAfterProjectTour = () => {
+    if (!holdPricingForProjectTourRef.current) return;
+    holdPricingForProjectTourRef.current = false;
+    setPricingRelease((n) => n + 1);
+    if (!planEligibleRef.current || shownPlanForRunRef.current === onboardingRunId) return;
+    planEligibleRef.current = false;
+    shownPlanForRunRef.current = onboardingRunId;
+    setPlanOverlayOpen(true);
+  };
   const reducedMotion = usePrefersReducedMotion();
 
   // ── Workspace state machine ──────────────────────────────────────────────
@@ -10598,10 +10628,12 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
       } else if (track === "project-session") {
         if (portion === "full") {
           recordTutorialCompleted("project-session");
+          releasePricingAfterProjectTour();
         } else if (portion === "session") {
           sessionPortionCompletedRef.current = true;
-        } else if (portion === "project" && sessionPortionCompletedRef.current) {
-          recordTutorialCompleted("project-session");
+        } else if (portion === "project") {
+          if (sessionPortionCompletedRef.current) recordTutorialCompleted("project-session");
+          releasePricingAfterProjectTour();
         }
       }
     }
@@ -11068,6 +11100,7 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
       closingOpen ||
       planOverlayOpen ||
       !planEligibleRef.current ||
+      holdPricingForProjectTourRef.current ||
       shownPlanForRunRef.current === onboardingRunId
     ) {
       return;
@@ -11089,6 +11122,7 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
     planOverlayOpen,
     onboardingRunId,
     reducedMotion,
+    pricingRelease,
   ]);
 
   // ── Learn: start any tutorial at its beginning ────────────────────────────
@@ -11135,15 +11169,17 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
     return (
       <div className="size-full overflow-hidden">
         <AuthScreen
-          onSignIn={() => {
-            planEligibleRef.current = false;
-            setPlanOverlayOpen(false);
-            setB00GateHeld(false);
-            setClosingOpen(false);
-            completeOnboarding();
-            setAppPhase("app");
-          }}
-          onSignUp={() => {
+          onEnter={(firstTime) => {
+            if (!firstTime) {
+              planEligibleRef.current = false;
+              holdPricingForProjectTourRef.current = false;
+              setPlanOverlayOpen(false);
+              setB00GateHeld(false);
+              setClosingOpen(false);
+              completeOnboarding();
+              setAppPhase("app");
+              return;
+            }
             setMusicOutcome("none");
             setRoute("home");
             setWsState("none");
@@ -11151,6 +11187,7 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
             setActiveSessionId(null);
             setSelectedPlan(null);
             planEligibleRef.current = true;
+            holdPricingForProjectTourRef.current = true;
             shownPlanForRunRef.current = null;
             setPlanOverlayOpen(false);
             setB00GateHeld(true);
@@ -11441,7 +11478,7 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
         )}
 
         {wsState === "none" && route === "session" && activeSession && activeProject && (
-          <motion.div key={`session-${activeSession.id}`} className="size-full" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+          <motion.div key={`session-${activeSession.id}`} className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
             <SessionScreen
               session={activeSession}
               project={activeProject}
@@ -11622,7 +11659,11 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
             key={tourOffer.kind === "widgets" ? "offer-widgets" : `offer-${tourOffer.portion}`}
             title={tourOfferTitle(tourOffer)}
             onStart={acceptTourOffer}
-            onDismiss={() => setTourOffer(null)}
+            onDismiss={() => {
+              const offer = tourOffer;
+              setTourOffer(null);
+              if (offer?.kind === "project-session") releasePricingAfterProjectTour();
+            }}
           />
         )}
       </AnimatePresence>

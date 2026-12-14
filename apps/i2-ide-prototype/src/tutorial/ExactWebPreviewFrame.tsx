@@ -32,6 +32,10 @@ export interface PreviewSource {
   label: string;
   /** JSON file that only exists when the preview is really deployed at `url`. */
   probe?: string;
+  /**
+   * The hosted build has no Pet web export on disk. Show a labeled demo and do not request a URL.
+   */
+  demoPlaceholder?: boolean;
 }
 
 interface ExactWebPreviewFrameProps {
@@ -63,20 +67,28 @@ export function ExactWebPreviewFrame({
   const manifest = source ?? PREVIEW_MANIFEST[version];
   const sourceUrl = source?.url;
   const sourceProbe = source?.probe;
-  const resolve = () => sourceUrl ?? getResolvedPreviewUrl(version);
+  const demoPlaceholder = Boolean(source?.demoPlaceholder);
+  const resolve = () => (demoPlaceholder ? "" : sourceUrl ?? getResolvedPreviewUrl(version));
   const [resolvedUrl, setResolvedUrl] = useState<string>(resolve);
   const [probeReady, setProbeReady] = useState<boolean>(() => {
     const initial = resolve();
     return Boolean(initial) && !sourceProbe && !isLoopbackPreviewUrl(initial);
   });
-  const [status, setStatus] = useState<"loading" | "ready" | "unavailable">(
-    resolvedUrl ? "loading" : "unavailable"
+  const [status, setStatus] = useState<"loading" | "ready" | "unavailable" | "demo">(
+    demoPlaceholder ? "demo" : resolvedUrl ? "loading" : "unavailable"
   );
+  const [demoNote, setDemoNote] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
 
   useEffect(() => {
+    if (demoPlaceholder) {
+      setResolvedUrl("");
+      setProbeReady(false);
+      setStatus("demo");
+      return;
+    }
     const url = resolve();
     setResolvedUrl(url);
     if (!url) {
@@ -141,7 +153,7 @@ export function ExactWebPreviewFrame({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, reloadNonce, sourceUrl, sourceProbe]);
+  }, [version, reloadNonce, sourceUrl, sourceProbe, demoPlaceholder]);
 
   useEffect(() => {
     if (status !== "loading") return;
@@ -169,6 +181,11 @@ export function ExactWebPreviewFrame({
   const scaledHeight = Math.round(viewport.height * scale);
 
   const reload = () => {
+    if (demoPlaceholder) {
+      setDemoNote("Nothing to reload. This build still does not include the Pet Show and Tell web export.");
+      setStatus("demo");
+      return;
+    }
     setStatus("loading");
     setReloadNonce((n) => n + 1);
   };
@@ -240,6 +257,33 @@ export function ExactWebPreviewFrame({
           >
             <RefreshCw size={20} className="animate-spin text-[#2dd4bf]" />
             <p className="text-[11px] text-[#a1a1aa]">Loading preview...</p>
+          </div>
+        )}
+
+        {status === "demo" && (
+          <div
+            data-testid="preview-demo-placeholder"
+            className="absolute inset-0 flex flex-col items-center justify-center bg-[#09090b] p-3 text-center gap-2"
+          >
+            <Monitor size={22} className="text-[#2dd4bf]" />
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#2dd4bf]">Demo</p>
+            <p className="text-[12px] font-semibold text-white">{manifest.label}</p>
+            <p className="text-[11px] text-[#a1a1aa] max-w-[240px]">
+              This hosted build does not include the Pet Show and Tell web export.
+            </p>
+            {demoNote && (
+              <p data-testid="preview-demo-retry-note" className="text-[11px] text-[#d4d4d8] max-w-[240px]">
+                {demoNote}
+              </p>
+            )}
+            <button
+              type="button"
+              data-testid="preview-retry-button"
+              onClick={reload}
+              className="px-3 py-1 rounded-md bg-[#27272a] text-white text-[11px] hover:bg-[#3f3f46]"
+            >
+              Retry
+            </button>
           </div>
         )}
 

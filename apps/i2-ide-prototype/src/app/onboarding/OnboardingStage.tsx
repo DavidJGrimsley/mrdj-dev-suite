@@ -582,7 +582,7 @@ export function OnboardingStage({
       } else {
         currentLine =
           connectedModels.length >= 1
-            ? "Checking your developer environment... Node.js and Python could use updates. I can update them and all your agent skills now, and keep them updated nightly if you'd like."
+            ? "Checking your developer environment (simulated)... Node.js and Python could use updates. I can update them and all your agent skills now, and keep them updated nightly if you'd like."
             : "You can use any combination of models for your Session Agents, those are the ones to whom I pass off your requests to get the coding work done. I manage them as a team but more on that later. For now just configure your choices and you can always adjust later in settings.";
         onContinue =
           connectedModels.length >= 1
@@ -737,12 +737,12 @@ export function OnboardingStage({
       break;
     case "B20":
       currentLine =
-        "Learn has the other tutorials whenever you're ready. You can also give me feedback, and I'll send it to the right place and give you a ticket to follow up. Now go build cool shit.";
+        "Learn has the other tutorials whenever you're ready. Send feedback any time. Now go build cool stuff.";
       onContinue = () => advanceBeat("B21");
       break;
     case "B21":
       currentLine =
-        "Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way. Toodles for now.";
+        "Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (in good vibes). Toodles for now.";
       onContinue = () => onFinish();
       break;
   }

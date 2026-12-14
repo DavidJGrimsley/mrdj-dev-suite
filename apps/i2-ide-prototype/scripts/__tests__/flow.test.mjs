@@ -423,6 +423,7 @@ test('PR Review -> Wrap up polling -> Present changes & Auto-merge -> gated mult
   st = dispatch(st, { type: 'REQUEST_CLEANUP' })
   assert.equal(st.session.cleanupPhase, 'confirm')
   assert.deepEqual(getSessionActions(st.session).map((a) => a.key), ['confirm-cleanup'])
+  assert.equal(getSessionActions(st.session)[0].label, 'Delete worktree and branch')
 
   st = dispatch(st, { type: 'CONFIRM_CLEANUP' })
   assert.equal(st.session, null)

@@ -167,7 +167,7 @@ test('hosted archive extraction, SHA256SUMS, nested preview routes, and full 30s
     assert.equal(await page.locator('[data-sessions-layout] [data-session-card]').count(), 0)
 
     // Go back Home -> click Approve Plan in HomeInfieActionRow -> starts non-skippable 30s countdown & opens Add Comments
-    await page.getByTitle('Back to i2 Home').click()
+    await page.getByTitle('Back to i² Home').click()
     await homeActionBtn.click()
     await page.locator('[data-testid="session-screen"]').waitFor({ timeout: 10000 })
     assert.equal(await page.locator('[data-testid="session-screen"]').getAttribute('data-session-status'), 'CODING')
@@ -274,7 +274,7 @@ test('hosted archive extraction, SHA256SUMS, nested preview routes, and full 30s
     assert.equal(await page.locator('[data-testid="pet-merge-pr-button"]').count(), 0, 'Merge hidden while polling')
 
     // Navigate away + reload mid wrap-up: progress persists and resumes, Home shows the live step
-    await page.getByTitle('Back to i2 Home').click()
+    await page.getByTitle('Back to i² Home').click()
     await page.reload({ waitUntil: 'networkidle' })
     await page.locator('[data-testid="home-pet-action-button"]').waitFor()
     assert.match(await page.locator('[data-testid="home-pet-action-button"]').innerText(), /Wrapping up|Merge/)

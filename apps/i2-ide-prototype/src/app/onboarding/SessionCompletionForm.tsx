@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { motion } from "motion/react";
 import { Star } from "lucide-react";
 import { FloatingField, FloatingButton } from "./FloatingPrimitives";
+import { postSessionFeedback, shouldSkipSessionFeedbackPost } from "./sessionFeedback";
 
 // B17 Session Completion Form, rendered inside the Session chat column (above the
 // action row) so it never overlaps the chat. Unboxed: bordered fields with
@@ -16,19 +17,24 @@ export function SessionCompletionForm({
   blankNotice,
   submitLabel = "Submit",
   testId,
+  sessionName = "Session",
 }: {
   submitEnabled: boolean;
-  onSubmit: (values: { summary: string; correctedAction: string }) => void;
+  onSubmit: (values: { summary: string; correctedAction: string; rating: number; feedback: string }) => void;
   summaryDefault?: string;
   correctedActionDefault?: string;
   blankNotice?: string;
   submitLabel?: string;
   testId?: string;
+  sessionName?: string;
 }) {
   const [summary, setSummary] = useState(blankNotice ? "" : summaryDefault);
   const [correctedAction, setCorrectedAction] = useState(blankNotice ? "" : correctedActionDefault);
   const [rating, setRating] = useState(5);
   const [feedback, setFeedback] = useState("");
+  const [honey, setHoney] = useState("");
+  const [sendState, setSendState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const [sendError, setSendError] = useState<string | null>(null);
 
   return (
     <motion.form
@@ -41,9 +47,26 @@ export function SessionCompletionForm({
       onSubmit={(e) => {
         e.preventDefault();
         // Enter in a field never acts as Continue; Submit only works on the final turn.
-        if (submitEnabled) onSubmit({ summary, correctedAction });
+        if (!submitEnabled || sendState === "sending") return;
+        const values = { summary, correctedAction, rating, feedback };
+        if (honey.trim() !== "" || shouldSkipSessionFeedbackPost()) {
+          onSubmit(values);
+          return;
+        }
+        setSendState("sending");
+        setSendError(null);
+        void postSessionFeedback({ rating, feedback, sessionName, honey })
+          .then(() => {
+            setSendState("sent");
+            window.setTimeout(() => onSubmit(values), 600);
+          })
+          .catch((err: unknown) => {
+            setSendState("failed");
+            setSendError(err instanceof Error ? err.message : "Couldn't send feedback.");
+          });
       }}
       className="flex flex-col gap-3 w-full px-4 pt-2 pb-2 shrink-0"
+
       style={{ background: "transparent", border: "none", boxShadow: "none" }}
     >
       {blankNotice ? (
@@ -128,6 +151,38 @@ export function SessionCompletionForm({
           onChange={setFeedback}
           className="flex-1 min-w-[180px]"
         />
+        <input
+          type="text"
+          name="_honey"
+          value={honey}
+          onChange={(e) => setHoney(e.target.value)}
+          tabIndex={-1}
+          autoComplete="off"
+          aria-hidden="true"
+          className="hidden"
+          data-testid="session-feedback-honey"
+        />
+        {sendState === "sending" && (
+          <p data-testid="session-feedback-status" className="text-[12px] text-[#2dd4bf]">Sending feedback…</p>
+        )}
+        {sendState === "sent" && (
+          <p data-testid="session-feedback-status" className="text-[12px] text-[#abefa3]">Feedback sent. Thank you.</p>
+        )}
+        {sendState === "failed" && (
+          <div className="flex flex-col gap-2">
+            <p data-testid="session-feedback-status" role="alert" className="text-[12px] text-[#fca5a5]">
+              {sendError ?? "Couldn't send feedback."}
+            </p>
+            <button
+              type="button"
+              data-testid="session-feedback-continue"
+              onClick={() => onSubmit({ summary, correctedAction, rating, feedback })}
+              className="self-start text-[12px] text-[#2dd4bf] underline"
+            >
+              Continue session
+            </button>
+          </div>
+        )}
         {submitEnabled && (
           <motion.div
             initial={{ opacity: 0, y: 4 }}
@@ -138,6 +193,7 @@ export function SessionCompletionForm({
               type="submit"
               variant="primary"
               data-name="SessionCompletionSubmit"
+              disabled={sendState === "sending"}
               style={{
                 background: "rgba(45, 212, 191, 0.22)",
                 border: "1px solid #2dd4bf",

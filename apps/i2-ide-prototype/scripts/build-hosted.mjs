@@ -1,11 +1,11 @@
-// Builds the browser prototype for deployment under a subpath (default /iSquared/).
-//   node scripts/build-hosted.mjs [--base /iSquared/] [--out dist-hosted] [--archive]
+// Builds the browser prototype as static files (default /prototype/, https://isquared.dev/prototype/).
+// There is no portfolio server and no access gate in this build.
+//   node scripts/build-hosted.mjs [--base /prototype/] [--out dist-hosted] [--archive]
 //     [--pet-v1 <dir>] [--pet-v2 <dir>] [--require-pet-previews] [--no-pet-previews] [--rollback-dir <dir>]
 // Output: <out>/web (static files, including web/preview/pet-show-and-tell/{v1,v2} when present),
 //   <out>/manifest.json, <out>/provenance.json, <out>/SHA256SUMS, optionally <out>/isquared-web.tgz
 //   plus <out>/isquared-web.tgz.sha256 (kept outside manifest.json so SHA256SUMS matches its final bytes).
-// The portfolio server serves <out>/web from a private directory behind its own authentication;
-// nothing in this repo implements access control.
+// <out>/web is uploaded as static files under /prototype/. Nothing in this repo gates access.
 import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -161,24 +161,53 @@ const viteBin = path.join(
 )
 validateHostedOutputLocation(appRoot, outRoot, args.archive)
 fs.mkdirSync(outRoot, { recursive: true })
+function petExportReady(dir) {
+  return Boolean(
+    dir
+    && fs.existsSync(path.join(dir, 'index.html'))
+    && fs.existsSync(path.join(dir, 'metadata.json')),
+  )
+}
+
+const petPreviewDirs = args.noPetPreviews
+  ? null
+  : resolvePetPreviewDirs({
+      prototypeRoot: appRoot,
+      v1Dir: args.petV1 || undefined,
+      v2Dir: args.petV2 || undefined,
+    })
+const petPreviewBundled = Boolean(
+  petPreviewDirs && petExportReady(petPreviewDirs.v1Dir) && petExportReady(petPreviewDirs.v2Dir),
+)
+
 console.log(`[build-hosted] base ${basePath} -> ${path.relative(appRoot, webDir)}`)
+if (petPreviewDirs) {
+  console.log(
+    petPreviewBundled
+      ? '[build-hosted] Pet web exports found; the web pane will load them under the base path'
+      : '[build-hosted] Pet web exports are not on disk; the web pane will show the demo placeholder',
+  )
+}
 const build = spawnSync(
   process.execPath,
   [viteBin, 'build', '--config', 'vite.figma.config.ts', '--mode', 'production', '--outDir', webDir, '--emptyOutDir'],
-  { cwd: appRoot, stdio: 'inherit', env: { ...process.env, ISQUARED_BASE_PATH: basePath } },
+  {
+    cwd: appRoot,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      ISQUARED_BASE_PATH: basePath,
+      ...(petPreviewBundled ? { VITE_PET_WEB_PREVIEW: '1' } : {}),
+    },
+  },
 )
 if (build.status !== 0) throw new Error(`vite build failed with exit code ${build.status}`)
 
 const petPreviewsProvenance = {}
 const extraArchiveEntries = new Set()
 
-if (!args.noPetPreviews) {
-  const defaults = resolvePetPreviewDirs({
-    prototypeRoot: appRoot,
-    v1Dir: args.petV1 || undefined,
-    v2Dir: args.petV2 || undefined,
-  })
-  for (const [ver, dir] of [['v1', defaults.v1Dir], ['v2', defaults.v2Dir]]) {
+if (petPreviewDirs) {
+  for (const [ver, dir] of [['v1', petPreviewDirs.v1Dir], ['v2', petPreviewDirs.v2Dir]]) {
     const hasIndex = dir && fs.existsSync(path.join(dir, 'index.html'))
     if (!hasIndex) {
       if (args.requirePetPreviews) {

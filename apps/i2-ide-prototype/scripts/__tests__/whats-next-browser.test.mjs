@@ -107,7 +107,7 @@ async function openHome(page, url) {
 }
 
 async function backHome(page) {
-  await page.getByTitle('Back to i2 Home').first().click()
+  await page.getByTitle('Back to i² Home').first().click()
   await page.locator('[data-testid="home-whats-next-button"]').waitFor({ timeout: 8000 })
 }
 

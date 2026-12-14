@@ -309,7 +309,7 @@ test('browser: compact music artist/title, tall restored Web Preview, and top/bo
 
     // Persistence across navigating Home and back to Pet Show and Tell
     const savedEmuH = emuAfterKey.height
-    await page.locator('button:has-text("i2")').first().click()
+    await page.getByTitle(/i² Home/).first().click()
     await page.waitForSelector('[data-testid="home-projects-column"] button:has-text("Pet Show and Tell")', { timeout: 8000 })
     await page.locator('[data-testid="home-projects-column"] button:has-text("Pet Show and Tell")').first().click()
     await page.waitForSelector('[data-dock-item="lib:emuWeb"]', { timeout: 8000 })
@@ -325,8 +325,13 @@ test('browser: compact music artist/title, tall restored Web Preview, and top/bo
 })
 
 
-test('browser: bottom panel stays anchored, fits arrivals, and permits manual stacking and height', async () => {
-  const { chromium } = await import(pathToFileURL(path.join(workspaceRoot, 'temp/exact-upstream/node_modules/playwright-core/index.mjs')).href)
+test('browser: bottom panel stays anchored, fits arrivals, and permits manual stacking and height', async (t) => {
+  const pwEntry = path.join(workspaceRoot, 'temp/exact-upstream/node_modules/playwright-core/index.mjs')
+  if (!fs.existsSync(pwEntry)) {
+    t.skip('playwright-core not available on host')
+    return
+  }
+  const { chromium } = await import(pathToFileURL(pwEntry).href)
   const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true })
   const server = createStaticServer(webDir)
   const port = await listen(server)
