@@ -86,6 +86,40 @@ export function createClientFallbackSession({
   };
 }
 
+const SIMULATOR_DEMO_KEY = "i2.simulator.demoFallback";
+
+const DEMO_PROVIDER: SimulatorProviderStatus = {
+  available: true,
+  simulated: true,
+  name: "simulated_standalone",
+  message: "Demo mode: simulated Android preview",
+};
+
+/** Production builds are the static files at isquared.dev/prototype/. They have no simulator API. */
+export function isStaticSimulatorHost(): boolean {
+  try {
+    return import.meta.env?.PROD === true;
+  } catch {
+    return false;
+  }
+}
+
+function readDemoFallback(): boolean {
+  try {
+    return window.localStorage.getItem(SIMULATOR_DEMO_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function rememberDemoFallback(): void {
+  try {
+    window.localStorage.setItem(SIMULATOR_DEMO_KEY, "1");
+  } catch {
+    /* storage can be blocked; the preview still opens */
+  }
+}
+
 // Self-contained, secure inline simulated interface for Pet Show and Tell Android Preview.
 // Renders seamlessly without duplicate status bars or navigation bars since the parent
 // DeviceFrame already renders native emulator top chrome and bottom navigation bars.
@@ -238,16 +272,25 @@ export function SimulatorPreview({
   controlsTarget = null,
   onLiveChange,
 }: SimulatorPreviewProps) {
-  const [loading, setLoading] = useState(initialLoading);
+  const preferDemo =
+    isStaticSimulatorHost() ||
+    initialSimulatedFallbackActive ||
+    (typeof window !== "undefined" && readDemoFallback());
+  const demoSession = preferDemo && !initialSession
+    ? createClientFallbackSession({ projectId, platform, durationSeconds: 300 })
+    : null;
+  const [loading, setLoading] = useState(preferDemo ? false : initialLoading);
   const [actionInFlight, setActionInFlight] = useState(false);
-  const [provider, setProvider] = useState<SimulatorProviderStatus>(initialProvider);
+  const [provider, setProvider] = useState<SimulatorProviderStatus>(preferDemo ? DEMO_PROVIDER : initialProvider);
   const [budget, setBudget] = useState<SimulatorBudgetStatus | null>(initialBudget);
-  const [session, setSession] = useState<SimulatorSessionData | null>(initialSession);
+  const [session, setSession] = useState<SimulatorSessionData | null>(initialSession ?? demoSession);
   const [csrfToken, setCsrfToken] = useState<string>("");
-  const [error, setError] = useState<string | null>(initialError);
+  const [error, setError] = useState<string | null>(preferDemo ? null : initialError);
   const [uncertainNotice, setUncertainNotice] = useState<string | null>(initialUncertainNotice);
-  const [timeRemaining, setTimeRemaining] = useState<number>(initialTimeRemaining);
-  const [simulatedFallbackActive, setSimulatedFallbackActive] = useState<boolean>(initialSimulatedFallbackActive);
+  const [timeRemaining, setTimeRemaining] = useState<number>(
+    initialTimeRemaining || (demoSession ? demoSession.durationSeconds : 0),
+  );
+  const [simulatedFallbackActive, setSimulatedFallbackActive] = useState<boolean>(preferDemo);
 
   const isPet = !projectId || projectId === "pet" || projectId === "pet-show-and-tell" || projectId === "tutorial-demo";
   const projectDisplayName = isPet
@@ -257,7 +300,26 @@ export function SimulatorPreview({
     : projectId;
 
   // Poll / check session status
+  const openDemoPreview = useCallback(() => {
+    rememberDemoFallback();
+    setSimulatedFallbackActive(true);
+    setProvider(DEMO_PROVIDER);
+    setError(null);
+    setBudget(null);
+    setSession((current) => {
+      if (current && (current.status === "active" || current.status === "starting")) return current;
+      const next = createClientFallbackSession({ projectId, platform, durationSeconds: 300 });
+      setTimeRemaining(next.durationSeconds);
+      return next;
+    });
+    setLoading(false);
+  }, [platform, projectId]);
+
   const fetchStatus = useCallback(async () => {
+    if (isStaticSimulatorHost()) {
+      openDemoPreview();
+      return;
+    }
     try {
       const url = assetUrl("api/simulator/session");
       const res = await fetch(url, {
@@ -267,12 +329,7 @@ export function SimulatorPreview({
       });
 
       if (!res.ok) {
-        if (res.status === 401) {
-          setError("Private beta session required. Sign in with access code to use simulator preview.");
-        } else {
-          setError(`Simulator status check returned HTTP ${res.status}`);
-        }
-        setLoading(false);
+        openDemoPreview();
         return;
       }
 
@@ -297,24 +354,17 @@ export function SimulatorPreview({
       }
       setError(null);
     } catch {
-      // Backend not running (e.g. standalone Vite dev server) -> Enable labeled client-side simulated fallback
-      setSimulatedFallbackActive(true);
-      setProvider({
-        available: true,
-        simulated: true,
-        name: "simulated_standalone",
-        message: "Running in client-side simulated fallback mode.",
-      });
-      setBudget(null);
+      // No simulator API (static hosting or the Vite dev server) -> labeled demo preview.
+      openDemoPreview();
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [openDemoPreview]);
 
   useEffect(() => {
-    if (!initialLoading) return;
+    if (!initialLoading || preferDemo) return;
     fetchStatus();
-  }, [fetchStatus, initialLoading]);
+  }, [fetchStatus, initialLoading, preferDemo]);
 
   useEffect(() => {
     if (session?.status !== "starting" && !(session?.status === "active" && !provider.simulated && !simulatedFallbackActive && (!session.previewApiUrl || !session.webPreviewToken))) return;
@@ -497,19 +547,19 @@ export function SimulatorPreview({
           <ShieldAlert size={24} className="text-amber-400" />
         </div>
         <span className="inline-block px-2.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 uppercase tracking-wider mb-2">
-          Provider Disabled by Default
+          Demo mode
         </span>
         <h3 className="font-['Rounded_Mplus_1c',sans-serif] text-[14px] font-bold mb-1">
-          EAS Cloud Simulator Unavailable
+          Demo mode: simulated Android preview
         </h3>
         <p className="text-[12px] text-[#888] max-w-[280px] mb-4 leading-relaxed">
-          Official EAS Android Simulator requires an Expo account, project linkage, and explicit operator authorization.
+          This prototype opens a labeled simulation of the Android preview on this device.
         </p>
         <button
-          onClick={() => setSimulatedFallbackActive(true)}
+          onClick={openDemoPreview}
           className="px-4 py-2 bg-[#234e38] hover:bg-[#2d6347] text-[#abefa3] rounded-lg text-[12px] font-medium transition-colors"
         >
-          Use Labeled Simulated Fallback
+          Open simulated preview
         </button>
       </div>
     );
@@ -739,7 +789,7 @@ export function SimulatorPreview({
 
       <div className="flex items-center gap-2 mb-2">
         <span className="inline-block px-2.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase tracking-wider">
-          {provider.simulated || simulatedFallbackActive ? "Simulated Fallback Mode" : "EAS Android Mode"}
+          {provider.simulated || simulatedFallbackActive ? "Demo mode: simulated Android preview" : "EAS Android Mode"}
         </span>
       </div>
 

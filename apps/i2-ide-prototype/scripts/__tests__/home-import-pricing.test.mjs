@@ -35,6 +35,9 @@ test('pricing copy drops Pro and keeps the approved session lines', () => {
   assert.equal(team.some((b) => /Everything in Pro|role-based|design system/i.test(b)), false)
   assert.equal(/\bPro\b/.test(pricing.HOME_PRICING_REPLY), false)
   assert.match(pricing.HOME_PRICING_REPLY, /Premium for unlimited sessions/)
+  assert.match(pricing.HOME_PRICING_REPLY, /Illustrative pricing: nothing is for sale in this prototype\./)
+  assert.equal(pricing.PERSONAL_TIERS[1].price, '$100')
+  assert.equal(pricing.BUSINESS_TIERS[0].price, '$500')
 })
 
 test('active projects stay fixed for the tutorial and two projects', () => {
@@ -106,12 +109,13 @@ async function dismissLimit(page) {
   await modal.waitFor({ state: 'detached', timeout: 5000 })
 }
 
-test('browser: import lifecycle, limits, pricing, and active projects', async () => {
+test('browser: import lifecycle, limits, pricing, and active projects', async (t) => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
-  assert.ok(fs.existsSync(chromePath), `Chrome missing at ${chromePath}`)
-  assert.ok(fs.existsSync(pwPath), `playwright-core missing at ${pwPath}`)
-  assert.ok(fs.existsSync(path.join(homeBuild, 'index.html')), `Build missing at ${homeBuild}`)
+  if (!fs.existsSync(chromePath) || !fs.existsSync(pwPath) || !fs.existsSync(path.join(homeBuild, 'index.html'))) {
+    t.skip('Chrome, playwright-core, or hosted build not available on host')
+    return
+  }
 
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
   const server = createStaticServer(homeBuild)
@@ -208,7 +212,7 @@ test('browser: import lifecycle, limits, pricing, and active projects', async ()
     assert.match(limitText, /Field Notes/)
     await dismissLimit(page)
 
-    await page.getByTitle('Back to i2 Home').click()
+    await page.getByTitle('Back to i² Home').click()
     await column.waitFor()
     assert.equal(await column.getAttribute('data-projects-fit'), 'grow')
     assert.equal(await column.getAttribute('data-project-count'), '3')
@@ -246,7 +250,7 @@ test('browser: import lifecycle, limits, pricing, and active projects', async ()
     await page.locator('[data-testid="file-viewer"]').waitFor()
     await page.keyboard.press('Escape')
 
-    await page.getByTitle('Back to i2 Home').click()
+    await page.getByTitle('Back to i² Home').click()
     await page.locator('[data-testid="home-projects-column"] [data-project-id="nothotdog"]').click()
     await page.locator('[data-testid="project-home"][data-project-id="nothotdog"]').waitFor()
     await page.locator('[data-project-file="Info.md"]').click()
@@ -257,7 +261,7 @@ test('browser: import lifecycle, limits, pricing, and active projects', async ()
     assert.equal(await page.locator('[data-sessions-layout] [data-session-card="not-hotdog"]').count(), 0)
     assert.equal(await page.locator('[data-sessions-layout] [data-session-card]').count(), 0)
 
-    await page.getByTitle('Back to i2 Home').click()
+    await page.getByTitle('Back to i² Home').click()
     await page.getByRole('button', { name: 'Generate New Project' }).click()
     const jennyScreen = page.locator('[data-testid="tutorial-jenny-screen"]')
     await jennyScreen.waitFor({ timeout: 8000 })
@@ -273,7 +277,7 @@ test('browser: import lifecycle, limits, pricing, and active projects', async ()
       await answerBtn.click()
     }
     await page.locator('[data-testid="project-home"][data-project-id="experimemo"]').waitFor({ timeout: 10000 })
-    await page.getByTitle('Back to i2 Home').click()
+    await page.getByTitle('Back to i² Home').click()
     await column.waitFor()
     assert.equal(await column.getAttribute('data-projects-fit'), 'grow')
     assert.equal(await column.getAttribute('data-project-count'), '4')
@@ -291,6 +295,8 @@ test('browser: import lifecycle, limits, pricing, and active projects', async ()
     const plans = await context.newPage()
     plans.on('pageerror', (err) => pageErrors.push(err.message))
     await plans.goto(`http://127.0.0.1:${port}/?beat=COMPLETE&plan=1`, { waitUntil: 'domcontentloaded' })
+    await plans.locator('[data-testid="pricing-illustrative"]').waitFor({ timeout: 5000 })
+    assert.match(await plans.locator('[data-testid="pricing-illustrative"]').innerText(), /Illustrative pricing: nothing is for sale in this prototype/)
     await plans.locator('[data-testid="pricing-tier-Free"]').waitFor({ timeout: 5000 })
     const freeText = await plans.locator('[data-testid="pricing-tier-Free"]').innerText()
     const premiumText = await plans.locator('[data-testid="pricing-tier-Premium"]').innerText()

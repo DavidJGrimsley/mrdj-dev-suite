@@ -753,12 +753,12 @@ export function LeekBeatsWidget({
     ({ t }) => !artistFilter || t.artist === artistFilter
   );
   const PROVIDERS = [
-    { name: "Brain.Fm", tint: "#38bdf8" },
-    { name: "Apple Music", tint: "#fa586a" },
-    { name: "Spotify", tint: "#1ed760" },
-    { name: "YouTube Music", tint: "#ff4e45" },
-    { name: "SoundCloud", tint: "#ff7a1a" },
-    { name: "Tidal", tint: "#9ad7ff" },
+    { name: "Streaming service A", tint: "#38bdf8" },
+    { name: "Streaming service B", tint: "#fa586a" },
+    { name: "Streaming service C", tint: "#1ed760" },
+    { name: "Streaming service D", tint: "#ff4e45" },
+    { name: "Streaming service E", tint: "#ff7a1a" },
+    { name: "Streaming service F", tint: "#9ad7ff" },
     { name: "Local files", tint: "#c5c5c5" },
   ];
   const shownLibraryMode: "library" | "providers" = showLocalLibrary

@@ -87,8 +87,10 @@ may still describe the original three MP4s.
 ## Attribution
 
 See `ATTRIBUTIONS.md`: shadcn/ui components used under the MIT license
-(https://github.com/shadcn-ui/ui/blob/main/LICENSE.md) and Unsplash photos used under the Unsplash
-license (https://unsplash.com/license).
+(https://github.com/shadcn-ui/ui/blob/main/LICENSE.md), Unsplash photos used under the Unsplash
+license (https://unsplash.com/license), and the i² Curated tracks — Leek Duck (LeekBeats) for
+"Night Market" and "Costco Dates", and Pixabay artists alex-morgan, ZephiraMusic, and VelarioMusic
+for the other four.
 
 ## Known limitation
 

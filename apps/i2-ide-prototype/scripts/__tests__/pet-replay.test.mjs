@@ -425,7 +425,7 @@ test('source contracts: Pet path uses Wrap up / Merge / blank report / Update Ma
   assert.match(app, /testId="project-update-main-button"[\s\S]*?label="Update Main"[\s\S]*?petSession\.updateMain\(\)/)
   assert.match(app, /testId="project-reconcile-button"[\s\S]*?label="Reconcile"[\s\S]*?petSession\.reconcile\(\)/)
   // The Experimemo lesson form keeps its learnings variant (no blank notice)
-  assert.match(app, /data-testid="lesson-form"[\s\S]*?<SessionCompletionForm\s+key=[^\n]+\s+submitEnabled\s+summaryDefault=\{xs\.lessonSummary\}/)
+  assert.match(app, /data-testid="lesson-form"[\s\S]*?<SessionCompletionForm\s+key=[^\n]+\s+sessionName=\{session\.name\}\s+submitEnabled\s+summaryDefault=\{xs\.lessonSummary\}/)
   assert.match(form, /submitLabel = "Submit"/)
   assert.match(form, /blankNotice \? "" : summaryDefault/)
 })

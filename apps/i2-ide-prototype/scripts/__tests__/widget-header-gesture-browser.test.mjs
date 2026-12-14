@@ -86,12 +86,13 @@ async function hitAt(page, point) {
   }, point)
 }
 
-test('browser: same-spot triple-click fullscreens dock, music, projects, and files, then restores', async () => {
+test('browser: same-spot triple-click fullscreens dock, music, projects, and files, then restores', async (t) => {
   const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
   const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
-  assert.ok(fs.existsSync(chromePath), `Chrome missing at ${chromePath}`)
-  assert.ok(fs.existsSync(pwPath), `playwright-core missing at ${pwPath}`)
-  assert.ok(fs.existsSync(path.join(webDir, 'index.html')), `Build missing at ${webDir}`)
+  if (!fs.existsSync(chromePath) || !fs.existsSync(pwPath) || !fs.existsSync(path.join(webDir, 'index.html'))) {
+    t.skip('Chrome, playwright-core, or hosted build not available on host')
+    return
+  }
   fs.mkdirSync(evidenceDir, { recursive: true })
 
   const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)

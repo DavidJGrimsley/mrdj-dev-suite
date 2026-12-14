@@ -1,11 +1,11 @@
-// Builds the browser prototype for deployment under a subpath (default /iSquared/).
-//   node scripts/build-hosted.mjs [--base /iSquared/] [--out dist-hosted] [--archive]
+// Builds the browser prototype as static files (default /prototype/, https://isquared.dev/prototype/).
+// There is no portfolio server and no access gate in this build.
+//   node scripts/build-hosted.mjs [--base /prototype/] [--out dist-hosted] [--archive]
 //     [--pet-v1 <dir>] [--pet-v2 <dir>] [--require-pet-previews] [--no-pet-previews] [--rollback-dir <dir>]
 // Output: <out>/web (static files, including web/preview/pet-show-and-tell/{v1,v2} when present),
 //   <out>/manifest.json, <out>/provenance.json, <out>/SHA256SUMS, optionally <out>/isquared-web.tgz
 //   plus <out>/isquared-web.tgz.sha256 (kept outside manifest.json so SHA256SUMS matches its final bytes).
-// The portfolio server serves <out>/web from a private directory behind its own authentication;
-// nothing in this repo implements access control.
+// <out>/web is uploaded as static files under /prototype/. Nothing in this repo gates access.
 import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'

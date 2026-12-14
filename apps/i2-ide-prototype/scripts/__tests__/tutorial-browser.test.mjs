@@ -813,7 +813,7 @@ test('browser acceptance: Experimemo product flow from Jenny completion to appro
       await shot(page, '11b-project-home-after-cleanup.png')
 
       // i2 Home shows 0 active sessions and reload resets tutorial cleanly
-      await page.locator('[data-name="HeaderBreadcrumbs"] button[title="Back to i2 Home"]').click()
+      await page.locator('[data-name="HeaderBreadcrumbs"] button[title="Back to i² Home"]').click()
       await page.waitForSelector('button[data-project-id="experimemo"]', { timeout: 10000 })
       assert.match(await page.locator('button[data-project-id="experimemo"]').innerText(), /0 sessions/)
 

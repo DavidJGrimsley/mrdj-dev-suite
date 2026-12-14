@@ -791,6 +791,9 @@ export function DockPanel({
       let chatChrome = 0;
       if (chat) {
         for (const child of Array.from(chat.children) as HTMLElement[]) {
+          // The completion form is temporary content. Counting it as chrome makes the
+          // bottom panel swallow the transcript when Submit removes the form.
+          if (child.getAttribute("data-dock-chrome") === "skip") continue;
           if (getComputedStyle(child).flexGrow === "0") chatChrome += child.offsetHeight;
         }
       }

@@ -412,31 +412,25 @@ test('browser: four approved fixes across desktop 1440x900 and narrow 768x900 & 
         const alertText = await alert.innerText()
         assert.ok(alertId)
         assert.equal(alertText.includes('dev@i2.app'), false, 'error must not disclose email')
-        assert.equal(alertText.trim(), 'Invalid email or password.', 'error is generic and does not disclose credentials')
+        assert.equal(alertText.trim(), 'Enter an email and a password.')
+        assert.match(await page.locator('[data-testid="demo-account-note"]').innerText(), /local demo account/i)
         assert.equal(await emailInput.getAttribute('aria-invalid'), 'true')
         assert.equal(await passInput.getAttribute('aria-invalid'), 'true')
         assert.equal(await emailInput.getAttribute('aria-describedby'), alertId)
         assert.equal(await passInput.getAttribute('aria-describedby'), alertId)
         await maybeShot(page, '10-auth-invalid-error.png')
 
-        // Wrong password & wrong-case password must fail
-        await emailInput.fill('dev@i2.app')
-        await passInput.fill('wrong')
+        // Email without a password says the password is missing and stays on the screen.
+        await emailInput.fill('ada@studio.dev')
+        await passInput.fill('')
         await page.getByRole('button', { name: /Sign In/i }).click()
         assert.equal(await page.locator('[data-name="AuthScreen"]').count(), 1)
-        assert.equal(await alert.isVisible(), true)
+        assert.equal((await alert.innerText()).trim(), 'Enter a password.')
 
-        await emailInput.fill('  DEV@I2.APP  ')
-        await passInput.fill('PASSWORD')
+        // Any non-empty email and password signs in. The first time runs Meet Infie.
+        await passInput.fill('anything')
         await page.getByRole('button', { name: /Sign In/i }).click()
-        assert.equal(await page.locator('[data-name="AuthScreen"]').count(), 1)
-        assert.equal(await alert.isVisible(), true)
-
-        // Trimmed, case-insensitive email + exact password -> bypasses tutorial to Home
-        await emailInput.fill('  DEV@I2.APP  ')
-        await passInput.fill('password')
-        await page.getByRole('button', { name: /Sign In/i }).click()
-        await page.waitForSelector('[data-beat="COMPLETE"]', { timeout: 8000 })
+        await page.waitForSelector('[data-beat="B00"], [data-beat="B01"]', { timeout: 8000 })
         assert.equal(await page.locator('[data-name="AuthScreen"]').count(), 0)
       } finally {
         await page.close()
@@ -481,11 +475,11 @@ test('browser: four approved fixes across desktop 1440x900 and narrow 768x900 & 
           assert.equal(await overlay.count(), 1)
           assert.equal(await page.locator('[data-selected-plan]').getAttribute('data-selected-plan'), tier.name)
           assert.equal(await page.locator('[data-testid^="pricing-tier-"]').count(), 0)
-          assert.equal(await page.locator('[data-testid="reward-email"]').innerText(), 'dev@i2.app')
-          assert.equal(await page.locator('[data-testid="reward-password"]').innerText(), 'password')
+          assert.equal(await page.locator('[data-testid="reward-email"]').count(), 0)
+          assert.equal(await page.locator('[data-testid="reward-password"]').count(), 0)
           assert.match(
             await overlay.innerText(),
-            /Write down this email and password so you can bypass the tutorial in the future\./,
+            /Remember the email and password you typed/,
           )
           assert.equal(await page.getByRole('button', { name: 'Back to Home' }).count(), 0)
 

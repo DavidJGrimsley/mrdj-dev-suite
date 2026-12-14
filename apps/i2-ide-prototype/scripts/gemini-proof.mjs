@@ -157,7 +157,7 @@ async function run() {
     console.log(`[gemini-proof] Saved ${shotR01_unavailable}`)
 
     // Switch project to Pet Show and Tell
-    const homeBtn = await page.waitForSelector('button[title="Back to i2 Home"], button[title="i2 Home"], button:has-text("Home")', { timeout: 5000 })
+    const homeBtn = await page.waitForSelector('button[title="Back to i² Home"], button[title="i² Home"], button:has-text("Home")', { timeout: 5000 })
     await homeBtn.click()
     await page.waitForTimeout(600)
 

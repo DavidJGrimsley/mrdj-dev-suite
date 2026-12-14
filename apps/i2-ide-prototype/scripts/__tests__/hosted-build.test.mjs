@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { normalizeBasePath, resolveBasePath } from '../lib/base-path.mjs'
+import { DEFAULT_HOSTED_BASE_PATH, normalizeBasePath, resolveBasePath, STATIC_PROTOTYPE_BASE_PATH } from '../lib/base-path.mjs'
 import { verifyHostedOutput } from '../lib/verify-hosted-output.mjs'
 import { outputFileHashes, validateHostedOutputLocation } from '../lib/hosted-output-safety.mjs'
 
@@ -20,6 +20,13 @@ function makeBuild(files) {
 const GOOD_INDEX =
   '<!doctype html><html><head><script type="module" src="/iSquared/assets/index-abc.js"></script>' +
   '<link rel="stylesheet" href="/iSquared/assets/index-abc.css"></head><body></body></html>'
+
+test('hosted launch base is the static /prototype/ path', () => {
+  assert.equal(STATIC_PROTOTYPE_BASE_PATH, '/prototype/')
+  assert.equal(DEFAULT_HOSTED_BASE_PATH, '/prototype/')
+  assert.equal(normalizeBasePath('prototype'), '/prototype/')
+  assert.equal(normalizeBasePath('/prototype/'), '/prototype/')
+})
 
 test('normalizeBasePath adds slashes and rejects URLs and traversal', () => {
   assert.equal(normalizeBasePath('iSquared'), '/iSquared/')

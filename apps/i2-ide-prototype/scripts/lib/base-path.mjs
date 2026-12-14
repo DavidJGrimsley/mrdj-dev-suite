@@ -1,7 +1,11 @@
-// Normalizes the public base path the hosted build is served from ("/iSquared/").
+// Normalizes the public base path the hosted build is served from.
+// The launch prototype is static files at https://isquared.dev/prototype/ (no portfolio server).
 // Shared by vite.figma.config.ts and the hosted build scripts so they cannot disagree.
+//   node scripts/build-hosted.mjs --base /prototype/
 
-export const DEFAULT_HOSTED_BASE_PATH = '/iSquared/'
+export const STATIC_PROTOTYPE_BASE_PATH = '/prototype/'
+
+export const DEFAULT_HOSTED_BASE_PATH = STATIC_PROTOTYPE_BASE_PATH
 
 export function normalizeBasePath(value) {
   const raw = String(value ?? '').trim()
