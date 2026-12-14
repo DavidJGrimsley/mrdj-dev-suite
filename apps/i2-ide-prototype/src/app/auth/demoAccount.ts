@@ -2,6 +2,10 @@
 
 export const DEMO_ACCOUNTS_KEY = "i2.demo.accounts.v1";
 
+/** Shared sign-in prefill. Not a real inbox, and the password is never stored. */
+export const DEMO_SIGN_IN_EMAIL = "demo@isquared.dev";
+export const DEMO_SIGN_IN_PASSWORD = "demo";
+
 export interface DemoAccountRecord {
   signedIn: true;
 }
@@ -36,6 +40,14 @@ export function hasDemoAccount(email: string, storage: Pick<Storage, "getItem">)
   const key = normalizeDemoEmail(email);
   if (!key) return false;
   return readDemoAccounts(storage)[key]?.signedIn === true;
+}
+
+/**
+ * Meet Infie has already run in this browser. Any later email skips it, including the shared
+ * demo address. A different browser has its own empty storage, so it still sees Meet Infie once.
+ */
+export function hasMetInfie(storage: Pick<Storage, "getItem">): boolean {
+  return Object.values(readDemoAccounts(storage)).some((record) => record?.signedIn === true);
 }
 
 /** Records the email only. Callers must not pass the password into storage. */

@@ -114,7 +114,7 @@ Because this prototype is static files in a web browser:
 1. **Static demonstration mode:**
    - The application runs entirely in the browser. There is no prototype backend.
    - Onboarding (Meet Infie), interactive Infie animations, the workspace, and project overview run locally.
-   - Sign-in creates a demo account in that browser's `localStorage`. The password is not stored. Nothing is sent to a server for sign-in.
+   - Sign-in opens with `demo@isquared.dev` and the password `demo` already filled in. Create an account uses that same local sign-in. The password is not stored. Nothing is emailed. Meet Infie runs once in that browser, then later visits skip it whichever email is typed. A different browser still sees Meet Infie once, including with the shared demo address.
    - The Android simulator opens a labeled simulated preview. It does not call `/api/simulator`.
    - The Emulators web pane shows a labeled demo of Pet Show and Tell when the web export is not in the build. Retry stays on that demo and does not request a URL. See section 7.
 
@@ -144,51 +144,32 @@ This repository does not contain the Pet app and does not run `expo export`.
 Those mounts match the base path the historical exports were built for. The plugin does not create the files. It looks here, in order:
 
 1. `ISQUARED_PET_V1_DIR` / `ISQUARED_PET_V2_DIR`, or `ISQUARED_PET_PREVIEW_DIR` for v1, or `--pet-v1` / `--pet-v2` on `build-hosted`
-2. `{workspaceRoot}/generated/pet-add-comments-2026-11-16/pet/v1/web` and `.../v2/web`
-3. v1 fallback: `{workspaceRoot}/../pet-show-and-tell/dist-web/web`
+2. `apps/i2-ide-prototype/pet-web-exports/{v1,v2}/web` when `index.html` is present
+3. `{workspaceRoot}/generated/pet-add-comments-2026-11-16/pet/v1/web` and `.../v2/web`
+4. v1 fallback: `{workspaceRoot}/../pet-show-and-tell/dist-web/web`
 
 `workspaceRoot` is three directories above `apps/i2-ide-prototype`. On a normal checkout of this repo that is the parent of the repo, not `../generated` beside the repo.
 
-The app that produces the export is the separate repository [pet-show-and-tell](https://github.com/DavidJGrimsley/pet-show-and-tell). `scripts/export-web.mjs` (`npm run export:web`) runs `expo export --platform web` with `PET_WEB_BASE_PATH` and writes `dist-web/web` plus `dist-web/manifest.json`. That output is not committed.
+The app that produces the export is the separate repository [pet-show-and-tell](https://github.com/DavidJGrimsley/pet-show-and-tell). `scripts/export-web.mjs` (`npm run export:web`) runs `expo export --platform web` with `PET_WEB_BASE_PATH` and writes `dist-web/web` plus `dist-web/manifest.json`.
 
-[DavidsPortfolio](https://github.com/DavidJGrimsley/DavidsPortfolio) does not generate the preview. `server.js` mounts `scripts/isquared-beta` at `/iSquared` when the beta pepper is set. `scripts/isquared-beta/routes.cjs` (`resolvePrototypeFile` / `sendPrototypeFile`) sends a file from `config.webDir` (`ISQUARED_BETA_WEB_DIR`, default `{portfolio}/iSquared-beta/web`). So `/iSquared/preview/pet-show-and-tell/v1/index.html` is a static file at `{webDir}/preview/pet-show-and-tell/v1/index.html` that was uploaded with the prototype. It is not a build step or a route that creates the export.
+[DavidsPortfolio](https://github.com/DavidJGrimsley/DavidsPortfolio) does not generate the preview. `server.js` mounts `scripts/isquared-beta` at `/iSquared` when the beta pepper is set. `scripts/isquared-beta/routes.cjs` (`resolvePrototypeFile` / `sendPrototypeFile`) sends a file from `config.webDir` (`ISQUARED_BETA_WEB_DIR`, default `{portfolio}/iSquared-beta/web`). A historical upload served `/iSquared/preview/...` from that folder. This hosted build uses `/prototype/preview/...` instead.
 
-Those directories are not in this checkout, so this hosted build cannot reproduce the export. The web pane shows a labeled demo and does not call `/iSquared/*`.
+### Rebuilding the exports
 
-### Files needed to turn the demo into the real preview
-
-For each of v1 and v2, an Expo web export directory that contains at least:
-
-- `index.html` whose `src` and `href` URLs sit under `/prototype/preview/pet-show-and-tell/v1/` or `.../v2/` (absolute paths; `verifyHostedOutput` rejects anything else)
-- `metadata.json` (the probe the pane fetches before mounting the iframe)
-
-Build them from pet-show-and-tell, one export per version, with the hosted base (the version is part of the path):
-
-```bash
-PET_WEB_BASE_PATH=/prototype/preview/pet-show-and-tell/v1/ npm run export:web
-PET_WEB_BASE_PATH=/prototype/preview/pet-show-and-tell/v2/ npm run export:web
-```
-
-v1 and v2 are different source trees (the baseline app, then the comments version). Each command writes `dist-web/web`. Copy that directory, and keep the sibling `dist-web/manifest.json` beside it so provenance can be recorded.
-
-Place the directories where this build already copies them:
+`node scripts/export-pet-previews.mjs` clones the pinned commits (it does not push to pet-show-and-tell), exports each one, and writes:
 
 ```text
---pet-v1 <path-to-v1-web> --pet-v2 <path-to-v2-web>
+apps/i2-ide-prototype/pet-web-exports/v1/web   # index.html, metadata.json, assets
+apps/i2-ide-prototype/pet-web-exports/v1/manifest.json
+apps/i2-ide-prototype/pet-web-exports/v2/web
+apps/i2-ide-prototype/pet-web-exports/v2/manifest.json
 ```
 
-or, without flags, at:
+Pinned refs:
 
-```text
-{workspaceRoot}/generated/pet-add-comments-2026-11-16/pet/v1/web
-{workspaceRoot}/generated/pet-add-comments-2026-11-16/pet/v2/web
-```
+- **v1** `6e177950bfbfb36a8769e67fac72d838a791da8e` — branch `test`, the Add Comments baseline (“from 6e17795”). It is the parent of the comments commit. `main` has the same tree.
+- **v2** `77cba3db22ff204c86a6398b3922367c85286fa5` — branch `add-comments`, “Add local comments and comment reactions”. Direct child of v1. Nine files, +1156 −39, the same diff the replay shows.
 
-Then run `node scripts/build-hosted.mjs --base /prototype/`. When both `index.html` and `metadata.json` exist, the script sets `VITE_PET_WEB_PREVIEW=1` before Vite runs and copies the trees to:
+Each export uses `PET_WEB_BASE_PATH=/prototype/preview/pet-show-and-tell/v1/` or `.../v2/`. `resolvePetPreviewDirs` prefers `pet-web-exports/{v1,v2}/web` when `index.html` is there, ahead of the external `generated/` folders. Env overrides and `--pet-v1` / `--pet-v2` still win.
 
-```text
-dist-hosted/web/preview/pet-show-and-tell/v1/
-dist-hosted/web/preview/pet-show-and-tell/v2/
-```
-
-The pane then loads `{base}preview/pet-show-and-tell/{v1|v2}/index.html` (for this launch build, `/prototype/preview/pet-show-and-tell/v1/index.html`). Exports built for `/iSquared/preview/...` will fail the hosted URL check and must be re-exported with the `/prototype/preview/...` base. An export built only for `/iSquared/` must not be dropped into this output.
+`node scripts/build-hosted.mjs --base /prototype/` sets `VITE_PET_WEB_PREVIEW=1` when both exports include `index.html` and `metadata.json`, then copies them to `dist-hosted/web/preview/pet-show-and-tell/{v1,v2}/`. The pane loads `/prototype/preview/pet-show-and-tell/{v1|v2}/index.html`. If those files are absent, the pane keeps the labeled demo and does not request a URL.

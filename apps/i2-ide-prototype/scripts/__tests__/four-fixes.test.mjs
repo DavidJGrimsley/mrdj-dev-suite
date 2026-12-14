@@ -399,11 +399,13 @@ test('browser: four approved fixes across desktop 1440x900 and narrow 768x900 & 
 
         const emailInput = page.getByLabel('Email address')
         const passInput = page.getByLabel('Password')
-        assert.equal(await emailInput.inputValue(), '')
-        assert.equal(await passInput.inputValue(), '')
+        assert.equal(await emailInput.inputValue(), 'demo@isquared.dev')
+        assert.equal(await passInput.inputValue(), 'demo')
         await maybeShot(page, '09-auth-blank-initial.png')
 
-        // Blank submit -> error, stays on AuthScreen, no credential leak
+        // Cleared fields stay on AuthScreen and say what is missing.
+        await emailInput.fill('')
+        await passInput.fill('')
         await page.getByRole('button', { name: /Sign In/i }).click()
         assert.equal(await page.locator('[data-name="AuthScreen"]').count(), 1)
         const alert = page.locator('[data-name="AuthScreen"] [role="alert"]')
@@ -413,7 +415,7 @@ test('browser: four approved fixes across desktop 1440x900 and narrow 768x900 & 
         assert.ok(alertId)
         assert.equal(alertText.includes('dev@i2.app'), false, 'error must not disclose email')
         assert.equal(alertText.trim(), 'Enter an email and a password.')
-        assert.match(await page.locator('[data-testid="demo-account-note"]').innerText(), /local demo account/i)
+        assert.match(await page.locator('[data-testid="demo-account-note"]').innerText(), /Nothing is emailed/i)
         assert.equal(await emailInput.getAttribute('aria-invalid'), 'true')
         assert.equal(await passInput.getAttribute('aria-invalid'), 'true')
         assert.equal(await emailInput.getAttribute('aria-describedby'), alertId)
@@ -479,7 +481,7 @@ test('browser: four approved fixes across desktop 1440x900 and narrow 768x900 & 
           assert.equal(await page.locator('[data-testid="reward-password"]').count(), 0)
           assert.match(
             await overlay.innerText(),
-            /Remember the email and password you typed/,
+            /whichever email you type/,
           )
           assert.equal(await page.getByRole('button', { name: 'Back to Home' }).count(), 0)
 

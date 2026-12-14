@@ -362,22 +362,30 @@ export function resolvePetPreviewDirs(options = {}) {
   const prototypeRoot = options.prototypeRoot ?? path.resolve(import.meta.dirname, '../..')
   const workspaceRoot = options.workspaceRoot ?? path.resolve(prototypeRoot, '../../..')
   const generatedPetRoot = path.resolve(workspaceRoot, 'generated', 'pet-add-comments-2026-11-16', 'pet')
+  const bundledRoot = path.join(prototypeRoot, 'pet-web-exports')
+  const bundledV1 = path.join(bundledRoot, 'v1', 'web')
+  const bundledV2 = path.join(bundledRoot, 'v2', 'web')
   const defaultV1 = path.join(generatedPetRoot, 'v1', 'web')
   const fallbackV1 = path.resolve(workspaceRoot, '..', 'pet-show-and-tell', 'dist-web', 'web')
+  const hasIndex = (dir) => Boolean(dir && fs.existsSync(path.join(dir, 'index.html')))
   const v1Dir = options.v1Dir
     ? path.resolve(options.v1Dir)
     : process.env.ISQUARED_PET_V1_DIR
       ? path.resolve(process.env.ISQUARED_PET_V1_DIR)
       : process.env.ISQUARED_PET_PREVIEW_DIR
         ? path.resolve(process.env.ISQUARED_PET_PREVIEW_DIR)
-        : fs.existsSync(path.join(defaultV1, 'index.html'))
-          ? defaultV1
-          : fallbackV1
+        : hasIndex(bundledV1)
+          ? bundledV1
+          : hasIndex(defaultV1)
+            ? defaultV1
+            : fallbackV1
   const v2Dir = options.v2Dir
     ? path.resolve(options.v2Dir)
     : process.env.ISQUARED_PET_V2_DIR
       ? path.resolve(process.env.ISQUARED_PET_V2_DIR)
-      : path.join(generatedPetRoot, 'v2', 'web')
+      : hasIndex(bundledV2)
+        ? bundledV2
+        : path.join(generatedPetRoot, 'v2', 'web')
   return { v1Dir, v2Dir }
 }
 

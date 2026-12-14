@@ -102,7 +102,13 @@ import { InfiePreferencesProvider, RevealingInfieText, usePrefersReducedMotion, 
 import { InfiePreferencesWidget } from "./widgets/InfiePreferencesWidget";
 import { PrototypeLimitProvider, usePrototypeLimit, useRegisterPrototypeLimitNav, TUTORIAL_CHAT_LIMIT, importedProjectLimit, notHotdogLimit } from "./widgets/prototypeLimit";
 import { HOME_PRICING_REPLY, ILLUSTRATIVE_PRICING_NOTE, PERSONAL_TIERS, BUSINESS_TIERS, type PricingTier } from "./home/pricing";
-import { demoSignInError, hasDemoAccount, rememberDemoAccount } from "./auth/demoAccount";
+import {
+  DEMO_SIGN_IN_EMAIL,
+  DEMO_SIGN_IN_PASSWORD,
+  demoSignInError,
+  hasMetInfie,
+  rememberDemoAccount,
+} from "./auth/demoAccount";
 import { ACTIVE_PROJECTS_FIXED_HEIGHT_CLASS, HOME_BOTTOM_PADDING_CLASS, WIDGET_HEADER_CLICK_MS, activeProjectsFit, headerClickAction } from "./home/homeLayout";
 import { ImportProjectFlow, ImportedExplorer } from "./home/ImportProjectFlow";
 import { scanOpenProjects, type WhatsNextDestination, type WhatsNextScan } from "./home/whatsNext";
@@ -9873,8 +9879,8 @@ function I2Canvas({ children }: { children: React.ReactNode }) {
 // ─── Auth screen ────────────────────────────────────────────────────────────
 
 function AuthScreen({ onEnter }: { onEnter: (firstTime: boolean) => void }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [email, setEmail] = useState(DEMO_SIGN_IN_EMAIL);
+  const [password, setPassword] = useState(DEMO_SIGN_IN_PASSWORD);
   const [error, setError] = useState<string | null>(null);
   const errorId = "auth-signin-error";
 
@@ -9884,7 +9890,7 @@ function AuthScreen({ onEnter }: { onEnter: (firstTime: boolean) => void }) {
       setError(message);
       return;
     }
-    const firstTime = !hasDemoAccount(email, window.localStorage);
+    const firstTime = !hasMetInfie(window.localStorage);
     rememberDemoAccount(email, window.localStorage);
     setError(null);
     onEnter(firstTime);
@@ -9917,7 +9923,7 @@ function AuthScreen({ onEnter }: { onEnter: (firstTime: boolean) => void }) {
         >
           <p style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 20, fontWeight: 600, color: "#fff" }}>Welcome back</p>
           <p data-testid="demo-account-note" style={{ fontFamily: "'Rounded Mplus 1c',sans-serif", fontSize: 12, color: "rgba(255,255,255,0.62)", lineHeight: 1.45 }}>
-            This is a local demo account stored in this browser. Nothing is sent anywhere.
+            This is a demo. Nothing is emailed, and everything stays in this browser. You can type your own.
           </p>
 
           <div className="flex flex-col gap-3 mt-1">
@@ -9982,6 +9988,7 @@ function AuthScreen({ onEnter }: { onEnter: (firstTime: boolean) => void }) {
 
           <button
             type="button"
+            data-testid="create-account-button"
             onClick={enter}
             className="w-full flex items-center justify-center gap-2 transition-all hover:bg-white/[0.08] hover:border-white/25 cursor-pointer"
             style={{ padding: "12px", borderRadius: 10, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.14)", fontFamily: "'Space Grotesk',sans-serif", fontSize: 14, color: "rgba(255,255,255,0.9)" }}
@@ -10188,7 +10195,7 @@ function PricingOverlay({
                   className="mt-3 max-w-md"
                   style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 15, color: "rgba(255,255,255,0.82)", lineHeight: 1.5 }}
                 >
-                  Remember the email and password you typed. You&apos;ll use them the next time you sign in on this browser.
+                  This browser remembers that you already met Infie. The next visit here skips that introduction, whichever email you type.
                 </p>
 
                 <button
