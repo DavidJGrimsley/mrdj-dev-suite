@@ -400,6 +400,12 @@ test('source contracts keep unguided Home/GlobalToDo clean, Not Hotdog at 0 sess
 
   assert.match(sim, /PET_WEB_PREVIEW_V1[\s\S]*?\/iSquared\/preview\/pet-show-and-tell\/v1\/index\.html/)
   assert.match(sim, /PET_WEB_PREVIEW_V2[\s\S]*?\/iSquared\/preview\/pet-show-and-tell\/v2\/index\.html/)
+  assert.match(sim, /export function resolvePetWebPreview/)
+  assert.match(sim, /demoPlaceholder: true/)
+  assert.match(sim, /VITE_PET_WEB_PREVIEW === "1"/)
+  assert.match(sim, /preview\/pet-show-and-tell\/\$\{version\}\/index\.html/)
+  assert.match(app, /resolvePetWebPreview\(/)
+  assert.doesNotMatch(app, /PET_WEB_PREVIEW_V1|PET_WEB_PREVIEW_V2/)
   assert.match(files, /if \(projectId === "tutorial-demo"\)[\s\S]*?"feature\/add-comments"[\s\S]*?folders: \["main", "add-comments", "project"\]/)
   assert.match(app, /id: "pet"[\s\S]*?sessions: 1[\s\S]*?id: "nothotdog"[\s\S]*?sessions: 0/)
   assert.match(app, /PROTOTYPE_SESSIONS: ProtoSession\[\] = \[\s*\{\s*id: PET_REPLAY_SESSION_ID[\s\S]*?initial: "PLAN REVIEW"/)

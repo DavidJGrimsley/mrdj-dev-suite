@@ -3,6 +3,7 @@
 // widget, the Emulators screen and the enlarged simulator so they always agree.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, GitBranch } from "lucide-react";
+import type { PreviewSource } from "../../tutorial/ExactWebPreviewFrame";
 
 /** "main", "test", or a session id. */
 export type SimTarget = string;
@@ -33,7 +34,11 @@ export function useSimulatorTargets(): SimContextValue {
   return ctx;
 }
 
-/** Pet Show and Tell's web exports are built for these nested paths and served beside the prototype. */
+/**
+ * Dev-server mounts for Pet Show and Tell's already-exported web builds.
+ * Those exports are not produced in this repo. The Vite dev plugin serves them at these paths
+ * when the directories exist on disk. A production build does not request them.
+ */
 export const PET_WEB_PREVIEW_V1 = {
   url: "/iSquared/preview/pet-show-and-tell/v1/index.html",
   probe: "/iSquared/preview/pet-show-and-tell/v1/metadata.json",
@@ -47,6 +52,32 @@ export const PET_WEB_PREVIEW_V2 = {
 } as const;
 
 export const PET_WEB_PREVIEW = PET_WEB_PREVIEW_V1;
+
+const PET_WEB_PREVIEW_LABEL = "Pet Show and Tell web preview";
+
+/**
+ * Production uses the hosted base (`/prototype/preview/...`) only when `build-hosted` found both
+ * exports and set `VITE_PET_WEB_PREVIEW=1`. Otherwise the pane is a labeled demo and fetches nothing.
+ * Development keeps the `/iSquared/preview/...` mounts used by the local preview plugin.
+ */
+export function resolvePetWebPreview(version: "v1" | "v2"): PreviewSource {
+  if (import.meta.env.PROD) {
+    if (import.meta.env.VITE_PET_WEB_PREVIEW === "1") {
+      const base = import.meta.env.BASE_URL || "/";
+      return {
+        url: `${base}preview/pet-show-and-tell/${version}/index.html`,
+        probe: `${base}preview/pet-show-and-tell/${version}/metadata.json`,
+        label: PET_WEB_PREVIEW_LABEL,
+      };
+    }
+    return {
+      url: "",
+      label: PET_WEB_PREVIEW_LABEL,
+      demoPlaceholder: true,
+    };
+  }
+  return version === "v2" ? PET_WEB_PREVIEW_V2 : PET_WEB_PREVIEW_V1;
+}
 
 export interface SimOption {
   id: string;

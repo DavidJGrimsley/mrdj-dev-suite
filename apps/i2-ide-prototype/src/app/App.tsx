@@ -124,9 +124,7 @@ import {
   SimulatorTargetProvider,
   SimulatorTargetPicker,
   useSimulatorTargets,
-  PET_WEB_PREVIEW,
-  PET_WEB_PREVIEW_V1,
-  PET_WEB_PREVIEW_V2,
+  resolvePetWebPreview,
   type SimOption,
 } from "./widgets/simulator";
 import { PetSessionProvider, usePetSession } from "./pet/PetSessionContext";
@@ -5082,11 +5080,11 @@ function useSimPreview(projectId: string | null, lockedSessionId?: string): {
     web = { kind: "exact", version: target === "main" && tutorial.session ? "v1" : tutorial.previewVersion };
   } else if (isFrozenTutorial) {
     petVersion = "v1";
-    web = { kind: "source", source: PET_WEB_PREVIEW_V1 };
+    web = { kind: "source", source: resolvePetWebPreview("v1") };
     if (target !== "main") note = `The ${target === "test" ? "test branch" : "session"} build isn't snapshotted in this prototype, so this is main.`;
   } else if (dataProjectId === "pet") {
     petVersion = petSession.previewVersionFor(target);
-    web = { kind: "source", source: petVersion === "v2" ? PET_WEB_PREVIEW_V2 : PET_WEB_PREVIEW_V1 };
+    web = { kind: "source", source: resolvePetWebPreview(petVersion === "v2" ? "v2" : "v1") };
   } else if (dataProjectId) {
     web = { kind: "none" };
   }
@@ -5304,6 +5302,7 @@ function EmulatorScreen({ projectId, lockedSessionId, projects, onEnlarge }: {
   const needsProjectChoice = !projectId && Boolean(projects && projects.length > 0);
   const simProjectId = projectId ?? (needsProjectChoice ? simCtx.homeProjectId ?? projects![0].id : null);
   const sim = useSimPreview(simProjectId, lockedSessionId);
+  const demoWeb = sim.web.kind === "source" && Boolean(sim.web.source.demoPlaceholder);
   const real = sim.web.kind === "exact" || sim.web.kind === "source";
   return (
     <div data-testid="emulator-screen" data-pet-preview-version={sim.petVersion} className="flex-1 flex flex-col overflow-hidden min-h-0 relative z-10">
@@ -5326,7 +5325,11 @@ function EmulatorScreen({ projectId, lockedSessionId, projects, onEnlarge }: {
         <div className="flex items-center gap-1.5 ml-auto">
           <div className={`w-1.5 h-1.5 rounded-full ${real ? "bg-[#abefa3]" : "bg-[#444]"}`} />
           <span className="font-['Rounded_Mplus_1c',sans-serif] text-[11px] text-[#666]">
-            {real ? "Web preview live · device shells simulated" : "Device shells simulated"}
+            {demoWeb
+              ? "Demo web preview · device shells simulated"
+              : real
+                ? "Web preview live · device shells simulated"
+                : "Device shells simulated"}
           </span>
         </div>
       </div>

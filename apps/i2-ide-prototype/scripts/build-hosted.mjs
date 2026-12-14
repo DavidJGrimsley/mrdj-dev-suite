@@ -161,24 +161,53 @@ const viteBin = path.join(
 )
 validateHostedOutputLocation(appRoot, outRoot, args.archive)
 fs.mkdirSync(outRoot, { recursive: true })
+function petExportReady(dir) {
+  return Boolean(
+    dir
+    && fs.existsSync(path.join(dir, 'index.html'))
+    && fs.existsSync(path.join(dir, 'metadata.json')),
+  )
+}
+
+const petPreviewDirs = args.noPetPreviews
+  ? null
+  : resolvePetPreviewDirs({
+      prototypeRoot: appRoot,
+      v1Dir: args.petV1 || undefined,
+      v2Dir: args.petV2 || undefined,
+    })
+const petPreviewBundled = Boolean(
+  petPreviewDirs && petExportReady(petPreviewDirs.v1Dir) && petExportReady(petPreviewDirs.v2Dir),
+)
+
 console.log(`[build-hosted] base ${basePath} -> ${path.relative(appRoot, webDir)}`)
+if (petPreviewDirs) {
+  console.log(
+    petPreviewBundled
+      ? '[build-hosted] Pet web exports found; the web pane will load them under the base path'
+      : '[build-hosted] Pet web exports are not on disk; the web pane will show the demo placeholder',
+  )
+}
 const build = spawnSync(
   process.execPath,
   [viteBin, 'build', '--config', 'vite.figma.config.ts', '--mode', 'production', '--outDir', webDir, '--emptyOutDir'],
-  { cwd: appRoot, stdio: 'inherit', env: { ...process.env, ISQUARED_BASE_PATH: basePath } },
+  {
+    cwd: appRoot,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      ISQUARED_BASE_PATH: basePath,
+      ...(petPreviewBundled ? { VITE_PET_WEB_PREVIEW: '1' } : {}),
+    },
+  },
 )
 if (build.status !== 0) throw new Error(`vite build failed with exit code ${build.status}`)
 
 const petPreviewsProvenance = {}
 const extraArchiveEntries = new Set()
 
-if (!args.noPetPreviews) {
-  const defaults = resolvePetPreviewDirs({
-    prototypeRoot: appRoot,
-    v1Dir: args.petV1 || undefined,
-    v2Dir: args.petV2 || undefined,
-  })
-  for (const [ver, dir] of [['v1', defaults.v1Dir], ['v2', defaults.v2Dir]]) {
+if (petPreviewDirs) {
+  for (const [ver, dir] of [['v1', petPreviewDirs.v1Dir], ['v2', petPreviewDirs.v2Dir]]) {
     const hasIndex = dir && fs.existsSync(path.join(dir, 'index.html'))
     if (!hasIndex) {
       if (args.requirePetPreviews) {
