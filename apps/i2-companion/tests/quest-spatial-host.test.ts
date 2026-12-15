@@ -399,11 +399,15 @@ test('Quest composite retains one live core, synced rim and unanimated detail pi
   assert.deepEqual(skin.joints, g.nodes[skin.skeleton].children);
   assert.deepEqual(
     skin.joints.map((id: number) => names[id]),
-    Array.from({ length: 17 }, (_, i) => 'Smoke_' + i)
+    [
+      ...Array.from({ length: 17 }, (_, i) => 'Smoke_' + i),
+      ...Array.from({ length: 15 }, (_, i) => 'Bit_' + i),
+    ]
   );
   for (const style of ['Mist', 'Glyph', 'Surge', 'Compile']) {
     const aura = style + '_Aura';
-    assert.equal(animated.get(aura + '/weights'), animated.get('Infinity_Core/weights'));
+    if (style !== 'Mist')
+      assert.equal(animated.get(aura + '/weights'), animated.get('Infinity_Core/weights'));
     const material = g.meshes[g.nodes[names.indexOf(aura)].mesh].primitives[0].material;
     assert.equal(g.materials[material].name, 'FX_' + style);
     assert.equal(
@@ -422,6 +426,22 @@ test('Quest composite retains one live core, synced rim and unanimated detail pi
     );
     assert.equal(trail.skin, 0);
   }
+  for (const name of ['Mist_Aura', 'Mist_Pearl']) {
+    const sampler = animated.get(name + '/weights');
+    assert(sampler !== undefined && sampler !== animated.get('Infinity_Core/weights'));
+    const mesh = g.meshes[g.nodes[names.indexOf(name)].mesh];
+    const count = mesh.primitives[0].targets.length;
+    const output = g.accessors[clip.samplers[sampler].output];
+    const offset = end + 8 + g.bufferViews[output.bufferView].byteOffset + (output.byteOffset ?? 0);
+    const keys = new Float32Array(bytes.buffer, bytes.byteOffset + offset, output.count);
+    assert.deepEqual(keys.slice(0, count), keys.slice(-count));
+    assert.notDeepEqual(keys.slice(0, count), keys.slice(90 * count, 91 * count));
+    assert(
+      mesh.primitives[0].targets.some(
+        (t: { POSITION: number }) => g.accessors[t.POSITION].max[2] > 0.12
+      )
+    );
+  }
   const bound = g.nodes.filter((n: { skin?: number }) => n.skin === 0);
   assert.equal(bound.length, 9);
   for (const node of bound) {
@@ -431,6 +451,17 @@ test('Quest composite retains one live core, synced rim and unanimated detail pi
     for (const key of ['JOINTS_0', 'WEIGHTS_0']) {
       assert.equal(g.accessors[attributes[key]].count, count);
       assert.equal(g.accessors[attributes[key]].type, 'VEC4');
+    }
+    if (node.name === 'Compile_Trail') {
+      const ids = g.accessors[attributes.JOINTS_0];
+      const offset = end + 8 + g.bufferViews[ids.bufferView].byteOffset + (ids.byteOffset ?? 0);
+      const joints = new Uint8Array(bytes.buffer, bytes.byteOffset + offset, count * 4);
+      const digits = new Set<number>();
+      for (let i = 0; i < joints.length; i += 4) {
+        assert(joints[i] >= 17 && joints[i] < 32);
+        digits.add(joints[i]);
+      }
+      assert.equal(digits.size, 15);
     }
     const weights = g.accessors[attributes.WEIGHTS_0];
     const start =

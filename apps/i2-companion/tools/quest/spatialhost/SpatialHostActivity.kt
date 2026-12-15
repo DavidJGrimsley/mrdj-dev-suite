@@ -204,7 +204,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val placement: InfieMistMotion.Frame,
   )
 
-  private data class MistRig(val sceneObject: SceneObject, val nodes: IntArray, val parent: Int)
+  private data class MistRig(val sceneObject: SceneObject, val nodes: IntArray, val bits: IntArray, val parent: Int)
 
   /**
    * Wraps the default quad mesh creator so translucent panel materials (and Sign-In's
@@ -487,13 +487,10 @@ class SpatialHostActivity : AppSystemActivity() {
   private val mistComponents = SceneObject.TRANSFORM_TRANSLATION
   private val mistIdentity = FloatArray(InfieMistMotion.NODE_NAMES.size * 3)
   private class FormRig(val obj: SceneObject, val groups: Map<InfieForm, IntArray>) {
-    val scales = groups.mapValues { FloatArray(it.value.size * 3) }
+    val scales = groups.mapValues { FloatArray(it.value.size * 3) { InfieForms.HIDDEN } }
   }
   private var formRig: FormRig? = null
   private var formsDisabled = false
-  private var appliedLayer = InfieForm.MIST
-  private var appliedProgress = 0f
-  private var appliedCalm = false
   private lateinit var meetInfie: MeetInfieState
   private val session = HostSession()
   private val depthNav = DepthNavigator()
@@ -2082,7 +2079,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val clamped = opacity.coerceIn(0f, 1f)
     infieAppliedOpacity = clamped
     val forms = meetInfie.forms
-    if (clamped == 1f && resolvedMaterials == null && forms.layer == InfieForm.MIST && !forms.calm) return true
+    if (clamped == 1f && resolvedMaterials == null && forms.weight(InfieForm.MIST) == 1f) return true
     val materials = infieMaterials() ?: return false
     for (entry in materials) {
       val opacity = InfieMaterials.opacity(entry.spec, clamped, forms)
@@ -2295,7 +2292,8 @@ class SpatialHostActivity : AppSystemActivity() {
   private fun updateFormDetails(frame: InfieMotionFrame) {
     if (formsDisabled) return
     val forms = meetInfie.forms
-    if (forms.requested == appliedLayer && appliedLayer == InfieForm.MIST && appliedCalm == reducedMotion) return
+    val reduced = reducedMotion
+    if (!forms.needsUpdate(reduced)) return
     try {
       val rig = formRig ?: run {
         val entity = infieEntity ?: return
@@ -2309,27 +2307,24 @@ class SpatialHostActivity : AppSystemActivity() {
         check(ids.all { it >= 0 } && ids.distinct().size == ids.size)
         FormRig(obj, groups).also { formRig = it }
       }
-      forms.advance(frame.dt, reducedMotion)
-      if (forms.layer == appliedLayer && forms.progress == appliedProgress && forms.calm == appliedCalm) return
+      val previous = forms.destination
+      forms.advance(frame.dt, reduced)
       val materialFade = applyInfieOpacity(infieAppliedOpacity)
-      fun write(form: InfieForm) {
-        if (form == InfieForm.MIST) return
-        val nodes = rig.groups.getValue(form)
+      for ((form, nodes) in rig.groups) {
+        if (nodes.isEmpty()) continue
         val values = rig.scales.getValue(form)
+        var changed = false
         for (i in nodes.indices) {
           val scale = forms.scale(form, i, materialFade)
+          if (values[i * 3] == scale) continue
           values.fill(scale, i * 3, i * 3 + 3)
+          changed = true
         }
-        rig.obj.setLocalNodeTransformsBatch(nodes, values, SceneObject.TRANSFORM_SCALE)
+        if (changed) rig.obj.setLocalNodeTransformsBatch(nodes, values, SceneObject.TRANSFORM_SCALE)
       }
-      if (appliedLayer != forms.layer) write(appliedLayer)
-      write(forms.layer)
-      if (BuildConfig.DEBUG && appliedLayer != forms.layer) {
-        Log.i(TAG, "infie_form layer=${forms.layer} target=${forms.requested}")
+      if (BuildConfig.DEBUG && previous != forms.destination) {
+        Log.i(TAG, "infie_form from=$previous to=${forms.destination}")
       }
-      appliedLayer = forms.layer
-      appliedProgress = forms.progress
-      appliedCalm = forms.calm
     } catch (failure: Exception) {
       formsDisabled = true
       forms.requestForm(InfieForm.MIST)
@@ -2365,7 +2360,8 @@ class SpatialHostActivity : AppSystemActivity() {
       Log.w(TAG, "infie_mist_unavailable reason=missing_nodes")
       return null
     }
-    return MistRig(obj, nodes, parent).also {
+    val bits = InfieMistMotion.BIT_NAMES.map { obj.getNodeIndex(it) }.toIntArray()
+    return MistRig(obj, nodes, bits, parent).also {
       mistRig = it
       Log.i(TAG, "infie_mist_ready nodes=${nodes.joinToString(",")} parent=$parent stretch=true")
     }
@@ -2424,6 +2420,11 @@ class SpatialHostActivity : AppSystemActivity() {
       val offsets = mistMotion.translations(parent.inverse())
       if (!reduced || changedMotion || mistWasBent) {
         rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, offsets, mistComponents)
+        if (meetInfie.forms.weight(InfieForm.COMPILE) > 0f && rig.bits.all { it >= 0 }) {
+          rig.sceneObject.setLocalNodeTransformsBatch(
+            rig.bits, mistMotion.binaryTransforms(), SceneObject.TRANSFORM_TRANSLATION or SceneObject.TRANSFORM_SCALE,
+          )
+        }
         mistWasBent = !reduced
       }
       if (BuildConfig.DEBUG && SystemClock.uptimeMillis() - mistLastLog >= 1000L) {

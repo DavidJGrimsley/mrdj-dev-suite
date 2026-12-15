@@ -316,8 +316,10 @@ function buildInfie() {
     const a = {
       bufferView: addView(Buffer.from(values.buffer)),
       componentType: type === 'JOINTS' ? 5121 : integer ? 5123 : 5126,
-      type: type === 'JOINTS' ? 'VEC4' : type,
-      count: data.length / { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, JOINTS: 4, MAT4: 16 }[type],
+      type: type === 'JOINTS' ? 'VEC4' : type === 'WEIGHTS' ? 'SCALAR' : type,
+      count:
+        data.length /
+        { SCALAR: 1, WEIGHTS: 1, VEC2: 2, VEC3: 3, VEC4: 4, JOINTS: 4, MAT4: 16 }[type],
     };
     if (type === 'VEC3') bounds(a, values);
     return g.accessors.push(a) - 1;

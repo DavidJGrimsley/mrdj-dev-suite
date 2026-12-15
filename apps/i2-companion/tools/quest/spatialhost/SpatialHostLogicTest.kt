@@ -1418,34 +1418,76 @@ class SpatialHostLogicTest {
   }
 
   @Test
+  fun everyDirectPairBlendsWithoutAThirdForm() {
+    for (source in InfieForm.entries) for (target in InfieForm.entries) {
+      if (source == target) continue
+      val forms = InfieForms()
+      forms.requestForm(source)
+      forms.advance(0.46f, false)
+      forms.requestForm(target)
+      for (i in 1..10) {
+        forms.advance(0.046f, false)
+        val outgoing = forms.weight(source)
+        val incoming = forms.weight(target)
+        assertEquals(1f, outgoing + incoming, 1e-6f)
+        if (i < 10) assertTrue(outgoing > 0f && incoming > 0f)
+        for (other in InfieForm.entries) if (other != source && other != target) {
+          assertEquals(0f, forms.weight(other), 0f)
+        }
+      }
+      assertEquals(1f, forms.weight(target), 1e-6f)
+    }
+  }
+
+  @Test
+  fun binaryRainDescendsAndLoopsWithoutShearing() {
+    val motion = InfieMistMotion()
+    val frame = InfieMistMotion.Frame(1L, HorizontalDir(0f, 1f), true)
+    val origin = Vec3(0f, 0f, 0f)
+    motion.step(origin, 0f, frame, false)
+    motion.translations(MistRotation.IDENTITY)
+    val start = motion.binaryTransforms().copyOf()
+    repeat(120) {
+      motion.step(origin, 1f / 60f, frame, false)
+      motion.translations(MistRotation.IDENTITY)
+      val values = motion.binaryTransforms()
+      for (i in values.indices step 6) {
+        assertEquals(values[i + 3], values[i + 4], 0f)
+        assertEquals(values[i + 3], values[i + 5], 0f)
+        assertTrue(values[i + 3] in InfieForms.HIDDEN..1.1f)
+        if (it == 3 && i == 18) assertTrue(values[i + 1] < start[i + 1])
+      }
+    }
+  }
+
+  @Test
   fun independentRequestsReverseFromLivePoseAndComposeWithHostOpacity() {
     val forms = InfieForms()
     forms.requestForm(InfieForm.GLYPH)
     forms.advance(0.23f, false)
-    val halfway = forms.progress
     assertTrue(forms.scale(InfieForm.GLYPH, 0) > forms.scale(InfieForm.GLYPH, 31))
     forms.requestForm(InfieForm.GLYPH)
-    forms.advance(0f, false)
-    assertEquals(halfway, forms.progress, 0f)
-    forms.requestForm(InfieForm.SURGE)
-    forms.advance(0.1f, false)
-    assertEquals(InfieForm.GLYPH, forms.layer)
-    assertTrue(forms.progress < halfway)
-    forms.requestForm(InfieForm.GLYPH)
-    forms.advance(0.1f, false)
-    assertEquals(halfway, forms.progress, 1e-5f)
-    forms.requestForm(InfieForm.COMPILE)
     forms.advance(0.23f, false)
-    assertEquals(0f, forms.progress, 1e-5f)
-    assertEquals(1f, forms.weight(InfieForm.MIST), 1e-5f)
-    forms.advance(0.46f, false)
+    assertEquals(1f, forms.weight(InfieForm.GLYPH), 0f)
+    forms.requestForm(InfieForm.SURGE)
+    forms.advance(0.23f, false)
+    val marks = List(32) { forms.scale(InfieForm.GLYPH, it) }
+    forms.requestForm(InfieForm.COMPILE)
+    forms.advance(0f, false)
+    assertEquals(marks, List(32) { forms.scale(InfieForm.GLYPH, it) })
+    forms.advance(0.23f, false)
+    assertEquals(0.25f, forms.weight(InfieForm.GLYPH), 1e-5f)
+    assertEquals(0.25f, forms.weight(InfieForm.SURGE), 1e-5f)
+    assertEquals(0.5f, forms.weight(InfieForm.COMPILE), 1e-5f)
+    assertEquals(0f, forms.weight(InfieForm.MIST), 0f)
+    forms.advance(0.23f, false)
     assertEquals(1f, forms.weight(InfieForm.COMPILE), 1e-5f)
     val core = InfieMaterials.specByName("GLB_Core")!!
     val eyes = InfieMaterials.specByName("GLB_Eyes")!!
     assertEquals(0.15f, InfieMaterials.opacity(core, 0.5f, forms), 1e-5f)
     assertEquals(0.5f, InfieMaterials.opacity(eyes, 0.5f, forms), 0f)
     forms.requestForm(InfieForm.SURGE)
-    forms.advance(0.69f, false)
+    forms.advance(0.23f, false)
     assertEquals(0.5f, forms.scale(InfieForm.SURGE, 0, materialFade = false), 1e-5f)
     forms.advance(0f, true)
     assertEquals(InfieForm.SURGE, forms.requested)

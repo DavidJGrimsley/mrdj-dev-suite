@@ -9,8 +9,10 @@ their existing model paths and behavior. The supplied `infie-mist.glb` is unchan
 Call `meetInfie.forms.requestForm(InfieForm.SURGE)` on the host to request any of
 `MIST`, `GLYPH`, `SURGE` or `COMPILE`. The target is volatile. Only the late scene
 pass advances the reveal on active time. Repeated requests leave the clock alone.
-Retargeting retracts the active details to Mist, or reverses them immediately if
-the current layer is requested again. Each full leg takes 460 ms. Calm mode
+Every form blends directly into any other in 460 ms. On interruption the host
+samples the visible material weights and each staggered reveal scale, then blends
+from those values to the new target. Mist has its own weight, which stays at zero
+throughout a transition between two settled non-Mist forms. Calm mode
 shows the teal loop, silver lines and eyes alone. It remembers the requested
 form in memory and reveals it when Motion returns.
 
@@ -43,9 +45,15 @@ threads, sparks and stars. Each aura shares its form's fade with a trail mesh.
 Give them separate materials. On the Quest 3S, sharing one between a morph-only
 halo and a skinned trail caused a missing storage buffer warning, an invisible
 halo and a jagged trail.
-Mist has soft curling light, Glyph has etched marks, Surge connects stars with
-filaments and Compile sends packets and angle brackets down the smoke. The
-existing reveal weights also blend these layers. Before material resolution,
+
+Mist has two layers of moving vapour. The generator samples the loop at four
+points in Idle, shapes curls in depth around each lobe and blends these poses
+periodically with separate morph tracks. A density texture adds fine folds to
+the silver layer. Glyph has etched marks and Surge connects stars with filaments.
+Compile uses three descending columns of zeroes and ones. Its 15 digit joints
+share the same skin as the 17 smoke joints. Each digit samples the current
+bend at its height and scales down before wrapping, keeping its shape legible.
+All these details share their respective form weights. Before material resolution,
 the GLB defaults to Mist. If shader probes fail, the host leaves those default
 materials intact, so the individual auras and bare Calm appearance require a
 successful probe.
@@ -54,7 +62,7 @@ The eyes remain visible throughout a form change. The shared loop dims to
 the authored 30% under the assembled Compile cubes. Depth and entrance opacity
 multiply the form opacity. Material names and shader uniforms are checked
 before use. A failed detail rig logs `infie_forms_unavailable` and attempts
-to restore Mist. Keep the original four form exports unchanged when rebuilding.
+to restore the bare loop. Keep the original four form exports unchanged when rebuilding.
 
 ## Entrance and trail
 
@@ -68,8 +76,8 @@ error path which can wait another 5 s at the landing spot. Replay retains its 8 
 glide/swirl/orbit. The idle bob eases in with continuous position and velocity, then
 keeps the existing 6 mm, 6 s cycle on active time.
 
-A single skin binds the five original `Tail_Wisp_*` meshes and the four trail
-meshes to 17 sibling joints under the animated `Tail_Control` parent. Vertices
+A single skin binds the five original `Tail_Wisp_*` meshes and the three flowing
+trail meshes to 17 sibling joints under the animated `Tail_Control` parent. Vertices
 interpolate between adjacent joints by height. The wisp morphs and the parent's
 sway remain live. The build narrows the upper wisp vertices across all
 shape keys, softens their endpoints with a UV falloff and adds a curl at the tips.

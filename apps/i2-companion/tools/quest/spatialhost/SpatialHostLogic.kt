@@ -841,63 +841,71 @@ internal enum class InfieForm(val count: Int) {
 }
 
 /**
- * Any caller can request a form. Only the scene thread advances the live reveal.
- * A zero reveal is the actual Mist body, so reversing or crossing zero needs no swap.
+ * A request changes the destination. The scene thread snapshots the visible mix,
+ * including partially revealed marks, only when that destination changes.
  */
 internal class InfieForms {
   @Volatile var requested = InfieForm.MIST
     private set
-  var layer = InfieForm.MIST
+  var destination = InfieForm.MIST
     private set
-  var progress = 0f
-    private set
-
   var calm = false
     private set
+  private var progress = 1f
+  private val from = FloatArray(InfieForm.entries.size).apply { this[InfieForm.MIST.ordinal] = 1f }
+  private val marks = Array(from.size) { FloatArray(32) { HIDDEN } }
 
   fun requestForm(form: InfieForm) { requested = form }
 
+  fun needsUpdate(reduced: Boolean) = reduced != calm ||
+    (!reduced && (requested != destination || progress < 1f))
+
   fun advance(dt: Float, reduced: Boolean) {
-    val target = requested
-    calm = reduced
     if (reduced) {
-      // Retain the request so Motion can reveal the current beat again.
-      layer = InfieForm.MIST
-      progress = 0f
+      calm = true
       return
     }
-    if (!dt.isFinite() || dt <= 0f) return
-    var step = dt / 0.46f
-    if (layer != target) {
-      if (progress > step) {
-        progress -= step
-        return
+    val target = requested
+    if (calm || target != destination) {
+      // Each row depends only on its own previous values. Capture it before
+      // changing the destination so even a third request starts without a jump.
+      for (form in InfieForm.entries) {
+        if (form == InfieForm.GLYPH || form == InfieForm.COMPILE) {
+          val row = marks[form.ordinal]
+          for (i in row.indices) row[i] = scale(form, i)
+        }
+        from[form.ordinal] = weight(form)
       }
-      step -= progress
+      calm = false
+      destination = target
       progress = 0f
-      layer = target
     }
-    if (target != InfieForm.MIST) progress = minOf(1f, progress + step)
+    if (dt.isFinite() && dt > 0f) progress = minOf(1f, progress + dt / 0.46f)
   }
 
-  fun weight(form: InfieForm): Float = if (calm) 0f else when (form) {
-    InfieForm.MIST -> 1f - ease(progress)
-    layer -> ease(progress)
-    else -> 0f
+  fun weight(form: InfieForm): Float {
+    if (calm) return 0f
+    val t = ease(progress)
+    return from[form.ordinal] * (1f - t) + if (form == destination) t else 0f
   }
 
-  // Stagger along each loop. Collapse each mark at its own pivot, never at the eyes.
   fun scale(form: InfieForm, index: Int, materialFade: Boolean = true): Float {
-    if (form != layer || progress == 0f) return HIDDEN
+    if (calm || form == InfieForm.MIST) return HIDDEN
     if (form == InfieForm.SURGE) {
-      return if (materialFade) 0.96f + 0.04f * ease(progress) else maxOf(HIDDEN, ease(progress))
+      val intensity = weight(form)
+      if (intensity == 0f) return HIDDEN
+      return if (materialFade) 0.96f + 0.04f * intensity else maxOf(HIDDEN, intensity)
     }
-    val offset = (index % 32) / 31f * 0.38f
-    return maxOf(HIDDEN, ease(((progress - offset) / 0.62f).coerceIn(0f, 1f)))
+    // Replace marks along the same wavefront, preserving each local pivot.
+    val slot = index % 32
+    val offset = slot / 31f * 0.38f
+    val t = ease(((progress - offset) / 0.62f).coerceIn(0f, 1f))
+    val end = if (form == destination) 1f else HIDDEN
+    return marks[form.ordinal][slot] * (1f - t) + end * t
   }
 
   companion object {
-    const val HIDDEN = 0.00001f // Non-singular, matching the Blender exports.
+    const val HIDDEN = 0.00001f
     private fun ease(t: Float) = t * t * (3f - 2f * t)
   }
 }
@@ -2245,13 +2253,14 @@ internal object InfieMaterials {
   )
   val DETAILS = listOf(
     Original("FX_Mist", 0.16f, 0.83f, 0.76f, 0.12f, 0.69f, 0.66f, true),
+    Original("FX_Mist_Pearl", 0.34f, 0.95f, 1f, 0.30f, 0.86f, 1f, true),
     Original("FX_Mist_Smoke", 0.16f, 0.83f, 0.76f, 0.12f, 0.69f, 0.66f, true),
     Original("FX_Glyph", 0.34f, 0.94f, 0.82f, 0.28f, 0.88f, 0.76f, true),
     Original("FX_Glyph_Smoke", 0.34f, 0.94f, 0.82f, 0.28f, 0.88f, 0.76f, true),
     Original("FX_Surge", 0.47f, 0.93f, 1f, 0.46f, 0.94f, 1f, true),
     Original("FX_Surge_Smoke", 0.47f, 0.93f, 1f, 0.46f, 0.94f, 1f, true),
     Original("FX_Compile", 0.13f, 0.92f, 0.85f, 0.12f, 0.84f, 0.80f, true),
-    Original("FX_Compile_Smoke", 0.58f, 0.96f, 1f, 0.55f, 0.91f, 1f, true),
+    Original("FX_Compile_Smoke", 0.27f, 0.96f, 1f, 0.22f, 0.91f, 1f, true),
     Original("GLB_Rim", 0.026f, 0.658f, 0.521f, 0.0156f, 0.3948f, 0.3126f, true),
     Original("RT_Glyph", 0.30f, 0.95f, 0.82f, 0.31579f, 1f, 0.86316f, false),
     Original("RT_Compile_Cube", 0.01f, 0.50f, 0.42f, 0.009f, 0.45f, 0.378f, false),
@@ -2265,7 +2274,7 @@ internal object InfieMaterials {
 
   fun opacity(spec: Original, host: Float, forms: InfieForms): Float = host * when {
     forms.calm && (spec.name == "GLB_Rim" || spec.name == "GLB_Tail") -> 0f
-    spec.name == "FX_Mist" || spec.name == "FX_Mist_Smoke" -> forms.weight(InfieForm.MIST)
+    spec.name.startsWith("FX_Mist") -> forms.weight(InfieForm.MIST)
     spec.name == "FX_Glyph" || spec.name == "FX_Glyph_Smoke" -> forms.weight(InfieForm.GLYPH)
     spec.name == "FX_Surge" || spec.name == "FX_Surge_Smoke" -> forms.weight(InfieForm.SURGE)
     spec.name == "FX_Compile" || spec.name == "FX_Compile_Smoke" -> forms.weight(InfieForm.COMPILE)
@@ -2474,7 +2483,35 @@ internal class InfieMistMotion {
     return offsets
   }
 
+  // Each character has a single transform so the smoke can bend underneath
+  // without shearing its counter or stem. Three streams wrap at zero size.
+  private val digits = FloatArray(BIT_NAMES.size * 6)
+  fun binaryTransforms(): FloatArray {
+    val cycles = phase / 12.566371f
+    for (i in BIT_NAMES.indices) {
+      val column = i % 3 - 1
+      val t = ((i / 3) * 0.2f + (column + 1) * 0.073f + cycles * (4 + column)) % 1f
+      val depth = 0.26f + t * 2.19f
+      val sample = depth * SEGMENTS / LENGTH
+      val j = sample.toInt()
+      val f = sample - j
+      val k = i * 6
+      for (axis in 0..2) {
+        val a = j * 3 + axis
+        digits[k + axis] = offsets[a] * (1f - f) + offsets[a + 3] * f
+      }
+      digits[k] += column * (0.41f - 0.24f * t) + 0.055f * sin(8f * t + column)
+      digits[k + 1] -= depth
+      digits[k + 2] += 0.34f + 0.08f * cos(7f * t + column)
+      val envelope = minOf(1f, t * 7f, (1f - t) * 4f)
+      val size = envelope * envelope * (3f - 2f * envelope) * (1.1f - 0.3f * t)
+      digits.fill(maxOf(InfieForms.HIDDEN, size), k + 3, k + 6)
+    }
+    return digits
+  }
+
   companion object {
+    val BIT_NAMES = List(15) { "Bit_$it" }
     const val SEGMENTS = 16
     const val LENGTH = 2.8f
     const val PARENT_NAME = "Tail_Control"
