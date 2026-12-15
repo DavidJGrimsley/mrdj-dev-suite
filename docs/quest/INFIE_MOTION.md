@@ -1,8 +1,49 @@
-# Infie entrance and mist motion
+# Infie forms, entrance and trail
 
 The `spatialhost` build owns the Quest entrance. Phone, Home Proof and Viro keep
 their existing model paths and behavior. The supplied `infie-mist.glb` is unchanged
 (SHA-256 `a1448ea483302fc32a9a58f6d6a8863b05483d5c103bb5c67556b79d9f8273b4`).
+
+## Requesting a form
+
+Call `meetInfie.forms.requestForm(InfieForm.SURGE)` on the host to request any of
+`MIST`, `GLYPH`, `SURGE` or `COMPILE`. The target is volatile. Only the late scene
+pass advances the reveal on active time. Repeated requests leave the clock alone.
+Retargeting retracts the active details to Mist, or reverses them immediately if
+the current layer is requested again. Each full leg takes 460 ms. Calm mode
+applies the destination on the next active frame. No level or form is persisted
+by this API.
+
+| Quest step | Form |
+| --- | --- |
+| Entrance and intro | Mist |
+| Teach | Glyph |
+| Targeting | Surge |
+| Chat (desktop B12) | Compile |
+| Enter Home (desktop B21), Home and replay entrance | Mist |
+
+The host requests forms when an accepted lesson change sets the step, including
+Back and early exit. Panel snapshots, targeting attempts and chat messages leave
+the request alone. No panel command or controller transformation is involved.
+
+## Model assembly
+
+`buildSpatialInfie` runs `tools/quest/build-infie.cjs` during the spatialhost build.
+The resulting `infie/infie-forms.glb` lives outside the WebView assets. It has one
+face, loop, tail and six-second Idle. Glyph and Compile use their exported scene-space
+tracks. An unanimated child under each mark or cube scales around its own center
+in a staggered wave. Surge retains arcs, veins, sparks and alternate filaments
+under the core. It omits the transparent shells and secondary tail streamers.
+The normal reveal expands the electrical detail slightly while varying its
+intensity. A scale reveal is used when the material probes fail.
+
+The eyes remain visible throughout a form change. The shared loop dims to
+the authored 30% under the assembled Compile cubes. Depth and entrance opacity
+multiply the form opacity. Material names and shader uniforms are checked
+before use. A failed detail rig logs `infie_forms_unavailable` and attempts
+to restore Mist. Keep the original five source assets unchanged when rebuilding.
+
+## Entrance and trail
 
 The tutorial follows one continuous arc-length corkscrew from 11.5 m into a full
 leftward orbit and the existing landing slot. The wide loops unwind into the orbit;
@@ -16,8 +57,11 @@ keeps the existing 6 mm, 6 s cycle on active time.
 
 The mist uses the five original `Tail_Wisp_*` mesh nodes. They have identity local
 TRS and animated morph weights under an animated `Tail_Control` parent. Runtime
-rotation-only writes preserve those morphs, the parent's sway, original materials,
-opacity texture and entity scale. There are no replacement particles or new assets.
+rotation and scale writes preserve the parent's sway, morph animation, opacity
+texture and entity scale. The build narrows the upper wisp vertices across all
+shape keys, softens their endpoints with a UV falloff and adds a curl at the tips.
+A separate pair of translucent surfaces follows the core's lower edge and shares
+its morph timing. Their opacity peaks under the crossing and tapers outward.
 
 `FaceUserSystem` remains the sole entity-placement writer, in NORMAL priority before
 the SDK's data-model synchronization. `MistTrailSystem` is registered with
@@ -38,9 +82,9 @@ Activity logs `activity_post_resume_complete` only after `super.onPostResume` re
 Measured world velocity at the actual tail attachment drives staggered critically
 damped lag. The current entity and animated-parent rotations convert that world lag
 into each wisp's local frame. Ordinary near/far entrance speeds produce different
-inclinations, capped at 40°. Signed axial velocity changes inclination; pure axial
-motion does not invent a sideways direction. This rotation-only rig cannot stretch
-or form a completely upward plume through Infie's core during a straight descent.
+inclinations, capped at 40°. Axial motion stretches the plumes without flipping
+them through the core. Each wisp can lengthen by up to 68% and narrows as it
+stretches. Each batch packs qw, qx, qy, qz, sx, sy, sz for each node.
 
 The full authored Idle attachment speed plus host bob is below the 0.04 m/s deadband.
 After motion, the wisps settle to exact identity and native writes stop. Resume,
@@ -53,8 +97,7 @@ The API is verified against installed Meta Spatial SDK 0.15.0 and its
 [SceneObject reference](https://developers.meta.com/vr/reference/spatial-sdk/v0.15.0/com_meta_spatial_runtime_sceneobject/).
 An asynchronous mesh load is retried; missing nodes, persistent unavailable live
 matrices or a runtime API failure restore any writable override and disable the
-effect with an honest log. No material mutation or rest-pose approximation substitutes
-for a working effect.
+trail with a diagnostic log.
 Even a transient missing parent matrix clears the solver's bend, rate and velocity
 baseline when the mesh is restored to identity. Reacquisition starts from identity
 and samples fresh velocity, so a stale pre-gap bend cannot reappear.
@@ -65,7 +108,13 @@ Ordering and lifecycle APIs were checked against the installed SDK and the offic
 and [VrActivity](https://developers.meta.com/vr/reference/spatial-sdk/v0.15.0/com_meta_spatial_runtime_vractivity/)
 references on 2026-12-09.
 
-For a worn check, collect debug `infie_mist_ready`, `infie_mist_motion` (speed,
+## Device checks
+
+Watch each form build and retract from both sides, including rapid Back, early
+exit, Calm mid-reveal, replay and Home-to-Project. Check the loops for trail
+intrusion, look for seams at the lower rim and watch the tips stretch and
+settle on turns. Verify frame time with all retained Idle tracks running,
+including while details are scaled down. Collect debug `infie_form`, `infie_mist_ready`, `infie_mist_motion` (speed,
 inclination, rest state and native matrix read-back error), and any
 `infie_mist_unavailable` lines. Observe the actual translucent tips trailing on both
 sides of a turn, responding differently to speed, reversing after a short lag and

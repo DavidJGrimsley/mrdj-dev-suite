@@ -37,7 +37,7 @@ internal object SpatialHostConfig {
 
   // Meet Infie: infie-mist.glb bind-pose bounds X [-2.196, 2.232], Y [-1.717, 2.203],
   // Z [-0.804, 0.769]. Eyes sit on her +Z side.
-  const val INFIE_MODEL_URI = "infie/infie-mist.glb"
+  const val INFIE_MODEL_URI = "infie/infie-forms.glb"
   /** Large and front and center: about 22 x 20 cm at the 0.75 m workspace distance. */
   const val INFIE_SCALE = 0.05f
   /** Her widest half-extent in model units, for keeping the panel clear of her. */
@@ -834,11 +834,82 @@ internal class HostSession {
 /** What must happen in a step before Next is accepted. */
 internal enum class StepGate { NONE, TARGET }
 
+internal enum class InfieForm(val count: Int) {
+  MIST(0), GLYPH(89), SURGE(1), COMPILE(64);
+
+  fun node(index: Int) = "Reveal_${name.lowercase()}_$index"
+}
+
+/**
+ * Any caller can request a form. Only the scene thread advances the live reveal.
+ * A zero reveal is the actual Mist body, so reversing or crossing zero needs no swap.
+ */
+internal class InfieForms {
+  @Volatile var requested = InfieForm.MIST
+    private set
+  var layer = InfieForm.MIST
+    private set
+  var progress = 0f
+    private set
+
+  fun requestForm(form: InfieForm) { requested = form }
+
+  fun advance(dt: Float, reduced: Boolean) {
+    val target = requested
+    if (reduced) {
+      layer = target
+      progress = if (target == InfieForm.MIST) 0f else 1f
+      return
+    }
+    if (!dt.isFinite() || dt <= 0f) return
+    var step = dt / 0.46f
+    if (layer != target) {
+      if (progress > step) {
+        progress -= step
+        return
+      }
+      step -= progress
+      progress = 0f
+      layer = target
+    }
+    if (target != InfieForm.MIST) progress = minOf(1f, progress + step)
+  }
+
+  fun weight(form: InfieForm): Float = when (form) {
+    InfieForm.MIST -> 1f - ease(progress)
+    layer -> ease(progress)
+    else -> 0f
+  }
+
+  // Stagger along each loop. Collapse each mark at its own pivot, never at the eyes.
+  fun scale(form: InfieForm, index: Int, materialFade: Boolean = true): Float {
+    if (form != layer || progress == 0f) return HIDDEN
+    if (form == InfieForm.SURGE) {
+      return if (materialFade) 0.96f + 0.04f * ease(progress) else maxOf(HIDDEN, ease(progress))
+    }
+    val offset = (index % 32) / 31f * 0.38f
+    return maxOf(HIDDEN, ease(((progress - offset) / 0.62f).coerceIn(0f, 1f)))
+  }
+
+  companion object {
+    const val HIDDEN = 0.00001f // Non-singular, matching the Blender exports.
+    private fun ease(t: Float) = t * t * (3f - 2f * t)
+  }
+}
+
 /**
  * Ordered Meet Infie lesson, mirrored by the panel's meetInfie.ts.
  * Back is only permitted before the live chat step ("teach" and "targeting").
  */
 internal object MeetInfieSteps {
+  // Quest-specific opening beats, then desktop B12 and B21 for the shared lines.
+  val FORMS = mapOf(
+    "intro" to InfieForm.MIST,
+    "teach" to InfieForm.GLYPH,
+    "targeting" to InfieForm.SURGE,
+    "chat" to InfieForm.COMPILE,
+    "enter-home" to InfieForm.MIST,
+  )
   val GATES = linkedMapOf(
     "intro" to StepGate.NONE,
     "teach" to StepGate.NONE,
@@ -942,8 +1013,12 @@ internal class MeetInfieState(
     private set
   var mode: ExperienceMode = ExperienceMode.MEET_INFIE
     private set
+  val forms = InfieForms()
   var stepId: String = MeetInfieSteps.FIRST
-    private set
+    private set(value) {
+      field = value
+      forms.requestForm(MeetInfieSteps.FORMS.getValue(value))
+    }
   /** Distinct explicit-replay flag: false on every sign-in, true only after [startReplay]. */
   var replay: Boolean = false
     private set
@@ -2114,7 +2189,7 @@ internal object InfiePlacementCalculator {
 }
 
 /**
- * infie-mist.glb's four named glTF materials and pure fade/restoration planner.
+ * Quest composite glTF materials and pure fade/restoration planner.
  *
  * NEVER call `SceneMaterial.setAlbedoColor` on Infie's GLB materials: in Meta Spatial
  * SDK 0.15.0 `GraphicsHSR::SceneMaterialSetAlbedoColor` replaces `albedoSampler` with a 1x1
@@ -2139,6 +2214,7 @@ internal object InfieMaterials {
     val eg: Float,
     val eb: Float,
     val translucent: Boolean,
+    val alpha: Float = 1f,
   )
 
   /** Pure, JVM-testable material operation plan for one material at a given opacity. */
@@ -2162,7 +2238,25 @@ internal object InfieMaterials {
     Original("GLB_Silver", 0.72f, 0.88f, 0.92f, 0.7826f, 0.9565f, 1f, translucent = false),
     Original("GLB_Tail", 0.026f, 0.658f, 0.521f, 0.0156f, 0.3948f, 0.3126f, translucent = true),
   )
-  private val BY_NAME = ORIGINALS.associateBy { it.name }
+  val DETAILS = listOf(
+    Original("GLB_Rim", 0.026f, 0.658f, 0.521f, 0.0156f, 0.3948f, 0.3126f, true),
+    Original("RT_Glyph", 0.30f, 0.95f, 0.82f, 0.31579f, 1f, 0.86316f, false),
+    Original("RT_Compile_Cube", 0.01f, 0.50f, 0.42f, 0.009f, 0.45f, 0.378f, false),
+    Original("RT_Surge_Arc_Core", 0.68f, 0.99f, 0.96f, 0.68687f, 1f, 0.96970f, true, 0.76f),
+    Original("RT_Surge_Filament", 0.18f, 0.90f, 0.84f, 0.198f, 0.99f, 0.924f, true, 0.36f),
+    Original("RT_Surge_Vein", 0.92f, 1f, 1f, 0.92f, 1f, 1f, true, 0.92f),
+    Original("RT_Surge_Vein_Cyan", 0.14f, 0.94f, 0.88f, 0.14894f, 1f, 0.93617f, true, 0.78f),
+    Original("RT_Surge_Spark", 0.38f, 0.96f, 0.92f, 0.39583f, 1f, 0.95833f, true, 0.68f),
+  )
+  private val BY_NAME = (ORIGINALS + DETAILS).associateBy { it.name }
+
+  fun opacity(spec: Original, host: Float, forms: InfieForms): Float = host * when {
+    spec.name.startsWith("RT_Surge_") -> forms.weight(InfieForm.SURGE)
+    // Compile's authored translucent underlay. Wait until the voxels have formed.
+    spec.name == "GLB_Core" || spec.name == "GLB_Silver" ->
+      1f - 0.70f * forms.weight(InfieForm.COMPILE).let { it * it * it }
+    else -> 1f
+  }
 
   /**
    * Resolves a live `SceneMesh` material strictly by glTF material name.
@@ -2173,7 +2267,7 @@ internal object InfieMaterials {
 
   /** Uniform `albedoFactor` vec4 (`rgb` unchanged, alpha scaled by opacity; preserves `albedoSampler`). */
   fun albedoFactor(spec: Original, opacity: Float): FloatArray =
-    floatArrayOf(spec.r, spec.g, spec.b, opacity.coerceIn(0f, 1f))
+    floatArrayOf(spec.r, spec.g, spec.b, spec.alpha * opacity.coerceIn(0f, 1f))
 
   /** Uniform `emissiveFactor` vec4 scaled by opacity (raw glTF linear emissive at opacity 1). */
   fun emissiveFactor(spec: Original, opacity: Float): FloatArray {
@@ -2318,13 +2412,28 @@ internal class InfieMistMotion {
     }
   }
 
-  /** Five actual local rotations, ready for SceneObject's rotation-only native batch. */
+  /** Five actual local rotations, ready for SceneObject's rotation + scale batch. */
   fun rotations(worldToParent: MistRotation): FloatArray {
     val result = FloatArray(NODE_NAMES.size * 4)
     for (i in lag.indices) {
       val q = rotationForLag(worldToParent.rotate(lag[i]))
       result[i * 4] = q.w; result[i * 4 + 1] = q.x
       result[i * 4 + 2] = q.y; result[i * 4 + 3] = q.z
+    }
+    return result
+  }
+
+  // SDK packed rotation + scale. Each wisp's spring has its own speed and release.
+  // Narrow the plume a little as it lengthens, keeping the root close to its pivot.
+  fun transforms(rotations: FloatArray): FloatArray {
+    val result = FloatArray(lag.size * 7)
+    for (i in lag.indices) {
+      rotations.copyInto(result, i * 7, i * 4, i * 4 + 4)
+      val extension = (length(lag[i]) * (0.26f + 0.025f * i)).coerceAtMost(0.68f)
+      val width = 1f / sqrt(1f + extension)
+      result[i * 7 + 4] = width
+      result[i * 7 + 5] = 1f + extension
+      result[i * 7 + 6] = width
     }
     return result
   }
@@ -2342,7 +2451,7 @@ internal class InfieMistMotion {
     /**
      * Parent-local -Y is the authored hanging axis, not world gravity. Perpendicular lag
      * supplies a stable direction; signed axial lag changes inclination. Pure axial motion
-     * stays hanging (a rotation-only rig cannot stretch or form an upward plume through the core).
+     * stays hanging (stretch follows speed without turning up through the core).
      */
     fun rotationForLag(localLag: Vec3): MistRotation {
       val horizontal = sqrt(localLag.x * localLag.x + localLag.z * localLag.z)

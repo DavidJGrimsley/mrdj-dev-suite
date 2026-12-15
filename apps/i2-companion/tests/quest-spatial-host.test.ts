@@ -121,10 +121,11 @@ test('spatial host gradle patch is idempotent across LF and CRLF and keeps the h
   // Meet Infie's model ships beside, never inside, the WebView-served spatial-panel folder.
   const syncStart = patched.indexOf("tasks.register('syncSpatialHostAssets')");
   const syncTask = patched.slice(syncStart, patched.indexOf('tasks.configureEach', syncStart));
-  assert.match(syncTask, /def infieDir = file\("\$projectRoot\/assets\/infie"\)/);
+  assert.match(patched, /tasks.register\('buildSpatialInfie', Exec\)/);
+  assert.match(syncTask, /inputs.files\(forms\)/);
   assert.match(syncTask, /def infieOut = new File\(spatialPanelOutRoot, "infie"\)/);
-  assert.match(syncTask, /include\("infie-mist\.glb"\)/);
-  assert.match(syncTask, /infie-mist\.glb'\)\.isFile\(\)/);
+  assert.match(syncTask, /from\(forms\)/);
+  assert.match(syncTask, /include\("infie-forms\.glb"\)/);
   assert.doesNotMatch(syncTask, /spatialPanelOut, "infie"/);
   assert.doesNotMatch(syncTask, /homeproof\/index\.html|fontsDir/);
   assert.equal(patched.split("tasks.register('syncSpatialHostAssets')").length, 2);
@@ -354,6 +355,48 @@ test('mist secondary motion preserves supplied assets, authored Idle and phone/l
   assert.match(phoneAssets, /assets\/infie\/infie-mist\.glb/);
 });
 
+test('Quest composite retains one live core, synced rim and unanimated detail pivots', async () => {
+  const { buildInfie } = await import('../tools/quest/build-infie.cjs');
+  const bytes = buildInfie();
+  assert.equal(bytes.readUInt32LE(8), bytes.length);
+  const end = 20 + bytes.readUInt32LE(12);
+  const g = JSON.parse(bytes.toString('utf8', 20, end));
+  const names: string[] = g.nodes.map((node: { name: string }) => node.name);
+  assert.equal(new Set(names).size, names.length);
+  assert.equal(g.animations.length, 1);
+  const [clip] = g.animations;
+  assert.equal(clip.name, 'Idle');
+  const animated = new Map<string, number>();
+  for (const { target, sampler } of clip.channels) {
+    assert.equal(g.accessors[clip.samplers[sampler].input].max[0], 6);
+    const key = names[target.node] + '/' + target.path;
+    assert(!animated.has(key));
+    animated.set(key, sampler);
+    assert(!names[target.node].startsWith('Reveal_'));
+  }
+  for (const [form, count] of Object.entries({ glyph: 89, compile: 64, surge: 1 })) {
+    for (let i = 0; i < count; i++) {
+      const gate = g.nodes[names.indexOf('Reveal_' + form + '_' + i)];
+      assert.deepEqual(gate.scale, [1e-5, 1e-5, 1e-5]);
+    }
+  }
+  assert(animated.has('Compile_Cube_00/translation'));
+  assert(animated.has('RT_Glyph_000/translation'));
+  assert(animated.has('Surge_Arc_01/weights'));
+  assert(animated.has('Infinity_Core/weights'));
+  assert.equal(animated.get('LowerMist/weights'), animated.get('Infinity_Core/weights'));
+  for (let i = 1; i <= 5; i++) {
+    const name = 'Tail_Wisp_' + i;
+    assert(animated.has(name + '/weights'));
+    const p = g.meshes[g.nodes[names.indexOf(name)].mesh].primitives[0];
+    const positions = g.accessors[p.attributes.POSITION];
+    assert(positions.max[1] < 0 && positions.min[1] < -2.6);
+    assert.equal(g.materials[p.material].name, 'GLB_Tail');
+  }
+  const logic = fs.readFileSync('tools/quest/spatialhost/SpatialHostLogic.kt', 'utf8');
+  for (const m of g.materials) assert(logic.includes('Original("' + m.name + '"'));
+});
+
 test('native mist writes the real five GLB nodes after animation using synchronized placement and explicit lifecycle rebasing', () => {
   const activity = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
@@ -407,12 +450,9 @@ test('native mist writes the real five GLB nodes after animation using synchroni
   assert.match(mist, /mistMotion\.rotations\(parent\.inverse\(\)\)/);
   assert.match(
     mist,
-    /setLocalNodeTransformsBatch\(rig\.nodes, rotations, SceneObject\.TRANSFORM_ROTATION\)/
+    /setLocalNodeTransformsBatch\(rig\.nodes, mistMotion\.transforms\(rotations\), mistComponents\)/
   );
-  assert.match(
-    activity,
-    /setLocalNodeTransformsBatch\(rig\.nodes, mistIdentity, SceneObject\.TRANSFORM_ROTATION\)/
-  );
+  assert.match(activity, /setLocalNodeTransformsBatch\(rig\.nodes, mistIdentity, mistComponents\)/);
   assert.doesNotMatch(activity, /TRANSFORM_RESET_UNSPECIFIED/);
   assert.doesNotMatch(mist, /\.materials|setAlbedoColor|setScale|setPosition|setRotationQuat/);
   assert.match(mist, /restoreMist\(rig\)/);
@@ -890,7 +930,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.doesNotMatch(activity, /IsdkGrabbable/);
   assert.doesNotMatch(activity, /file:\/\/\/android_asset/);
   // Meet Infie: a separate, never-hittable, animated 3D Infie.
-  assert.match(logic, /const val INFIE_MODEL_URI = "infie\/infie-mist\.glb"/);
+  assert.match(logic, /const val INFIE_MODEL_URI = "infie\/infie-forms\.glb"/);
   assert.match(activity, /Uri\.parse\(SpatialHostConfig\.INFIE_MODEL_URI\)/);
   assert.match(activity, /hittable = MeshCollision\.NoCollision/);
   assert.match(activity, /Scale\(Vector3\(SpatialHostConfig\.INFIE_SCALE/);

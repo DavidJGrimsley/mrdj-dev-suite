@@ -193,6 +193,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val albedoAttrIdx: Int,
     val emissiveAttrIdx: Int,
     val alphaAttrIdx: Int,
+    var opacity: Float = 1f,
   )
 
   /** Pose queued by the sole Transform writer and synchronized later in this same tick. */
@@ -483,7 +484,17 @@ class SpatialHostActivity : AppSystemActivity() {
   private var mistLastReduced: Boolean? = null
   private var mistLastLog = 0L
   private var mistMissingMatrices = 0
-  private val mistIdentity = FloatArray(20) { if (it % 4 == 0) 1f else 0f }
+  private val mistComponents = SceneObject.TRANSFORM_ROTATION or SceneObject.TRANSFORM_SCALE
+  private val mistIdentity = FloatArray(InfieMistMotion.NODE_NAMES.size * 7) {
+    if (it % 7 in 1..3) 0f else 1f
+  }
+  private class FormRig(val obj: SceneObject, val groups: Map<InfieForm, IntArray>) {
+    val scales = groups.mapValues { FloatArray(it.value.size * 3) }
+  }
+  private var formRig: FormRig? = null
+  private var formsDisabled = false
+  private var appliedLayer = InfieForm.MIST
+  private var appliedProgress = 0f
   private lateinit var meetInfie: MeetInfieState
   private val session = HostSession()
   private val depthNav = DepthNavigator()
@@ -503,7 +514,7 @@ class SpatialHostActivity : AppSystemActivity() {
   /** The layout last applied to the entities, on the system thread. */
   @Volatile private var appliedLayout: HostLayout? = null
   private var infieMaterialsUsable: Boolean? = null
-  private var infieMaterialsTouched = false
+  private var resolvedMaterials: List<ResolvedInfieMaterial>? = null
   private var infieAppliedOpacity = -1f
   private var infieAppliedScale = SpatialHostConfig.INFIE_SCALE
   private var infieAwaitingFadeMaterials = false
@@ -2070,17 +2081,15 @@ class SpatialHostActivity : AppSystemActivity() {
    */
   private fun applyInfieOpacity(opacity: Float): Boolean {
     val clamped = opacity.coerceIn(0f, 1f)
-    if (clamped >= 1f && !infieMaterialsTouched) {
-      infieAppliedOpacity = 1f
-      return true
-    }
-    if (clamped == infieAppliedOpacity && infieMaterialsUsable == true) return true
+    infieAppliedOpacity = clamped
+    val forms = meetInfie.forms
+    if (clamped == 1f && resolvedMaterials == null && forms.layer == InfieForm.MIST) return true
     val materials = infieMaterials() ?: return false
-    var anyMutated = false
     for (entry in materials) {
-      val plan = InfieMaterials.planFade(entry.spec, clamped, infieMaterialsTouched)
+      val opacity = InfieMaterials.opacity(entry.spec, clamped, forms)
+      if (entry.opacity == opacity) continue
+      val plan = InfieMaterials.planFade(entry.spec, opacity, entry.opacity != 1f)
       if (plan !is InfieMaterials.FadePlan.Apply) continue
-      anyMutated = true
       val m = entry.material
       m.setAttribute(
         entry.albedoAttrIdx,
@@ -2099,20 +2108,18 @@ class SpatialHostActivity : AppSystemActivity() {
         m.setBlendMode(if (opaqueAsTranslucent) BlendMode.TRANSLUCENT else BlendMode.OPAQUE)
         m.setDepthWrite(DepthWrite.ENABLE)
       }
+      entry.opacity = opacity
     }
-    if (anyMutated) {
-      infieMaterialsTouched = clamped < 1f
-    }
-    infieAppliedOpacity = clamped
     return true
   }
 
   /**
-   * Resolves Infie's four glTF materials strictly by `SceneMesh.getMaterialName(index)` and
+   * Resolves Infie's glTF materials strictly by `SceneMesh.getMaterialName(index)` and
    * probes the required shader UBO attribute indices once. If any material name or required
    * uniform is missing, returns null so Infie's native GLB materials remain 100% untouched.
    */
   private fun infieMaterials(): List<ResolvedInfieMaterial>? {
+    resolvedMaterials?.let { return it }
     if (infieMaterialsUsable == false) return null
     val infie = infieEntity ?: return null
     val future = systemManager.findSystem<SceneObjectSystem>().getSceneObject(infie) ?: return null
@@ -2160,7 +2167,7 @@ class SpatialHostActivity : AppSystemActivity() {
       probeSummary.add("${spec.name}[a=$albedoIdx,e=$emissiveIdx,$alphaName=$alphaIdx]")
       resolved.add(ResolvedInfieMaterial(material, spec, albedoIdx, emissiveIdx, alphaIdx))
     }
-    val usable = allProbesOk && resolved.size == InfieMaterials.ORIGINALS.size
+    val usable = allProbesOk && names.toSet().containsAll((InfieMaterials.ORIGINALS + InfieMaterials.DETAILS).map { it.name })
     if (infieMaterialsUsable == null) {
       infieMaterialsUsable = usable
       Log.i(
@@ -2169,7 +2176,7 @@ class SpatialHostActivity : AppSystemActivity() {
           "probes=${probeSummary.joinToString(";")} usable=$usable",
       )
     }
-    return if (usable) resolved else null
+    return if (usable) resolved.also { resolvedMaterials = it } else null
   }
 
   private fun updateInfie(viewer: Pose, tracked: Boolean, dtSeconds: Float) {
@@ -2285,6 +2292,60 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
+  /** Resolve after the async GLB load. The reveal children have no animated TRS channels. */
+  private fun updateFormDetails(frame: InfieMotionFrame) {
+    if (formsDisabled) return
+    val forms = meetInfie.forms
+    if (forms.requested == InfieForm.MIST && forms.layer == InfieForm.MIST && appliedLayer == InfieForm.MIST) return
+    try {
+      val rig = formRig ?: run {
+        val entity = infieEntity ?: return
+        val future = systemManager.findSystem<SceneObjectSystem>().getSceneObject(entity) ?: return
+        if (!future.isDone) return
+        val obj = future.getNow(null) ?: return
+        val groups = InfieForm.entries.associateWith { form ->
+          IntArray(form.count) { obj.getNodeIndex(form.node(it)) }
+        }
+        val ids = groups.values.flatMap { it.asList() }
+        check(ids.all { it >= 0 } && ids.distinct().size == ids.size)
+        FormRig(obj, groups).also { formRig = it }
+      }
+      forms.advance(frame.dt, reducedMotion)
+      if (forms.layer == appliedLayer && forms.progress == appliedProgress) return
+      val materialFade = applyInfieOpacity(infieAppliedOpacity)
+      fun write(form: InfieForm) {
+        if (form == InfieForm.MIST) return
+        val nodes = rig.groups.getValue(form)
+        val values = rig.scales.getValue(form)
+        for (i in nodes.indices) {
+          val scale = forms.scale(form, i, materialFade)
+          values.fill(scale, i * 3, i * 3 + 3)
+        }
+        rig.obj.setLocalNodeTransformsBatch(nodes, values, SceneObject.TRANSFORM_SCALE)
+      }
+      if (appliedLayer != forms.layer) write(appliedLayer)
+      write(forms.layer)
+      if (BuildConfig.DEBUG && appliedLayer != forms.layer) {
+        Log.i(TAG, "infie_form layer=${forms.layer} target=${forms.requested}")
+      }
+      appliedLayer = forms.layer
+      appliedProgress = forms.progress
+    } catch (failure: Exception) {
+      formsDisabled = true
+      forms.requestForm(InfieForm.MIST)
+      forms.advance(0f, true)
+      formRig?.let { rig ->
+        for ((form, ids) in rig.groups) if (ids.isNotEmpty()) runCatching {
+          val hidden = rig.scales.getValue(form)
+          hidden.fill(InfieForms.HIDDEN)
+          rig.obj.setLocalNodeTransformsBatch(ids, hidden, SceneObject.TRANSFORM_SCALE)
+        }
+      }
+      runCatching { applyInfieOpacity(infieAppliedOpacity) }
+      Log.w(TAG, "infie_forms_unavailable reason=${failure.javaClass.simpleName}")
+    }
+  }
+
   /** Resolve actual supplied mesh nodes, never replace the GLB or its materials. System thread only. */
   private fun resolveMistRig(): MistRig? {
     mistRig?.let { return it }
@@ -2306,13 +2367,13 @@ class SpatialHostActivity : AppSystemActivity() {
     }
     return MistRig(obj, nodes, parent).also {
       mistRig = it
-      Log.i(TAG, "infie_mist_ready nodes=${nodes.joinToString(",")} parent=$parent rotationOnly=true")
+      Log.i(TAG, "infie_mist_ready nodes=${nodes.joinToString(",")} parent=$parent stretch=true")
     }
   }
 
   private fun restoreMist(rig: MistRig, force: Boolean = false) {
     if (!mistWasBent && !force) return
-    rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, mistIdentity, SceneObject.TRANSFORM_ROTATION)
+    rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, mistIdentity, mistComponents)
     mistWasBent = false
   }
 
@@ -2320,11 +2381,12 @@ class SpatialHostActivity : AppSystemActivity() {
    * Runs after the current placement, SDK animation and TickTransform synchronization.
    * The queued pose and scale now match the rendered entity in this same tick.
    * Parent matrices are live animated mesh-local transforms; child overrides never enter that
-   * parent frame. Neither the ring, parent sway, morph weights nor any material is modified.
+   * parent frame. Form reveals and the trail share this late pass and preserve authored morphs.
    */
   private fun updateMistTrail() {
-    if (mistDisabled) return
     val frame = pendingInfieMotionFrame ?: return
+    updateFormDetails(frame)
+    if (mistDisabled) return
     val rig = try {
       resolveMistRig()
     } catch (failure: Exception) {
@@ -2361,8 +2423,8 @@ class SpatialHostActivity : AppSystemActivity() {
       )
       val rotations = mistMotion.rotations(parent.inverse())
       if (!mistMotion.isAtRest || mistWasBent || changedMotion) {
-        // Four floats per node: qw,qx,qy,qz. Other TRS and animated morph weights stay authored.
-        rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, rotations, SceneObject.TRANSFORM_ROTATION)
+        // Packed qw,qx,qy,qz,sx,sy,sz. Parent animation and wisp morphs remain live.
+        rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, mistMotion.transforms(rotations), mistComponents)
         mistWasBent = !mistMotion.isAtRest
       }
       if (BuildConfig.DEBUG && SystemClock.uptimeMillis() - mistLastLog >= 1000L) {

@@ -1390,6 +1390,91 @@ class SpatialHostLogicTest {
 
   private fun packedMist(q: FloatArray, index: Int = 0) = MistRotation(q[index * 4], q[index * 4 + 1], q[index * 4 + 2], q[index * 4 + 3])
   private fun yawRotation(angle: Float) = MistRotation(cos(angle / 2), 0f, sin(angle / 2), 0f)
+  @Test
+  fun formsFollowAcceptedBeatsBackReplayAndEarlyExit() {
+    val lesson = MeetInfieState(PersistedOnboarding()) {}
+    fun expect(form: InfieForm) = assertEquals(form, lesson.forms.requested)
+    expect(InfieForm.MIST)
+    assertTrue(lesson.next())
+    expect(InfieForm.GLYPH)
+    assertTrue(lesson.next())
+    expect(InfieForm.SURGE)
+    assertFalse(lesson.next())
+    expect(InfieForm.SURGE)
+    assertTrue(lesson.back())
+    expect(InfieForm.GLYPH)
+    assertTrue(lesson.next())
+    lesson.target()
+    assertTrue(lesson.next())
+    expect(InfieForm.COMPILE)
+    assertTrue(lesson.next())
+    expect(InfieForm.MIST)
+    assertTrue(lesson.complete())
+    lesson.forms.requestForm(InfieForm.SURGE)
+    assertTrue(lesson.startReplay())
+    expect(InfieForm.MIST)
+    assertTrue(lesson.next())
+    assertTrue(lesson.skip())
+    expect(InfieForm.MIST)
+  }
+
+  @Test
+  fun independentRequestsReverseFromLivePoseAndComposeWithHostOpacity() {
+    val forms = InfieForms()
+    forms.requestForm(InfieForm.GLYPH)
+    forms.advance(0.23f, false)
+    val halfway = forms.progress
+    assertTrue(forms.scale(InfieForm.GLYPH, 0) > forms.scale(InfieForm.GLYPH, 31))
+    forms.requestForm(InfieForm.GLYPH)
+    forms.advance(0f, false)
+    assertEquals(halfway, forms.progress, 0f)
+    forms.requestForm(InfieForm.SURGE)
+    forms.advance(0.1f, false)
+    assertEquals(InfieForm.GLYPH, forms.layer)
+    assertTrue(forms.progress < halfway)
+    forms.requestForm(InfieForm.GLYPH)
+    forms.advance(0.1f, false)
+    assertEquals(halfway, forms.progress, 1e-5f)
+    forms.requestForm(InfieForm.COMPILE)
+    forms.advance(0.23f, false)
+    assertEquals(0f, forms.progress, 1e-5f)
+    assertEquals(1f, forms.weight(InfieForm.MIST), 1e-5f)
+    forms.advance(0.46f, false)
+    assertEquals(1f, forms.weight(InfieForm.COMPILE), 1e-5f)
+    val core = InfieMaterials.specByName("GLB_Core")!!
+    val eyes = InfieMaterials.specByName("GLB_Eyes")!!
+    assertEquals(0.15f, InfieMaterials.opacity(core, 0.5f, forms), 1e-5f)
+    assertEquals(0.5f, InfieMaterials.opacity(eyes, 0.5f, forms), 0f)
+    forms.requestForm(InfieForm.SURGE)
+    forms.advance(0.69f, false)
+    assertEquals(0.5f, forms.scale(InfieForm.SURGE, 0, materialFade = false), 1e-5f)
+    forms.advance(0f, true)
+    assertEquals(1f, forms.weight(InfieForm.SURGE), 0f)
+    assertEquals(1f, InfieMaterials.opacity(core, 1f, forms), 0f)
+    val spark = InfieMaterials.specByName("RT_Surge_Spark")!!
+    assertEquals(0.34f, InfieMaterials.albedoFactor(spark, 0.5f)[3], 1e-5f)
+  }
+
+  @Test
+  fun plumeStretchesEvenOnAxialMotionThenSettlesAndRestoresScaleInCalm() {
+    val motion = InfieMistMotion()
+    fun packed() = motion.transforms(motion.rotations(MistRotation.IDENTITY))
+    val rest = packed()
+    for (i in 0..90) motion.step(Vec3(0f, i / 45f, 0f), 1f / 90f, mistFrame(), false)
+    val moving = packed()
+    assertEquals(35, moving.size)
+    assertTrue(moving[5] in 1.45f..1.68f && moving[4] < 1f)
+    assertTrue(moving[33] > moving[5])
+    motion.step(Vec3(0f, 2f, 0f), 1f / 90f, mistFrame(), false)
+    assertTrue(packed()[5] > 1.4f)
+    repeat(180) { motion.step(Vec3(0f, 2f, 0f), 1f / 90f, mistFrame(), false) }
+    assertTrue(rest.contentEquals(packed()))
+    motion.step(Vec3(0.1f, 2f, 0f), 0.1f, mistFrame(), false)
+    assertTrue(packed()[5] > 1f)
+    motion.step(Vec3(0.1f, 2f, 0f), 0.1f, mistFrame(), true)
+    assertTrue(rest.contentEquals(packed()))
+  }
+
   private fun mistFrame(epoch: Long = 0, yaw: Float = 0f, tracked: Boolean = true) =
     InfieMistMotion.Frame(epoch, HorizontalDir(sin(yaw), cos(yaw)), tracked)
   private fun mistAngle(q: MistRotation) = 2f * kotlin.math.acos(q.w.coerceIn(-1f, 1f))
