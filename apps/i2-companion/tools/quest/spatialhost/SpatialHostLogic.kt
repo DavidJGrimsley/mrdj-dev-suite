@@ -852,13 +852,18 @@ internal class InfieForms {
   var progress = 0f
     private set
 
+  var calm = false
+    private set
+
   fun requestForm(form: InfieForm) { requested = form }
 
   fun advance(dt: Float, reduced: Boolean) {
     val target = requested
+    calm = reduced
     if (reduced) {
-      layer = target
-      progress = if (target == InfieForm.MIST) 0f else 1f
+      // Retain the request so Motion can reveal the current beat again.
+      layer = InfieForm.MIST
+      progress = 0f
       return
     }
     if (!dt.isFinite() || dt <= 0f) return
@@ -875,7 +880,7 @@ internal class InfieForms {
     if (target != InfieForm.MIST) progress = minOf(1f, progress + step)
   }
 
-  fun weight(form: InfieForm): Float = when (form) {
+  fun weight(form: InfieForm): Float = if (calm) 0f else when (form) {
     InfieForm.MIST -> 1f - ease(progress)
     layer -> ease(progress)
     else -> 0f
@@ -2239,6 +2244,14 @@ internal object InfieMaterials {
     Original("GLB_Tail", 0.026f, 0.658f, 0.521f, 0.0156f, 0.3948f, 0.3126f, translucent = true),
   )
   val DETAILS = listOf(
+    Original("FX_Mist", 0.16f, 0.83f, 0.76f, 0.12f, 0.69f, 0.66f, true),
+    Original("FX_Mist_Smoke", 0.16f, 0.83f, 0.76f, 0.12f, 0.69f, 0.66f, true),
+    Original("FX_Glyph", 0.34f, 0.94f, 0.82f, 0.28f, 0.88f, 0.76f, true),
+    Original("FX_Glyph_Smoke", 0.34f, 0.94f, 0.82f, 0.28f, 0.88f, 0.76f, true),
+    Original("FX_Surge", 0.47f, 0.93f, 1f, 0.46f, 0.94f, 1f, true),
+    Original("FX_Surge_Smoke", 0.47f, 0.93f, 1f, 0.46f, 0.94f, 1f, true),
+    Original("FX_Compile", 0.13f, 0.92f, 0.85f, 0.12f, 0.84f, 0.80f, true),
+    Original("FX_Compile_Smoke", 0.58f, 0.96f, 1f, 0.55f, 0.91f, 1f, true),
     Original("GLB_Rim", 0.026f, 0.658f, 0.521f, 0.0156f, 0.3948f, 0.3126f, true),
     Original("RT_Glyph", 0.30f, 0.95f, 0.82f, 0.31579f, 1f, 0.86316f, false),
     Original("RT_Compile_Cube", 0.01f, 0.50f, 0.42f, 0.009f, 0.45f, 0.378f, false),
@@ -2251,6 +2264,11 @@ internal object InfieMaterials {
   private val BY_NAME = (ORIGINALS + DETAILS).associateBy { it.name }
 
   fun opacity(spec: Original, host: Float, forms: InfieForms): Float = host * when {
+    forms.calm && (spec.name == "GLB_Rim" || spec.name == "GLB_Tail") -> 0f
+    spec.name == "FX_Mist" || spec.name == "FX_Mist_Smoke" -> forms.weight(InfieForm.MIST)
+    spec.name == "FX_Glyph" || spec.name == "FX_Glyph_Smoke" -> forms.weight(InfieForm.GLYPH)
+    spec.name == "FX_Surge" || spec.name == "FX_Surge_Smoke" -> forms.weight(InfieForm.SURGE)
+    spec.name == "FX_Compile" || spec.name == "FX_Compile_Smoke" -> forms.weight(InfieForm.COMPILE)
     spec.name.startsWith("RT_Surge_") -> forms.weight(InfieForm.SURGE)
     // Compile's authored translucent underlay. Wait until the voxels have formed.
     spec.name == "GLB_Core" || spec.name == "GLB_Silver" ->
@@ -2333,8 +2351,8 @@ internal data class MistRotation(val w: Float, val x: Float, val y: Float, val z
 }
 
 /**
- * Secondary motion for the supplied GLB's five identity-rest Tail_Wisp mesh nodes.
- * Their morph weights and their animated Tail_Control parent remain authored.
+ * Secondary motion for a shared skinned trail under the animated tail pivot.
+ * The original wisp morphs and animated Tail_Control parent remain authored.
  *
  * The input is the rendered attachment's world position, with the active dt that placed
  * it. Staggered, exact critically damped responses lag opposite its measured velocity.
@@ -2346,8 +2364,11 @@ internal class InfieMistMotion {
 
   private var previousPosition: Vec3? = null
   private var previousFrame: Frame? = null
-  private val lag = Array(NODE_NAMES.size) { ZERO }
-  private val rate = Array(NODE_NAMES.size) { ZERO }
+  private val lag = Array(5) { ZERO }
+  private val rate = Array(lag.size) { ZERO }
+  private val offsets = FloatArray(NODE_NAMES.size * 3)
+  private var phase = 0f
+  private var calm = false
   var speedMps = 0f
     private set
   val isAtRest: Boolean get() = lag.all { it == ZERO } && rate.all { it == ZERO }
@@ -2356,11 +2377,13 @@ internal class InfieMistMotion {
   fun reset() {
     previousPosition = null
     previousFrame = null
+    phase = 0f
     speedMps = 0f
     for (i in lag.indices) { lag[i] = ZERO; rate[i] = ZERO }
   }
 
   fun step(position: Vec3, dtSeconds: Float, frame: Frame, reducedMotion: Boolean, resetSample: Boolean = false) {
+    calm = reducedMotion
     val old = previousFrame
     val reframe = old != null && old.placementEpoch != frame.placementEpoch
     if (reframe) {
@@ -2390,10 +2413,11 @@ internal class InfieMistMotion {
     val speed = length(velocity)
     // More than the designed flight plus animation can produce: discard a tracking/layout jump.
     if (!speed.isFinite() || speed > DISCONTINUITY_SPEED_MPS) return
+    phase = (phase + dt * 1.0471976f) % 12.566371f
     speedMps = speed
     val target = if (speed < IDLE_DEADBAND_MPS) ZERO else Vec3(-velocity.x, -velocity.y, -velocity.z)
     for (i in lag.indices) {
-      val omega = 14f - i
+      val omega = 9f - 1.15f * i
       val decay = kotlin.math.exp(-omega * dt)
       fun axis(value: Float, derivative: Float, goal: Float): Pair<Float, Float> {
         val change = value - goal
@@ -2412,35 +2436,49 @@ internal class InfieMistMotion {
     }
   }
 
-  /** Five actual local rotations, ready for SceneObject's rotation + scale batch. */
-  fun rotations(worldToParent: MistRotation): FloatArray {
-    val result = FloatArray(NODE_NAMES.size * 4)
-    for (i in lag.indices) {
-      val q = rotationForLag(worldToParent.rotate(lag[i]))
-      result[i * 4] = q.w; result[i * 4 + 1] = q.x
-      result[i * 4 + 2] = q.y; result[i * 4 + 3] = q.z
+  /**
+   * The five damped directions describe tangents down one plume. Integrate the
+   * tangents along its length, pinning the neck and letting the tip follow last.
+   * Each skin joint translates from its rest position in Tail_Control space.
+   * All form decorations use the same weights, including between joints.
+   */
+  fun translations(worldToParent: MistRotation): FloatArray {
+    if (calm) return offsets.apply { fill(0f) }
+    val directions = Array(lag.size) { i ->
+      rotationForLag(worldToParent.rotate(lag[i])).rotate(Vec3(0f, -1f, 0f))
     }
-    return result
-  }
-
-  // SDK packed rotation + scale. Each wisp's spring has its own speed and release.
-  // Narrow the plume a little as it lengthens, keeping the root close to its pivot.
-  fun transforms(rotations: FloatArray): FloatArray {
-    val result = FloatArray(lag.size * 7)
-    for (i in lag.indices) {
-      rotations.copyInto(result, i * 7, i * 4, i * 4 + 4)
-      val extension = (length(lag[i]) * (0.26f + 0.025f * i)).coerceAtMost(0.68f)
-      val width = 1f / sqrt(1f + extension)
-      result[i * 7 + 4] = width
-      result[i * 7 + 5] = 1f + extension
-      result[i * 7 + 6] = width
+    val spacing = LENGTH / SEGMENTS
+    var x = 0f
+    var y = 0f
+    var z = 0f
+    for (i in 1..SEGMENTS) {
+      val t = i.toFloat() / SEGMENTS
+      val sample = (i - 0.5f) * lag.lastIndex / SEGMENTS
+      val j = sample.toInt()
+      val mix = sample - j
+      val a = directions[j]
+      val b = directions[j + 1]
+      val speed = length(lag[j]) * (1f - mix) + length(lag[j + 1]) * mix
+      val bend = minOf(1f, t * 1.65f)
+      val stretch = minOf(0.42f, speed * 0.22f) * bend
+      x += spacing * (a.x + (b.x - a.x) * mix) * bend * (1f + stretch)
+      z += spacing * (a.z + (b.z - a.z) * mix) * bend * (1f + stretch)
+      y += spacing * ((1f + a.y + (b.y - a.y) * mix) * bend - stretch)
+      // Two slow travelling waves, in quadrature across the depth of the smoke.
+      val wave = 9.4f * t - phase
+      val envelope = t * t * (3f - 2f * t)
+      offsets[i * 3] = x + envelope * (0.39f * sin(wave) + 0.095f * sin(15f * t - 1.5f * phase))
+      offsets[i * 3 + 1] = y + 0.055f * envelope * cos(wave)
+      offsets[i * 3 + 2] = z + 0.18f * envelope * cos(wave)
     }
-    return result
+    return offsets
   }
 
   companion object {
+    const val SEGMENTS = 16
+    const val LENGTH = 2.8f
     const val PARENT_NAME = "Tail_Control"
-    val NODE_NAMES = listOf("Tail_Wisp_1", "Tail_Wisp_2", "Tail_Wisp_3", "Tail_Wisp_4", "Tail_Wisp_5")
+    val NODE_NAMES = List(SEGMENTS + 1) { "Smoke_$it" }
     // Measured full Idle pivot <=0.0121m/s, plus host bob <=0.0063m/s at the original scale.
     const val IDLE_DEADBAND_MPS = 0.04f
     const val DISCONTINUITY_SPEED_MPS = 3.5f

@@ -393,11 +393,57 @@ test('Quest composite retains one live core, synced rim and unanimated detail pi
     assert(positions.max[1] < 0 && positions.min[1] < -2.6);
     assert.equal(g.materials[p.material].name, 'GLB_Tail');
   }
+  assert.equal(g.skins.length, 1);
+  const [skin] = g.skins;
+  assert.equal(names[skin.skeleton], 'Tail_Control');
+  assert.deepEqual(skin.joints, g.nodes[skin.skeleton].children);
+  assert.deepEqual(
+    skin.joints.map((id: number) => names[id]),
+    Array.from({ length: 17 }, (_, i) => 'Smoke_' + i)
+  );
+  for (const style of ['Mist', 'Glyph', 'Surge', 'Compile']) {
+    const aura = style + '_Aura';
+    assert.equal(animated.get(aura + '/weights'), animated.get('Infinity_Core/weights'));
+    const material = g.meshes[g.nodes[names.indexOf(aura)].mesh].primitives[0].material;
+    assert.equal(g.materials[material].name, 'FX_' + style);
+    assert.equal(
+      g.materials[material].pbrMetallicRoughness.baseColorFactor[3],
+      style === 'Mist' ? 1 : 0
+    );
+    const trail = g.nodes[names.indexOf(style + '_Trail')];
+    // Quest skips the aura and draws broken triangles on the smoke if
+    // a morph-only and a skinned primitive share this material.
+    const trailMaterial = g.meshes[trail.mesh].primitives[0].material;
+    assert.notEqual(trailMaterial, material);
+    assert.equal(g.materials[trailMaterial].name, 'FX_' + style + '_Smoke');
+    assert.equal(
+      g.materials[trailMaterial].pbrMetallicRoughness.baseColorFactor[3],
+      style === 'Mist' ? 1 : 0
+    );
+    assert.equal(trail.skin, 0);
+  }
+  const bound = g.nodes.filter((n: { skin?: number }) => n.skin === 0);
+  assert.equal(bound.length, 9);
+  for (const node of bound) {
+    assert(g.scenes[0].nodes.includes(names.indexOf(node.name)));
+    const [{ attributes }] = g.meshes[node.mesh].primitives;
+    const count = g.accessors[attributes.POSITION].count;
+    for (const key of ['JOINTS_0', 'WEIGHTS_0']) {
+      assert.equal(g.accessors[attributes[key]].count, count);
+      assert.equal(g.accessors[attributes[key]].type, 'VEC4');
+    }
+    const weights = g.accessors[attributes.WEIGHTS_0];
+    const start =
+      end + 8 + g.bufferViews[weights.bufferView].byteOffset + (weights.byteOffset ?? 0);
+    const values = new Float32Array(bytes.buffer, bytes.byteOffset + start, 4 * count);
+    for (let i = 0; i < values.length; i += 4)
+      assert(Math.abs(values[i] + values[i + 1] - 1) < 1e-6);
+  }
   const logic = fs.readFileSync('tools/quest/spatialhost/SpatialHostLogic.kt', 'utf8');
   for (const m of g.materials) assert(logic.includes('Original("' + m.name + '"'));
 });
 
-test('native mist writes the real five GLB nodes after animation using synchronized placement and explicit lifecycle rebasing', () => {
+test('native mist writes the smoke joints after animation using synchronized placement and explicit lifecycle rebasing', () => {
   const activity = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
     'utf8'
@@ -447,18 +493,15 @@ test('native mist writes the real five GLB nodes after animation using synchroni
   assert.match(mist, /frame\.pose\.t \+ frame\.pose\.q \* \(parentPose\.t \* frame\.scale\)/);
   assert.match(mist, /frame\.pose\.q \* parentPose\.q/);
   assert.match(mist, /mistMotion\.step\(/);
-  assert.match(mist, /mistMotion\.rotations\(parent\.inverse\(\)\)/);
-  assert.match(
-    mist,
-    /setLocalNodeTransformsBatch\(rig\.nodes, mistMotion\.transforms\(rotations\), mistComponents\)/
-  );
+  assert.match(mist, /mistMotion\.translations\(parent\.inverse\(\)\)/);
+  assert.match(mist, /setLocalNodeTransformsBatch\(rig\.nodes, offsets, mistComponents\)/);
   assert.match(activity, /setLocalNodeTransformsBatch\(rig\.nodes, mistIdentity, mistComponents\)/);
   assert.doesNotMatch(activity, /TRANSFORM_RESET_UNSPECIFIED/);
   assert.doesNotMatch(mist, /\.materials|setAlbedoColor|setScale|setPosition|setRotationQuat/);
   assert.match(mist, /restoreMist\(rig\)/);
   assert.match(mist, /matrix == null\) \{[\s\S]*?mistMotion\.reset\(\)\s+restoreMist\(rig\)/);
   assert.match(mist, /infie_mist_unavailable/);
-  assert.match(mist, /readBackErrorDeg=/);
+  assert.match(mist, /tipOffset=/);
   assert.match(logic, /const val TUTORIAL_ENTRANCE_MAX_S = 15f/);
   const css = fs.readFileSync(
     path.join(process.cwd(), '../i2-ide-prototype/src/spatial/panel.css'),

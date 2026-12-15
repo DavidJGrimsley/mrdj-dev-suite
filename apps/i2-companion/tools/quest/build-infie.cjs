@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const { addEffects } = require('./infie-effects.cjs');
 
 function readGlb(file) {
   const data = fs.readFileSync(path.join(__dirname, '../../assets/infie', file));
@@ -69,19 +70,13 @@ function shapeWisps({ gltf, floats }) {
 
 // A separate, smooth opacity field prevents stretched streaks at the attachment.
 // RGBA8 with unfiltered scanlines; no external image tools in the Android build.
-function rimMaterial(g, addView) {
+function opacityTexture(g, addView, name, size, opacity) {
   const { crc32, deflateSync } = require('node:zlib');
-  const size = 128;
   const stride = 1 + 4 * size;
   const pixels = Buffer.alloc(stride * size);
   for (let y = 0; y < size; y++) {
-    const v = y / (size - 1);
     for (let x = 0; x < size; x++) {
-      const u = (2 * x) / (size - 1) - 1;
-      const center = Math.exp(-8 * u * u);
-      const falloff = smooth(v * 1.65) * smooth((1 - v) * 5);
-      const flow = 1 + 0.12 * Math.sin(19 * u + 6 * v) + 0.1 * Math.cos(33 * u - 9 * v);
-      const alpha = (0.09 + 0.11 * center) * smooth((1 - Math.abs(u)) * 3) * falloff * flow;
+      const alpha = opacity(x / (size - 1), y / (size - 1));
       pixels.set([255, 255, 255, Math.round(255 * alpha)], y * stride + 1 + x * 4);
     }
   }
@@ -103,17 +98,32 @@ function rimMaterial(g, addView) {
     chunk('IDAT', deflateSync(pixels)),
     chunk('IEND', Buffer.alloc(0)),
   ]);
-  const source =
-    g.images.push({ name: 'RimOpacity', mimeType: 'image/png', bufferView: addView(png) }) - 1;
+  const source = g.images.push({ name, mimeType: 'image/png', bufferView: addView(png) }) - 1;
+  return g.textures.push({ source }) - 1;
+}
+
+function rimMaterial(g, addView) {
   const material = structuredClone(g.materials.find((m) => m.name === 'GLB_Tail'));
   material.name = 'GLB_Rim';
-  material.pbrMetallicRoughness.baseColorTexture.index = g.textures.push({ source }) - 1;
+  material.pbrMetallicRoughness.baseColorTexture.index = opacityTexture(
+    g,
+    addView,
+    'RimOpacity',
+    128,
+    (x, v) => {
+      const u = 2 * x - 1;
+      const center = Math.exp(-8 * u * u);
+      const falloff = smooth(v * 1.65) * smooth((1 - v) * 5);
+      const flow = 1 + 0.12 * Math.sin(19 * u + 6 * v) + 0.1 * Math.cos(33 * u - 9 * v);
+      return (0.09 + 0.11 * center) * smooth((1 - Math.abs(u)) * 3) * falloff * flow;
+    }
+  );
   return g.materials.push(material) - 1;
 }
 
 // The lower envelope of the actual core, with its three morph deltas and timing.
 // Two curved, intersecting veils hug the underside and feed the moving plumes.
-function addRim({ gltf: g, floats }, addView) {
+function addRim({ gltf: g, floats }, addView, accessor) {
   const core = g.nodes.findIndex((n) => n.name === 'Infinity_Core');
   const mesh = g.meshes[g.nodes[core].mesh];
   const p = mesh.primitives[0];
@@ -152,18 +162,6 @@ function addRim({ gltf: g, floats }, addView) {
         if (row && col) indices.push(k - rows - 2, k - 1, k, k, k - rows - 1, k - rows - 2);
       }
     }
-  }
-  function accessor(data, type) {
-    const index = type === 'SCALAR';
-    const values = index ? new Uint16Array(data) : new Float32Array(data);
-    const a = {
-      bufferView: addView(Buffer.from(values.buffer)),
-      componentType: index ? 5123 : 5126,
-      type,
-      count: data.length / (index ? 1 : type === 'VEC2' ? 2 : 3),
-    };
-    if (type === 'VEC3') bounds(a, values);
-    return g.accessors.push(a) - 1;
   }
   // Low-pass the sampled polygon edges, including all animated offsets.
   for (const coords of [positions, ...keys]) {
@@ -307,9 +305,29 @@ function buildInfie() {
     size += bytes.length + pad.length;
     return id;
   }
+  function accessor(data, type) {
+    const integer = type === 'SCALAR' || type === 'JOINTS';
+    const values =
+      type === 'JOINTS'
+        ? new Uint8Array(data)
+        : integer
+          ? new Uint16Array(data)
+          : new Float32Array(data);
+    const a = {
+      bufferView: addView(Buffer.from(values.buffer)),
+      componentType: type === 'JOINTS' ? 5121 : integer ? 5123 : 5126,
+      type: type === 'JOINTS' ? 'VEC4' : type,
+      count: data.length / { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, JOINTS: 4, MAT4: 16 }[type],
+    };
+    if (type === 'VEC3') bounds(a, values);
+    return g.accessors.push(a) - 1;
+  }
   shapeWisps(mist);
-  addRim(mist, addView);
+  addRim(mist, addView, accessor);
   for (const form of ['glyph', 'compile', 'surge']) appendDetails(g, addView, form);
+  addEffects(mist, accessor, (name, size, opacity) =>
+    opacityTexture(g, addView, name, size, opacity)
+  );
   g.buffers[0].byteLength = size;
   const json = Buffer.from(JSON.stringify(g));
   const space = Buffer.alloc(-json.length & 3, 32);

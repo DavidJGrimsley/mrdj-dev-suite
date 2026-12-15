@@ -11,8 +11,8 @@ Call `meetInfie.forms.requestForm(InfieForm.SURGE)` on the host to request any o
 pass advances the reveal on active time. Repeated requests leave the clock alone.
 Retargeting retracts the active details to Mist, or reverses them immediately if
 the current layer is requested again. Each full leg takes 460 ms. Calm mode
-applies the destination on the next active frame. No level or form is persisted
-by this API.
+shows the teal loop, silver lines and eyes alone. It remembers the requested
+form in memory and reveals it when Motion returns.
 
 | Quest step | Form |
 | --- | --- |
@@ -37,11 +37,24 @@ under the core. It omits the transparent shells and secondary tail streamers.
 The normal reveal expands the electrical detail slightly while varying its
 intensity. A scale reveal is used when the material probes fail.
 
+The build also runs `infie-effects.cjs`. It samples the original loop and its
+shape keys for the four auras. A small shared texture supplies diffuse light,
+threads, sparks and stars. Each aura shares its form's fade with a trail mesh.
+Give them separate materials. On the Quest 3S, sharing one between a morph-only
+halo and a skinned trail caused a missing storage buffer warning, an invisible
+halo and a jagged trail.
+Mist has soft curling light, Glyph has etched marks, Surge connects stars with
+filaments and Compile sends packets and angle brackets down the smoke. The
+existing reveal weights also blend these layers. Before material resolution,
+the GLB defaults to Mist. If shader probes fail, the host leaves those default
+materials intact, so the individual auras and bare Calm appearance require a
+successful probe.
+
 The eyes remain visible throughout a form change. The shared loop dims to
 the authored 30% under the assembled Compile cubes. Depth and entrance opacity
 multiply the form opacity. Material names and shader uniforms are checked
 before use. A failed detail rig logs `infie_forms_unavailable` and attempts
-to restore Mist. Keep the original five source assets unchanged when rebuilding.
+to restore Mist. Keep the original four form exports unchanged when rebuilding.
 
 ## Entrance and trail
 
@@ -55,10 +68,10 @@ error path which can wait another 5 s at the landing spot. Replay retains its 8 
 glide/swirl/orbit. The idle bob eases in with continuous position and velocity, then
 keeps the existing 6 mm, 6 s cycle on active time.
 
-The mist uses the five original `Tail_Wisp_*` mesh nodes. They have identity local
-TRS and animated morph weights under an animated `Tail_Control` parent. Runtime
-rotation and scale writes preserve the parent's sway, morph animation, opacity
-texture and entity scale. The build narrows the upper wisp vertices across all
+A single skin binds the five original `Tail_Wisp_*` meshes and the four trail
+meshes to 17 sibling joints under the animated `Tail_Control` parent. Vertices
+interpolate between adjacent joints by height. The wisp morphs and the parent's
+sway remain live. The build narrows the upper wisp vertices across all
 shape keys, softens their endpoints with a UV falloff and adds a curl at the tips.
 A separate pair of translucent surfaces follows the core's lower edge and shares
 its morph timing. Their opacity peaks under the crossing and tapers outward.
@@ -79,15 +92,16 @@ Session 11's NORMAL mist registration and inverted dependencies caused the obser
 orders, check the sorted SDK systems, and reproduce the exact old exception. The
 Activity logs `activity_post_resume_complete` only after `super.onPostResume` returns.
 
-Measured world velocity at the actual tail attachment drives staggered critically
-damped lag. The current entity and animated-parent rotations convert that world lag
-into each wisp's local frame. Ordinary near/far entrance speeds produce different
-inclinations, capped at 40°. Axial motion stretches the plumes without flipping
-them through the core. Each wisp can lengthen by up to 68% and narrows as it
-stretches. Each batch packs qw, qx, qy, qz, sx, sy, sz for each node.
+Measured world velocity at the attachment drives five staggered, critically
+damped responses. The current entity and parent rotations convert the resulting
+lag into local directions, capped at 40°. Integrating those directions down
+the plume lets the root lead and the tip catch up gradually. Stretch increases
+toward the tip, capped at 42% per segment. Two slow travelling waves carry
+bends down the length and through depth. A single batch writes local x, y and z
+translations for the 17 joints, starting with a fixed root.
 
 The full authored Idle attachment speed plus host bob is below the 0.04 m/s deadband.
-After motion, the wisps settle to exact identity and native writes stop. Resume,
+When travel stops, the lag settles and the slow waves continue. Resume,
 replay, tracking changes, reduced-motion transitions, sign-in reaim, recenter and
 landing recovery invalidate the velocity sample. Layout frame changes rotate retained
 world lag; teleports are discarded instead of becoming full-strength impulses.
@@ -115,8 +129,8 @@ exit, Calm mid-reveal, replay and Home-to-Project. Check the loops for trail
 intrusion, look for seams at the lower rim and watch the tips stretch and
 settle on turns. Verify frame time with all retained Idle tracks running,
 including while details are scaled down. Collect debug `infie_form`, `infie_mist_ready`, `infie_mist_motion` (speed,
-inclination, rest state and native matrix read-back error), and any
-`infie_mist_unavailable` lines. Observe the actual translucent tips trailing on both
+lag rest state and submitted tip offset), and any
+`infie_mist_unavailable` lines. On Quest, the joint matrix query returned the authored position even while the rendered tail was moving. Observe the actual translucent tips trailing on both
 sides of a turn, responding differently to speed, reversing after a short lag and
 settling without a pop. Check pause/resume, recenter mid-flight, immediate Replay,
 Calm/Motion transitions and Home controls with controller ray and direct hand poke.

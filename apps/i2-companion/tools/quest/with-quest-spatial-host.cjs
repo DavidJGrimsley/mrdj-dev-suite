@@ -32,6 +32,7 @@ tasks.register('buildSpatialInfie', Exec) {
     def script = file("$projectRoot/tools/quest/build-infie.cjs")
     def model = file("$buildDir/generated/infie/infie-forms.glb")
     inputs.file(script)
+    inputs.file(file("$projectRoot/tools/quest/infie-effects.cjs"))
     inputs.dir(file("$projectRoot/assets/infie"))
     outputs.file(model)
     doFirst { model.parentFile.mkdirs() }

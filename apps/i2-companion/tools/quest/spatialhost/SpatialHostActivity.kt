@@ -193,7 +193,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val albedoAttrIdx: Int,
     val emissiveAttrIdx: Int,
     val alphaAttrIdx: Int,
-    var opacity: Float = 1f,
+    var opacity: Float = if (spec.name.startsWith("FX_")) -1f else 1f,
   )
 
   /** Pose queued by the sole Transform writer and synchronized later in this same tick. */
@@ -484,10 +484,8 @@ class SpatialHostActivity : AppSystemActivity() {
   private var mistLastReduced: Boolean? = null
   private var mistLastLog = 0L
   private var mistMissingMatrices = 0
-  private val mistComponents = SceneObject.TRANSFORM_ROTATION or SceneObject.TRANSFORM_SCALE
-  private val mistIdentity = FloatArray(InfieMistMotion.NODE_NAMES.size * 7) {
-    if (it % 7 in 1..3) 0f else 1f
-  }
+  private val mistComponents = SceneObject.TRANSFORM_TRANSLATION
+  private val mistIdentity = FloatArray(InfieMistMotion.NODE_NAMES.size * 3)
   private class FormRig(val obj: SceneObject, val groups: Map<InfieForm, IntArray>) {
     val scales = groups.mapValues { FloatArray(it.value.size * 3) }
   }
@@ -495,6 +493,7 @@ class SpatialHostActivity : AppSystemActivity() {
   private var formsDisabled = false
   private var appliedLayer = InfieForm.MIST
   private var appliedProgress = 0f
+  private var appliedCalm = false
   private lateinit var meetInfie: MeetInfieState
   private val session = HostSession()
   private val depthNav = DepthNavigator()
@@ -2074,8 +2073,8 @@ class SpatialHostActivity : AppSystemActivity() {
    * and `alphaParams` / `minAlphaAlphaCutoff` for OPAQUE materials) so `albedoSampler`
    * (`Infie_MistOpacity.png` on `GLB_Tail`) is NEVER replaced or destroyed.
    *
-   * Zero-touch steady state: when materials were never mutated and opacity is 1 (reduced
-   * motion, replay, or after restoration), zero material setters are called.
+   * Zero-touch steady state: when materials were never mutated and opacity is 1
+   * in ordinary Mist, zero material setters are called.
    * `GLB_Tail` is already glTF BLEND so its blend, depth-write, sort, and render order are
    * never altered. Runs strictly on the Spatial SDK system thread.
    */
@@ -2083,7 +2082,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val clamped = opacity.coerceIn(0f, 1f)
     infieAppliedOpacity = clamped
     val forms = meetInfie.forms
-    if (clamped == 1f && resolvedMaterials == null && forms.layer == InfieForm.MIST) return true
+    if (clamped == 1f && resolvedMaterials == null && forms.layer == InfieForm.MIST && !forms.calm) return true
     val materials = infieMaterials() ?: return false
     for (entry in materials) {
       val opacity = InfieMaterials.opacity(entry.spec, clamped, forms)
@@ -2296,7 +2295,7 @@ class SpatialHostActivity : AppSystemActivity() {
   private fun updateFormDetails(frame: InfieMotionFrame) {
     if (formsDisabled) return
     val forms = meetInfie.forms
-    if (forms.requested == InfieForm.MIST && forms.layer == InfieForm.MIST && appliedLayer == InfieForm.MIST) return
+    if (forms.requested == appliedLayer && appliedLayer == InfieForm.MIST && appliedCalm == reducedMotion) return
     try {
       val rig = formRig ?: run {
         val entity = infieEntity ?: return
@@ -2311,7 +2310,7 @@ class SpatialHostActivity : AppSystemActivity() {
         FormRig(obj, groups).also { formRig = it }
       }
       forms.advance(frame.dt, reducedMotion)
-      if (forms.layer == appliedLayer && forms.progress == appliedProgress) return
+      if (forms.layer == appliedLayer && forms.progress == appliedProgress && forms.calm == appliedCalm) return
       val materialFade = applyInfieOpacity(infieAppliedOpacity)
       fun write(form: InfieForm) {
         if (form == InfieForm.MIST) return
@@ -2330,6 +2329,7 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       appliedLayer = forms.layer
       appliedProgress = forms.progress
+      appliedCalm = forms.calm
     } catch (failure: Exception) {
       formsDisabled = true
       forms.requestForm(InfieForm.MIST)
@@ -2346,7 +2346,7 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
-  /** Resolve actual supplied mesh nodes, never replace the GLB or its materials. System thread only. */
+  /** Resolve the smoke joints, never replace the GLB or its materials. System thread only. */
   private fun resolveMistRig(): MistRig? {
     mistRig?.let { return it }
     val infie = infieEntity ?: return null
@@ -2421,20 +2421,18 @@ class SpatialHostActivity : AppSystemActivity() {
         Vec3(attachment.x, attachment.y, attachment.z), frame.dt, frame.placement,
         reduced, resetSample = mistResetSample.getAndSet(false),
       )
-      val rotations = mistMotion.rotations(parent.inverse())
-      if (!mistMotion.isAtRest || mistWasBent || changedMotion) {
-        // Packed qw,qx,qy,qz,sx,sy,sz. Parent animation and wisp morphs remain live.
-        rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, mistMotion.transforms(rotations), mistComponents)
-        mistWasBent = !mistMotion.isAtRest
+      val offsets = mistMotion.translations(parent.inverse())
+      if (!reduced || changedMotion || mistWasBent) {
+        rig.sceneObject.setLocalNodeTransformsBatch(rig.nodes, offsets, mistComponents)
+        mistWasBent = !reduced
       }
       if (BuildConfig.DEBUG && SystemClock.uptimeMillis() - mistLastLog >= 1000L) {
         mistLastLog = SystemClock.uptimeMillis()
-        val child = runCatching { rig.sceneObject.getNodeGlobalMatrix(rig.nodes[0])?.decompose()?.first?.q }.getOrNull()
-        val local = child?.let { (parentPose.q.inverse() * it).normalize() }
-        val dot = local?.let { kotlin.math.abs(it.w * rotations[0] + it.x * rotations[1] + it.y * rotations[2] + it.z * rotations[3]).coerceIn(0f, 1f) }
-        val errorDeg = dot?.let { 2f * kotlin.math.acos(it) * 180f / Math.PI.toFloat() }
-        val tiltDeg = 2f * kotlin.math.acos(rotations[0].coerceIn(-1f, 1f)) * 180f / Math.PI.toFloat()
-        Log.i(TAG, "infie_mist_motion speed=${mistMotion.speedMps} tiltDeg=$tiltDeg rest=${mistMotion.isAtRest} readBackErrorDeg=$errorDeg")
+        // getNodeGlobalMatrix returns the authored joint pose on Quest even
+        // when the renderer applies overrides. Report only what we submitted.
+        val end = offsets.size - 3
+        Log.i(TAG, "infie_mist_motion speed=${mistMotion.speedMps} rest=${mistMotion.isAtRest} " +
+          "tipOffset=${offsets[end]},${offsets[end + 1]},${offsets[end + 2]}")
       }
     } catch (failure: Exception) {
       // A failed live API is an honest disabled effect, never a frozen last tilt or fake simulation.
