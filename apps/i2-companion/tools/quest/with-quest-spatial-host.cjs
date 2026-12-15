@@ -28,17 +28,27 @@ const SPATIAL_HOST_BLOCK = `        spatialhost {
 const SYNC_SPATIAL_HOST_TASK = `
 android.sourceSets.spatialhost.assets.srcDirs += ["$buildDir/generated/spatialPanelAssets/spatialhost"]
 android.sourceSets.spatialhost.jniLibs.srcDirs += ["$buildDir/generated/spatialJniLibs/spatialhost"]
+tasks.register('buildSpatialInfie', Exec) {
+    def script = file("$projectRoot/tools/quest/build-infie.cjs")
+    def model = file("$buildDir/generated/infie/infie-forms.glb")
+    inputs.file(script)
+    inputs.file(file("$projectRoot/tools/quest/infie-effects.cjs"))
+    inputs.dir(file("$projectRoot/assets/infie"))
+    outputs.file(model)
+    doFirst { model.parentFile.mkdirs() }
+    commandLine 'node', script, model
+}
 tasks.register('syncSpatialHostAssets') {
+    def forms = tasks.named('buildSpatialInfie')
+    inputs.files(forms)
     def panelBundle = file("$projectRoot/../i2-ide-prototype/dist-spatial-panel")
     def spatialPanelOutRoot = file("$buildDir/generated/spatialPanelAssets/spatialhost")
     def spatialPanelOut = new File(spatialPanelOutRoot, "spatial-panel")
     def legacyPanelOut = file("$projectDir/src/spatialhost/assets/spatial-panel")
-    def infieDir = file("$projectRoot/assets/infie")
     def infieOut = new File(spatialPanelOutRoot, "infie")
     def spatialJniOut = file("$buildDir/generated/spatialJniLibs/spatialhost")
     def spatialAarFiles = configurations.spatialSdkAar
     inputs.dir(panelBundle).optional()
-    inputs.dir(infieDir).optional()
     inputs.files(spatialAarFiles)
     outputs.dir(spatialPanelOutRoot)
     outputs.dir(spatialJniOut)
@@ -52,15 +62,12 @@ tasks.register('syncSpatialHostAssets') {
             from(panelBundle)
             into(spatialPanelOut)
         }
-        if (!new File(infieDir, 'infie-mist.glb').isFile()) {
-            throw new GradleException('Meet Infie needs assets/infie/infie-mist.glb.')
-        }
         // Outside spatial-panel/, so the WebView asset loader never serves the model.
         delete(infieOut)
         copy {
-            from(infieDir)
+            from(forms)
             into(infieOut)
-            include("infie-mist.glb")
+            include("infie-forms.glb")
         }
         copy {
             from(zipTree(spatialAarFiles.singleFile)) {

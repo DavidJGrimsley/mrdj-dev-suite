@@ -1388,8 +1388,156 @@ class SpatialHostLogicTest {
     assertEquals(SpatialHostConfig.INFIE_BOB_AMPLITUDE_M, InfiePlacementCalculator.bob(1.5f, false), 1e-6f)
   }
 
-  private fun packedMist(q: FloatArray, index: Int = 0) = MistRotation(q[index * 4], q[index * 4 + 1], q[index * 4 + 2], q[index * 4 + 3])
   private fun yawRotation(angle: Float) = MistRotation(cos(angle / 2), 0f, sin(angle / 2), 0f)
+  @Test
+  fun formsFollowAcceptedBeatsBackReplayAndEarlyExit() {
+    val lesson = MeetInfieState(PersistedOnboarding()) {}
+    fun expect(form: InfieForm) = assertEquals(form, lesson.forms.requested)
+    expect(InfieForm.MIST)
+    assertTrue(lesson.next())
+    expect(InfieForm.GLYPH)
+    assertTrue(lesson.next())
+    expect(InfieForm.SURGE)
+    assertFalse(lesson.next())
+    expect(InfieForm.SURGE)
+    assertTrue(lesson.back())
+    expect(InfieForm.GLYPH)
+    assertTrue(lesson.next())
+    lesson.target()
+    assertTrue(lesson.next())
+    expect(InfieForm.COMPILE)
+    assertTrue(lesson.next())
+    expect(InfieForm.MIST)
+    assertTrue(lesson.complete())
+    lesson.forms.requestForm(InfieForm.SURGE)
+    assertTrue(lesson.startReplay())
+    expect(InfieForm.MIST)
+    assertTrue(lesson.next())
+    assertTrue(lesson.skip())
+    expect(InfieForm.MIST)
+  }
+
+  @Test
+  fun everyDirectPairBlendsWithoutAThirdForm() {
+    for (source in InfieForm.entries) for (target in InfieForm.entries) {
+      if (source == target) continue
+      val forms = InfieForms()
+      forms.requestForm(source)
+      forms.advance(0.46f, false)
+      forms.requestForm(target)
+      for (i in 1..10) {
+        forms.advance(0.046f, false)
+        val outgoing = forms.weight(source)
+        val incoming = forms.weight(target)
+        assertEquals(1f, outgoing + incoming, 1e-6f)
+        if (i < 10) assertTrue(outgoing > 0f && incoming > 0f)
+        for (other in InfieForm.entries) if (other != source && other != target) {
+          assertEquals(0f, forms.weight(other), 0f)
+        }
+      }
+      assertEquals(1f, forms.weight(target), 1e-6f)
+    }
+  }
+
+  @Test
+  fun binaryRainDescendsAndLoopsWithoutShearing() {
+    val motion = InfieMistMotion()
+    val frame = InfieMistMotion.Frame(1L, HorizontalDir(0f, 1f), true)
+    val origin = Vec3(0f, 0f, 0f)
+    motion.step(origin, 0f, frame, false)
+    motion.translations(MistRotation.IDENTITY)
+    val start = motion.binaryTransforms().copyOf()
+    repeat(120) {
+      motion.step(origin, 1f / 60f, frame, false)
+      motion.translations(MistRotation.IDENTITY)
+      val values = motion.binaryTransforms()
+      for (i in values.indices step 6) {
+        assertEquals(values[i + 3], values[i + 4], 0f)
+        assertEquals(values[i + 3], values[i + 5], 0f)
+        assertTrue(values[i + 3] in InfieForms.HIDDEN..1.1f)
+        if (it == 3 && i == 18) assertTrue(values[i + 1] < start[i + 1])
+      }
+    }
+  }
+
+  @Test
+  fun independentRequestsReverseFromLivePoseAndComposeWithHostOpacity() {
+    val forms = InfieForms()
+    forms.requestForm(InfieForm.GLYPH)
+    forms.advance(0.23f, false)
+    assertTrue(forms.scale(InfieForm.GLYPH, 0) > forms.scale(InfieForm.GLYPH, 31))
+    forms.requestForm(InfieForm.GLYPH)
+    forms.advance(0.23f, false)
+    assertEquals(1f, forms.weight(InfieForm.GLYPH), 0f)
+    forms.requestForm(InfieForm.SURGE)
+    forms.advance(0.23f, false)
+    val marks = List(32) { forms.scale(InfieForm.GLYPH, it) }
+    forms.requestForm(InfieForm.COMPILE)
+    forms.advance(0f, false)
+    assertEquals(marks, List(32) { forms.scale(InfieForm.GLYPH, it) })
+    forms.advance(0.23f, false)
+    assertEquals(0.25f, forms.weight(InfieForm.GLYPH), 1e-5f)
+    assertEquals(0.25f, forms.weight(InfieForm.SURGE), 1e-5f)
+    assertEquals(0.5f, forms.weight(InfieForm.COMPILE), 1e-5f)
+    assertEquals(0f, forms.weight(InfieForm.MIST), 0f)
+    forms.advance(0.23f, false)
+    assertEquals(1f, forms.weight(InfieForm.COMPILE), 1e-5f)
+    val core = InfieMaterials.specByName("GLB_Core")!!
+    val eyes = InfieMaterials.specByName("GLB_Eyes")!!
+    assertEquals(0.15f, InfieMaterials.opacity(core, 0.5f, forms), 1e-5f)
+    assertEquals(0.5f, InfieMaterials.opacity(eyes, 0.5f, forms), 0f)
+    forms.requestForm(InfieForm.SURGE)
+    forms.advance(0.23f, false)
+    assertEquals(0.5f, forms.scale(InfieForm.SURGE, 0, materialFade = false), 1e-5f)
+    forms.advance(0f, true)
+    assertEquals(InfieForm.SURGE, forms.requested)
+    assertTrue(InfieForm.entries.all { forms.weight(it) == 0f })
+    for (spec in InfieMaterials.ORIGINALS + InfieMaterials.DETAILS) {
+      if (spec.name == "GLB_Tail" || spec.name == "GLB_Rim" || spec.name.startsWith("FX_")) {
+        assertEquals(0f, InfieMaterials.opacity(spec, 1f, forms), 0f)
+      }
+    }
+    forms.advance(0.46f, false)
+    assertEquals(1f, forms.weight(InfieForm.SURGE), 0f)
+    assertEquals(1f, InfieMaterials.opacity(core, 1f, forms), 0f)
+    for (name in listOf("FX_Surge", "FX_Surge_Smoke")) {
+      assertEquals(0.5f, InfieMaterials.opacity(InfieMaterials.specByName(name)!!, 0.5f, forms), 0f)
+    }
+    val spark = InfieMaterials.specByName("RT_Surge_Spark")!!
+    assertEquals(0.34f, InfieMaterials.albedoFactor(spark, 0.5f)[3], 1e-5f)
+  }
+
+  @Test
+  fun plumeStretchesOnAxialMotionAndCalmRestoresEveryJoint() {
+    val motion = InfieMistMotion()
+    fun packed() = motion.translations(MistRotation.IDENTITY).copyOf()
+    for (i in 0..90) motion.step(Vec3(0f, i / 45f, 0f), 1f / 90f, mistFrame(), false)
+    val moving = packed()
+    assertEquals(51, moving.size)
+    assertEquals(0f, moving[1], 0f)
+    assertTrue(moving[49] in -1.1f..-0.6f)
+    motion.step(Vec3(0f, 2f, 0f), 1f / 90f, mistFrame(), false)
+    assertTrue(packed()[49] < -0.6f)
+    repeat(270) { motion.step(Vec3(0f, 2f, 0f), 1f / 90f, mistFrame(), false) }
+    assertTrue(motion.isAtRest)
+    motion.step(Vec3(0f, 2f, 0f), 0.1f, mistFrame(), true)
+    assertTrue(packed().all { it == 0f })
+  }
+
+  @Test
+  fun idleCurlTravelsDownThePlumeWithAPinnedNeckAtBothRefreshRates() {
+    fun sample(hz: Int): FloatArray {
+      val motion = InfieMistMotion()
+      repeat(hz + 1) { motion.step(Vec3(0f, 0f, 0f), 1f / hz, mistFrame(), false) }
+      return motion.translations(MistRotation.IDENTITY)
+    }
+    val a = sample(72)
+    val b = sample(90)
+    for (i in a.indices) assertEquals(a[i], b[i], 1e-4f)
+    assertTrue(a.take(3).all { it == 0f })
+    assertTrue(a[12] > 0.04f && a[24] < -0.04f && a[45] > 0.25f)
+  }
+
   private fun mistFrame(epoch: Long = 0, yaw: Float = 0f, tracked: Boolean = true) =
     InfieMistMotion.Frame(epoch, HorizontalDir(sin(yaw), cos(yaw)), tracked)
   private fun mistAngle(q: MistRotation) = 2f * kotlin.math.acos(q.w.coerceIn(-1f, 1f))
@@ -1423,23 +1571,19 @@ class SpatialHostLogicTest {
         val motion = InfieMistMotion()
         for (i in 0..180) motion.step(Vec3(velocity.x * i * dt, velocity.y * i * dt, velocity.z * i * dt), dt, mistFrame(), false)
         val parent = yawRotation(yaw) * authoredRoot * authoredTail
-        val packed = motion.rotations(parent.inverse())
-        assertEquals(20, packed.size)
-        val rest = parent.rotate(Vec3(0f, -0.1225f, 0f))
-        val tip = parent.rotate(packedMist(packed).rotate(Vec3(0f, -0.1225f, 0f)))
-        val deflection = Vec3(tip.x - rest.x, tip.y - rest.y, tip.z - rest.z)
-        assertTrue("must visibly trail measured movement at yaw=$yaw heading=$heading", -(deflection.x * velocity.x + deflection.y * velocity.y + deflection.z * velocity.z) > 0.025f)
-        assertTrue(mistAngle(packedMist(packed)) <= InfieMistMotion.MAX_TILT_RAD + 1e-5f)
+        val packed = motion.translations(parent.inverse())
+        assertEquals(51, packed.size)
+        val deflection = parent.rotate(Vec3(packed[48], packed[49], packed[50]))
+        assertTrue("must visibly trail at yaw=$yaw heading=$heading",
+          -(deflection.x * velocity.x + deflection.y * velocity.y + deflection.z * velocity.z) > 0.45f)
       }
     }
-    fun atSpeed(speed: Float): MistRotation {
+    fun atSpeed(speed: Float): Float {
       val motion = InfieMistMotion()
       for (i in 0..180) motion.step(Vec3(speed * i * dt, 0f, 0f), dt, mistFrame(), false)
-      return packedMist(motion.rotations(MistRotation.IDENTITY))
+      return motion.translations(MistRotation.IDENTITY)[48]
     }
-    val near = atSpeed(1.05f); val far = atSpeed(2.1f)
-    assertTrue("ordinary entrance speeds must look different", mistAngle(far) - mistAngle(near) > 0.1f)
-    assertTrue("near tail tip displacement is visible at original scale", abs(near.rotate(Vec3(0f, -0.1225f, 0f)).x) > 0.05f)
+    assertTrue(atSpeed(1.05f) - atSpeed(2.1f) > 0.35f)
     // Independent convention check: a +90deg yaw maps local +Z to world +X.
     assertVec(Vec3(1f, 0f, 0f), yawRotation(PI.toFloat() / 2).rotate(Vec3(0f, 0f, 1f)))
   }
@@ -1459,26 +1603,32 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun mistLagsAReversalFansTheWispsAndSettlesToExactAuthoredIdle() {
+  fun movementReachesTheNeckBeforeTheTipAndReversesWithoutSnapping() {
     val motion = InfieMistMotion()
+    val idle = InfieMistMotion()
     val dt = 1f / 90f
     var x = 0f
-    motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
-    repeat(12) { x += 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
-    val fan = motion.rotations(MistRotation.IDENTITY)
-    assertTrue("staggered wisps must visibly lag by different amounts", mistAngle(packedMist(fan, 0)) - mistAngle(packedMist(fan, 4)) > 0.04f)
-    repeat(90) { x += 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
-    val old = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
-    x -= 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
-    val first = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
-    assertTrue("no instant direction flip", old.x < -0.5f && first.x < -0.5f)
-    repeat(90) { x -= 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
-    assertTrue(packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f)).x > 0.5f)
-    motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
-    assertFalse("settle cannot snap to idle on stop", motion.isAtRest)
-    repeat(180) { motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
+    fun advance(v: Float, ticks: Int): FloatArray {
+      repeat(ticks) {
+        x += v * dt
+        motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
+        idle.step(Vec3(0f, 0f, 0f), dt, mistFrame(), false)
+      }
+      val path = motion.translations(MistRotation.IDENTITY)
+      val wave = idle.translations(MistRotation.IDENTITY)
+      return FloatArray(path.size) { path[it] - wave[it] }
+    }
+    val old = advance(2.1f, 120)
+    val first = advance(-2.1f, 1)
+    assertTrue(old[48] < -1f && abs(first[48] - old[48]) < 0.03f)
+    val turning = advance(-2.1f, 20)
+    assertTrue("near and far segments should bend in different directions",
+      turning[9] > 0f && turning[48] < turning[36])
+    assertTrue(advance(-2.1f, 90)[48] > 1f)
+    advance(0f, 1)
+    assertFalse(motion.isAtRest)
+    assertTrue(advance(0f, 270).all { it == 0f })
     assertTrue(motion.isAtRest)
-    for (i in 0..4) assertEquals(MistRotation.IDENTITY, packedMist(motion.rotations(MistRotation.IDENTITY), i))
   }
 
   @Test
@@ -1487,29 +1637,29 @@ class SpatialHostLogicTest {
     val dt = 1f / 90f
     var p = Vec3(0f, 0f, 0f)
     repeat(90) { p = Vec3(p.x + dt, 0f, 0f); motion.step(p, dt, mistFrame(), false) }
-    val before = motion.rotations(MistRotation.IDENTITY)
+    val before = motion.translations(MistRotation.IDENTITY).copyOf()
     repeat(100) { motion.step(p, 0f, mistFrame(), false) }
-    assertTrue(before.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+    assertTrue(before.contentEquals(motion.translations(MistRotation.IDENTITY).copyOf()))
     // The layout rotates/translates; preserve local shape and discard teleport velocity.
     p = Vec3(20f, 2f, 20f)
     val yaw = PI.toFloat() / 2
     motion.step(p, dt, mistFrame(1, yaw), false)
-    val turned = motion.rotations(yawRotation(yaw).inverse())
+    val turned = motion.translations(yawRotation(yaw).inverse())
     for (i in turned.indices) assertEquals(before[i], turned[i], 1e-5f)
     assertEquals(0f, motion.speedMps, 0f)
     // Includes forced landing recovery (new epoch), tracking loss/reacquisition, resume/replay.
     for ((epoch, tracked, reset) in listOf(Triple(2L, true, false), Triple(2L, false, false), Triple(2L, true, false), Triple(2L, true, true))) {
-      val retained = motion.rotations(MistRotation.IDENTITY)
+      val retained = motion.translations(MistRotation.IDENTITY).copyOf()
       p = Vec3(p.x + 5f, p.y, p.z)
       motion.step(p, dt, mistFrame(epoch, yaw, tracked), false, resetSample = reset)
-      assertTrue(retained.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+      assertTrue(retained.contentEquals(motion.translations(MistRotation.IDENTITY).copyOf()))
       assertEquals(0f, motion.speedMps, 0f)
     }
     // A discontinuity without an epoch is discarded, never clamped into a maximum-strength wake.
-    val retained = motion.rotations(MistRotation.IDENTITY)
+    val retained = motion.translations(MistRotation.IDENTITY).copyOf()
     p = Vec3(p.x + 10f, p.y, p.z)
     motion.step(p, dt, mistFrame(2, yaw), false)
-    assertTrue(retained.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+    assertTrue(retained.contentEquals(motion.translations(MistRotation.IDENTITY).copyOf()))
     motion.step(p, dt, mistFrame(2, yaw), true)
     assertTrue(motion.isAtRest)
     motion.step(p, dt, mistFrame(2, yaw), false, resetSample = true)
@@ -1527,45 +1677,42 @@ class SpatialHostLogicTest {
     assertTrue(motion.isAtRest)
     assertEquals(0f, motion.speedMps, 0f)
     motion.step(Vec3(10f, 3f, 2f), dt, mistFrame(1), false)
-    for (i in 0..4) assertEquals(MistRotation.IDENTITY, packedMist(motion.rotations(MistRotation.IDENTITY), i))
+    assertTrue(motion.translations(MistRotation.IDENTITY).contentEquals(InfieMistMotion().translations(MistRotation.IDENTITY)))
     assertEquals(0f, motion.speedMps, 0f)
     motion.step(Vec3(10f - dt, 3f, 2f), dt, mistFrame(1), false)
     assertFalse(motion.isAtRest)
-    val tip = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
-    assertTrue("new leftward travel must trail right, with no resurrected rightward-travel bend", tip.x > 0f)
+    val tip = motion.translations(MistRotation.IDENTITY)[48]
+    assertTrue("new leftward travel must trail right", tip > InfieMistMotion().translations(MistRotation.IDENTITY)[48])
   }
 
   @Test
-  fun actualEntranceDrivesTimeVaryingRenderedWispRotationsAndSettlesAfterLanding() {
+  fun actualEntranceDrivesTimeVaryingPlumeAndSettlesAfterLanding() {
     val anchor = spiralAnchor()
     val viewer = StageLayout.nominalViewer(anchor)
     val dt = 1f / 90f
     for (kind in EntranceKind.entries) {
       val motion = InfieMistMotion()
       val duration = InfieEntrance.duration(false, kind)
-      var maxAngle = 0f
+      var maxOffset = 0f
       var visibleSamples = 0
       var variation = 0f
-      var previous = MistRotation.IDENTITY
-      for (i in 0..((duration + 2f) / dt).toInt()) {
+      var previous = 0f
+      for (i in 0..((duration + 3f) / dt).toInt()) {
         val t = i * dt
         val stand = InfieEntrance.stand(t, false, anchor, viewer, kind)
         val entity = yawRotation(atan2(stand.faceX, stand.faceZ))
         val scale = SpatialHostConfig.INFIE_SCALE * InfieEntrance.scaleFactor(t, false, kind)
         val pivot = entity.rotate(Vec3(0f, 0.75f * scale, -0.025f * scale))
         motion.step(Vec3(stand.position.x + pivot.x, stand.position.y + pivot.y, stand.position.z + pivot.z), dt, mistFrame(), false)
-        val q = packedMist(motion.rotations(entity.inverse()))
-        if (i % 45 == 0) {
-          println("mist_sample|${kind.name}|$t|${stand.position.x},${stand.position.y},${stand.position.z}|${stand.faceX},${stand.faceZ}|$scale|${motion.rotations(entity.inverse()).joinToString(",")}")
-        }
-        val angle = mistAngle(q)
-        assertTrue(angle.isFinite() && angle <= InfieMistMotion.MAX_TILT_RAD + 1e-5f)
-        maxAngle = maxOf(maxAngle, angle)
-        if (angle > 0.25f) visibleSamples++
-        variation += abs(q.x - previous.x) + abs(q.z - previous.z)
-        previous = q
+        val path = motion.translations(entity.inverse())
+        assertTrue(path.all { it.isFinite() })
+        val displacement = abs(path[48]) + abs(path[50])
+        maxOffset = maxOf(maxOffset, displacement)
+        if (displacement > 0.35f) visibleSamples++
+        variation += abs(path[48] - previous)
+        previous = path[48]
       }
-      assertTrue("$kind must visibly move actual wisp nodes", maxAngle > 0.45f && visibleSamples > 100)
+      assertTrue("$kind must visibly move the plume", maxOffset > 0.75f && visibleSamples > 100)
       assertTrue("$kind real trajectory must vary the response", variation > 1f)
       assertTrue("$kind settles to original Idle", motion.isAtRest)
     }
