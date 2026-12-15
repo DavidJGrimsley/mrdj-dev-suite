@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { revealedLengthAfter, textRevealSpeedMs } from "./textRevealPace";
 
 export interface PreferenceStop {
   index: number;
@@ -449,28 +450,39 @@ export function useRevealedText(fullText: string, options?: { enabled?: boolean;
       return;
     }
 
-    let current = revealedLengthRef.current;
+    const startLength = revealedLengthRef.current;
 
-    if (current >= fullText.length) {
+    if (startLength >= fullText.length) {
       onCompleteRef.current?.();
       return;
     }
 
-    // Speed pacing in ms per character
-    // Slow (0): ~38ms, Normal (1): ~18ms, Fast (2): ~6ms
-    const speedMs = textSpeedStop.index === 0 ? 38 : textSpeedStop.index === 2 ? 6 : 18;
-
-    const interval = window.setInterval(() => {
-      current += 1;
-      setRevealedLength(current);
-      revealedLengthRef.current = current;
-      if (current >= fullTextRef.current.length) {
-        window.clearInterval(interval);
-        onCompleteRef.current?.();
+    // Pace is wall-clock time, not one character per timer tick. While the B06
+    // video plays, the browser delivers timers on the video frame (~30ms) instead
+    // of every 18ms, and a one-step interval falls behind for the rest of the line.
+    const speedMs = textRevealSpeedMs(textSpeedStop.index);
+    const startedAt = performance.now();
+    let timer = 0;
+    const tick = () => {
+      const next = revealedLengthAfter(
+        startLength,
+        fullTextRef.current.length,
+        performance.now() - startedAt,
+        speedMs,
+      );
+      if (next !== revealedLengthRef.current) {
+        revealedLengthRef.current = next;
+        setRevealedLength(next);
       }
-    }, speedMs);
+      if (next >= fullTextRef.current.length) {
+        onCompleteRef.current?.();
+        return;
+      }
+      timer = window.setTimeout(tick, speedMs);
+    };
+    timer = window.setTimeout(tick, speedMs);
 
-    return () => window.clearInterval(interval);
+    return () => window.clearTimeout(timer);
   }, [fullText, textSpeedStop.index, enabled, reducedMotion]);
 
   return fullText.slice(0, currentLength);

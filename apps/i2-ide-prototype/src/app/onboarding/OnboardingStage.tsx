@@ -419,6 +419,7 @@ export function OnboardingStage({
   const [b06VideoPhase, setB06VideoPhase] = useState<B06VideoPhase>("idle");
   const [b06Recentering, setB06Recentering] = useState(false);
   const [b06MediaTurn, setB06MediaTurn] = useState(1);
+  const b06MediaTurnRef = useRef(1);
   const b06VideoRef = useRef<HTMLVideoElement | null>(null);
   // True once the chain video actually reported playback (start watchdog checks it)
   const b06VideoStartedRef = useRef(false);
@@ -882,6 +883,7 @@ export function OnboardingStage({
       return;
     }
     if (turnIndex === 0 || turnIndex === 4) {
+      b06MediaTurnRef.current = 1;
       setB06MediaTurn(1);
       setB06VideoPhase("idle");
       setB06Recentering(false);
@@ -952,7 +954,11 @@ export function OnboardingStage({
     if (!v) return;
     const sync = (mediaTime: number) => {
       const turn = b06TurnForMediaTime(mediaTime);
-      setB06MediaTurn((previous) => Math.max(previous, turn));
+      // Video frames arrive dozens of times a second. Updating React on each one
+      // keeps the main thread busy and stretches the text timer to the frame rate.
+      if (turn <= b06MediaTurnRef.current) return;
+      b06MediaTurnRef.current = turn;
+      setB06MediaTurn(turn);
     };
     const onTimeUpdate = () => sync(v.currentTime);
     v.addEventListener("timeupdate", onTimeUpdate);
