@@ -1,9 +1,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { withAppBuildGradle, withFinalizedMod } = require('expo/config-plugins');
+const { withAppBuildGradle, withFinalizedMod, withProjectBuildGradle } = require('expo/config-plugins');
 
-// The main sign-in panel, floating messages panel, and centered curved control bar.
-const SPATIAL_HOST_PANEL_IDS = ['spatial_host_panel', 'spatial_host_messages', 'spatial_host_controls'];
+// Sign-in, floating messages, Home projects, centered control panel, and Project depth landing card.
+const SPATIAL_HOST_PANEL_IDS = [
+  'spatial_host_panel',
+  'spatial_host_messages',
+  'spatial_host_projects',
+  'spatial_host_controls',
+  'spatial_host_project',
+];
 const idItem = (name) => `<item name="${name}" type="id" />`;
 const META_SPATIAL_SDK_DEP = 'implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")';
 const SPATIAL_HOST_JUNIT_DEP = 'testSpatialhostImplementation("junit:junit:4.13.2")';
@@ -98,6 +104,13 @@ function insertAfterDebugBuildType(contents, block) {
   return contents;
 }
 
+function patchProjectGradle(contents) {
+  const dependency = 'classpath("com.meta.spatial:spatial-gradle-plugin-impl:0.15.0")';
+  if (contents.includes(dependency)) return contents;
+  const eol = contents.includes('\r\n') ? '\r\n' : '\n';
+  return contents.replace(/buildscript\s*\{[\s\S]*?dependencies\s*\{/, (match) => `${match}${eol}    ${dependency}`);
+}
+
 function patchGradle(contents) {
   const lineEnding = contents.includes('\r\n') ? '\r\n' : '\n';
   let updated = stripSpatialHostBlock(contents.replace(/\r\n/g, '\n'));
@@ -161,6 +174,17 @@ function patchGradle(contents) {
     updated = updated.replace(spatialHostTaskRegex, SYNC_SPATIAL_HOST_TASK.trimEnd());
   } else if (!updated.includes("tasks.register('syncSpatialHostAssets')")) {
     updated = `${updated.trimEnd()}\n\n${SYNC_SPATIAL_HOST_TASK}\n`;
+  }
+  if (!updated.includes('apply plugin: "com.meta.spatial.plugin"')) {
+    updated = `${updated.trimEnd()}
+
+apply plugin: "com.meta.spatial.plugin"
+spatial {
+    shaders {
+        sources.add(project.layout.projectDirectory.dir("../../tools/quest/spatialhost/shaders"))
+    }
+}
+`;
   }
   return lineEnding === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated;
 }
@@ -254,7 +278,11 @@ function installFiles(projectRoot, androidRoot, packageName) {
 }
 
 function withQuestSpatialHost(config) {
-  const withGradle = withAppBuildGradle(config, (mod) => {
+  const withSpatialPlugin = withProjectBuildGradle(config, (mod) => {
+    mod.modResults.contents = patchProjectGradle(mod.modResults.contents);
+    return mod;
+  });
+  const withGradle = withAppBuildGradle(withSpatialPlugin, (mod) => {
     mod.modResults.contents = patchGradle(mod.modResults.contents);
     return mod;
   });
@@ -271,6 +299,7 @@ function withQuestSpatialHost(config) {
   ]);
 }
 
+withQuestSpatialHost.patchProjectGradle = patchProjectGradle;
 withQuestSpatialHost.patchGradle = patchGradle;
 withQuestSpatialHost.patchMainApplicationSource = patchMainApplicationSource;
 withQuestSpatialHost.installFiles = installFiles;

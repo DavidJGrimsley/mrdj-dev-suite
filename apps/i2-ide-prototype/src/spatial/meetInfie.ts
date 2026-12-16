@@ -46,9 +46,6 @@ export const REPLAY_CLOSING_LINE =
 export const HOME_ARRIVED_LINE = "And now we're Home";
 export const HOME_PROMPT_LINE = "Ask me anything, or open a project to get started.";
 
-/** Exact session-only notice copy shown once chat opens. */
-export const CHAT_SESSION_NOTICE = "Messages are kept for this session only.";
-
 export const MEET_INFIE_STEPS: readonly MeetInfieStep[] = [
   { id: "intro", gate: "none", activity: "none", backAllowed: false, showComposer: false },
   { id: "teach", gate: "none", activity: "none", backAllowed: true, showComposer: false },
