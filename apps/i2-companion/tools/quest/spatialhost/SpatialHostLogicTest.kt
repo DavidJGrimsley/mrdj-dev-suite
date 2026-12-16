@@ -1750,7 +1750,7 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun centeredFlatControlBarPoseTiltNonOverlapAndRecenterHoldAcrossHeadings() {
+  fun centeredCylindricalControlBarPoseTiltNonOverlapAndRecenterHoldAcrossHeadings() {
     // Visibility truth table: Sign-In and Entrance hide controls; Lesson, Home, and Project keep controls visible.
     assertFalse(HostLayout.SIGN_IN.showsControls)
     assertFalse(HostLayout.ENTRANCE.showsControls)
@@ -1758,7 +1758,7 @@ class SpatialHostLogicTest {
     assertTrue(HostLayout.HOME.showsControls)
     assertTrue(HostLayout.PROJECT.showsControls)
     assertEquals(0.80f, SpatialHostConfig.CONTROLS_WIDTH_M, 1e-5f)
-    assertEquals(2.0f, SpatialHostConfig.CONTROLS_DEBUG_CURVE_RADIUS_M, 1e-5f)
+    assertEquals(63.662f, SpatialHostConfig.controlsFovDegrees, 0.001f)
 
     val headings = listOf(
       Vec3(0f, 0f, 1f),
@@ -1786,8 +1786,7 @@ class SpatialHostLogicTest {
       val eyeToCenter = kotlin.math.sqrt(toCenterX * toCenterX + toCenterY * toCenterY + toCenterZ * toCenterZ)
       assertTrue("eye-to-bar reach $eyeToCenter should be in comfortable 0.50..0.65 m", eyeToCenter in 0.50f..0.65f)
 
-      // 2. Flat bar pitched upward toward the viewer: the surface center is the entity origin,
-      // the corners are coplanar, and the front faces the viewer so pokes and rays land on it.
+      // 2. The center stays at the same reach while the tips wrap toward the viewer.
       assertEquals(sin(SpatialHostConfig.CONTROLS_PITCH_RAD), controls.frontDir.y, 1e-4f)
       assertVec(controls.surfaceCenter, controls.surfacePoint(0.5f, 0.5f))
       val toViewerX = viewer.x - controls.surfaceCenter.x
@@ -1800,14 +1799,14 @@ class SpatialHostLogicTest {
         val depth = (p.x - controls.surfaceCenter.x) * controls.frontDir.x +
           (p.y - controls.surfaceCenter.y) * controls.frontDir.y +
           (p.z - controls.surfaceCenter.z) * controls.frontDir.z
-        assertEquals("corner $corner must lie on the flat panel plane", 0f, depth, 1e-4f)
+        assertEquals("corner $corner depth along normal", 0.10828f, depth, 0.0002f)
       }
       val leftMid = controls.surfacePoint(0f, 0.5f)
       val rightMid = controls.surfacePoint(1f, 0.5f)
       val span = kotlin.math.sqrt(
         (rightMid.x - leftMid.x) * (rightMid.x - leftMid.x) + (rightMid.z - leftMid.z) * (rightMid.z - leftMid.z),
       )
-      assertEquals(SpatialHostConfig.CONTROLS_WIDTH_M, span, 1e-4f)
+      assertEquals(0.7595f, span, 0.0005f)
 
       // 3. Exhaustive 3D & eye-line angular clearance across every point on the bar
       // vs Infie (-15 deg) and Messages (+18 deg, 0.46 m tall).
@@ -1849,25 +1848,11 @@ class SpatialHostLogicTest {
         }
       }
 
-      // 4. Calibration placement hypotheses and optional flat reference geometry.
-      assertVec(
-        controls.surfaceCenter,
-        StageLayout.controlsCalibrationOrigin(controls, ControlsCurveCalibrationMode.FLAT),
-      )
-      assertVec(
-        controls.surfaceCenter,
-        StageLayout.controlsCalibrationOrigin(controls, ControlsCurveCalibrationMode.CYLINDER_MIDPOINT),
-      )
-      val axisOrigin = StageLayout.controlsCalibrationOrigin(controls, ControlsCurveCalibrationMode.CYLINDER_AXIS)
-      val axisOffset = dist3(axisOrigin, controls.surfaceCenter)
-      assertEquals(SpatialHostConfig.CONTROLS_DEBUG_CURVE_RADIUS_M, axisOffset, 1e-4f)
-      val flatRef = StageLayout.controlsFlatReference(anchor)
-      assertEquals(
-        SpatialHostConfig.CONTROLS_FLAT_REF_OFFSET_M,
-        dist3(flatRef.surfaceCenter, controls.surfaceCenter),
-        1e-4f,
-      )
-      assertTrue(flatRef.surfacePoint(0.5f, 1f).y < controls.surfacePoint(0.5f, 0f).y)
+      assertEquals(controls.radius, dist3(controls.axis, controls.surfaceCenter), 1e-5f)
+      for (i in 0..40) for (j in 0..8) {
+        val hit = controls.surfacePoint(i / 40f, j / 8f)
+        assertEquals(0f, controls.radialErrorMeters(hit), 1e-5f)
+      }
     }
   }
 
@@ -2814,175 +2799,88 @@ class SpatialHostLogicTest {
       assertTrue(state.next())
     }
   }
+
   @Test
-  fun bentControlBarDrawsOverTheFlatInputPlaneWithBoundedDepthAndNoSidewaysError() {
-    val width = SpatialHostConfig.CONTROLS_WIDTH_M
-    val height = SpatialHostConfig.CONTROLS_HEIGHT_M
-    val radius = SpatialHostConfig.CONTROLS_CURVE_RADIUS_M
-    val columns = SpatialHostConfig.CONTROLS_CURVE_COLUMNS
-    val mesh = ControlsBentSurface.build()
-
-    // The bend is visible but gentle: ends rise 20 mm, and nothing strays more than 10 mm
-    // in front of or behind the flat input plane (z = 0 in panel space).
-    assertEquals(0.020f, ControlsBentSurface.sagitta(width, radius), 5e-4f)
-    val maxDev = ControlsBentSurface.maxDepthDeviation(width, radius)
-    assertTrue("max depth deviation $maxDev must stay <= 10 mm", maxDev <= 0.0101f)
-    assertEquals((columns + 1) * 2, mesh.vertexCount)
-    assertEquals(columns * 12, mesh.indices.size)
-    assertTrue(mesh.indices.all { it in 0 until mesh.vertexCount })
-
-    var sawBehind = false
-    var sawInFront = false
-    for (k in 0 until mesh.vertexCount) {
-      val x = mesh.positions[k * 3]
-      val y = mesh.positions[k * 3 + 1]
-      val z = mesh.positions[k * 3 + 2]
-      val u = mesh.uvs[k * 2]
-      val v = mesh.uvs[k * 2 + 1]
-      // No sideways error: the pixel ISDK maps to u is drawn at the flat plane's x for u.
-      // u grows toward +X (the viewer's right in Spatial SDK's left-handed frame); v = 0 is the top.
-      assertEquals("vertex $k x must equal flat-plane x for u", (u - 0.5f) * width, x, 1e-5f)
-      assertEquals(if (v == 0f) height / 2f else -height / 2f, y, 1e-6f)
-      assertTrue("vertex $k depth $z exceeds bound", abs(z) <= maxDev + 1e-6f)
-      if (z > 0f) sawBehind = true
-      if (z < 0f) sawInFront = true
-      // Normals are unit length and face the viewer (-Z), tilting outward at the ends.
-      val nx = mesh.normals[k * 3]
-      val nz = mesh.normals[k * 3 + 2]
-      assertEquals(1f, kotlin.math.sqrt(nx * nx + nz * nz), 1e-4f)
-      assertTrue("normal must face the viewer", nz < 0f)
-      assertTrue("normal leans toward the bar's center", nx * x <= 1e-6f)
+  fun cylinderMatchesSdkFovAndMapsTheWholeArcLeftToRight() {
+    val anchor = PanelPlacementCalculator.computeFrontPose(Vec3(0f, 1.4f, 0f), Vec3(0f, 0f, 1f))!!
+    val panel = StageLayout.controls(anchor)
+    val shape = com.meta.spatial.toolkit.CylinderShapeOptions(
+      radius = panel.radius, width = panel.widthMeters, height = panel.heightMeters,
+    )
+    assertEquals(
+      SpatialHostConfig.controlsFovDegrees,
+      360f * shape.width / (2f * PI.toFloat() * shape.radius),
+      1e-4f,
+    )
+    val right = panel.surfacePoint(1f, 0.5f)
+    assertTrue(right.x > 0.37f)
+    assertTrue(panel.surfacePoint(0f, 0.5f).x < -0.37f)
+    assertEquals(panel.heightMeters, dist3(panel.surfacePoint(1f, 0f), panel.surfacePoint(1f, 1f)), 1e-5f)
+    val flatEnd = panel.surfaceCenter.copy(x = right.x)
+    assertTrue(panel.radialErrorMeters(flatEnd) > 0.08f)
+    var arc = 0f
+    for (i in 1..100) {
+      arc += dist3(panel.surfacePoint((i - 1) / 100f, 0.5f), panel.surfacePoint(i / 100f, 0.5f))
     }
-    assertTrue("center must sit behind the input plane", sawBehind)
-    assertTrue("ends must lean in front of the input plane (concave toward viewer)", sawInFront)
-    assertEquals(maxDev, ControlsBentSurface.localZ(0f, width, radius), 1e-6f)
-    assertEquals(-maxDev, ControlsBentSurface.localZ(width / 2f, width, radius), 1e-6f)
-    assertEquals(-maxDev, ControlsBentSurface.localZ(-width / 2f, width, radius), 1e-6f)
-
-    // Every vertex lies on one circle of the configured radius (a true arc, not facets that drift).
-    val axisZ = maxDev - radius
-    for (k in 0 until mesh.vertexCount) {
-      val dx = mesh.positions[k * 3]
-      val dz = mesh.positions[k * 3 + 2] - axisZ
-      assertEquals(radius, kotlin.math.sqrt(dx * dx + dz * dz), 1e-4f)
-    }
-    // Double-sided like the SDK's thin panel box: each quad appears in both windings.
-    val first = mesh.indices.copyOfRange(0, 3).toList()
-    val mirrored = mesh.indices.copyOfRange(6, 9).toList()
-    assertEquals(first.toSet(), mirrored.toSet())
-    assertTrue(first != mirrored)
-    assertThrows(IllegalArgumentException::class.java) { ControlsBentSurface.sagitta(1f, 0.4f) }
+    assertEquals(0.8f, arc, 1e-5f)
   }
 
   @Test
-  fun ambientBackdropIsNavyWithFourBroadSoftSlowGlowsOnDistinctAxesAndHoldsForReducedMotion() {
-    // Sky: visibly navy (blue clearly dominant), still dark, given as display sRGB / 255. The
-    // previous linear-converted ink rendered as (1,1,1) on a Quest 3S, i.e. black.
-    val sky = AmbientBackdrop.skyColor()
-    assertEquals(0x0D / 255f, sky[0], 1e-6f)
-    assertEquals(0x16 / 255f, sky[1], 1e-6f)
-    assertEquals(0x30 / 255f, sky[2], 1e-6f)
-    assertTrue("sky must be navy: blue leads red and green", sky[2] > sky[1] * 1.8f && sky[2] > sky[0] * 3f)
-    assertTrue("sky must stay dark", sky.all { it < 0.22f })
-    assertTrue("sky must not crush to black on device", sky[2] * 255f >= 40f)
+  fun backdropFadesDuringTheEntranceOrbitAndReplaysWithoutAJump() {
+    val session = HostSession()
+    assertEquals(0f, session.backdropBrightness(false), 0f)
+    assertTrue(session.signIn("dev@i2.app", "password"))
+    assertEquals(0f, session.backdropBrightness(false), 0f)
+    assertEquals(1f, session.backdropBrightness(true), 0f)
 
+    fun reach(seconds: Float) {
+      while (!session.isReady() && seconds - session.entranceSeconds > 0.00001f) {
+        session.tick(seconds - session.entranceSeconds, reducedMotion = false, lessonSurfaceReady = true)
+      }
+    }
+    val orbitStart = InfieEntrance.orbitStart(EntranceKind.TUTORIAL)
+    val landing = InfieEntrance.landedAt(EntranceKind.TUTORIAL)
+    reach(orbitStart)
+    assertEquals(0f, session.backdropBrightness(false), 0.00001f)
+    reach((landing + orbitStart) * 0.5f)
+    assertEquals(0.5f, session.backdropBrightness(false), 0.00001f)
+    reach(landing)
+    assertEquals(1f, session.backdropBrightness(false), 0.00001f)
+    reach(InfieEntrance.duration(false) + 0.01f)
+    assertTrue(session.startReplayEntrance())
+    assertEquals(1f, session.backdropBrightness(false), 0f)
+    val replayOrbitStart = InfieEntrance.orbitStart(EntranceKind.REPLAY)
+    reach(replayOrbitStart * 0.5f)
+    assertEquals(0.5f, session.backdropBrightness(false), 0.00001f)
+    reach(replayOrbitStart)
+    assertEquals(0f, session.backdropBrightness(false), 0.00001f)
+    reach(InfieEntrance.landedAt(EntranceKind.REPLAY))
+    assertEquals(1f, session.backdropBrightness(false), 0.00001f)
+  }
+
+  @Test
+  fun eightSkyGlowsHaveDistinctSlowOrbitsAndFreezeUnderCalm() {
     val glows = AmbientBackdrop.GLOWS
-    assertEquals(4, glows.size)
-    assertEquals(4, glows.map { it.colorSrgb }.toSet().size)
-    assertEquals(4, glows.map { "mesh://i2glow${it.name}" }.toSet().size)
-    val center = Vec3(0.3f, 1.35f, -0.4f)
-    val axes = glows.map { AmbientBackdrop.orbitAxis(it) }
-    for (i in axes.indices) {
-      for (j in i + 1 until axes.size) {
-        val dot = axes[i].x * axes[j].x + axes[i].y * axes[j].y + axes[i].z * axes[j].z
-        assertTrue("orbit axes $i and $j must differ (dot=$dot)", abs(dot) < 0.995f)
-      }
-    }
-
-    // Falloff: 1 at the center, monotonic, exactly 0 with zero slope at the rim (no edge).
-    assertEquals(1f, AmbientBackdrop.falloff(0f), 0f)
-    assertEquals(0f, AmbientBackdrop.falloff(1f), 0f)
-    assertEquals(0f, AmbientBackdrop.falloff(1.5f), 0f)
-    var last = 1f
-    for (i in 1..100) {
-      val f = AmbientBackdrop.falloff(i / 100f)
-      assertTrue("falloff must not increase at r=${i / 100f}", f <= last)
-      last = f
-    }
-    assertTrue("rim slope must vanish", AmbientBackdrop.falloff(0.99f) - AmbientBackdrop.falloff(1f) < 1e-4f)
-    assertTrue("half-strength core must be broad", AmbientBackdrop.falloff(0.4f) > 0.5f)
-
-    // Billboard: a centered square, double-wound, no hit geometry is created for it.
-    val quad = AmbientBackdrop.billboard(7f)
-    assertEquals(4, quad.vertexCount)
-    assertEquals(12, quad.indices.size)
-    assertEquals(3.5f, quad.positions.filterIndexed { i, _ -> i % 3 == 0 }.max(), 0f)
-    assertEquals(0f, quad.positions.filterIndexed { i, _ -> i % 3 == 2 }.map { abs(it) }.max(), 0f)
-
-    val size = AmbientBackdrop.GLOW_TEXTURE_PX
-    for (glow in glows) {
-      // Broad: 30-50 degrees across; faint: center adds at most 20% of the brand color.
-      val deg = AmbientBackdrop.angularDiameterDeg(glow)
-      assertTrue("${glow.name} glow is $deg deg across", deg in 30f..50f)
-      assertTrue("${glow.name} peak ${glow.peak} must stay low-contrast", glow.peak in 0.08f..0.20f)
-      // Texture: opaque additive texels, black rim and corners (no visible quad edge or
-      // point), brightest at the center, bounded by the peak, smooth to the eye.
-      val texels = Array(size) { y -> IntArray(size) { x -> AmbientBackdrop.glowTexel(glow, x, y, size) } }
-      val green = { t: Int -> (t shr 8) and 0xFF }
-      val maxChannel = { t: Int -> maxOf((t shr 16) and 0xFF, (t shr 8) and 0xFF, t and 0xFF) }
-      for (row in texels) for (t in row) assertEquals("opaque texel", 0xFF, (t ushr 24) and 0xFF)
-      for (i in 0 until size) {
-        for (t in intArrayOf(texels[0][i], texels[size - 1][i], texels[i][0], texels[i][size - 1])) {
-          assertEquals("${glow.name} rim texel must be black", 0, t and 0xFFFFFF)
-        }
-      }
-      val peakCode = maxOf(
-        (glow.colorSrgb shr 16) and 0xFF,
-        (glow.colorSrgb shr 8) and 0xFF,
-        glow.colorSrgb and 0xFF,
-      ) * glow.peak
-      val all = texels.flatMap { it.toList() }
-      assertTrue("${glow.name} texel exceeds its peak", all.all { maxChannel(it) <= peakCode + 1f })
-      val centerTexel = texels[size / 2][size / 2]
-      assertTrue("${glow.name} center is brightest", maxChannel(centerTexel) >= all.maxOf { maxChannel(it) } - 1)
-      // No hard steps: neighbouring texels along a row differ by at most 2 code values.
-      for (row in texels) for (x in 1 until size) {
-        assertTrue("${glow.name} gradient step too sharp", abs(green(row[x]) - green(row[x - 1])) <= 2)
-      }
-
-      // Slow and distant: <= 2.5 deg/s, 8+ m away at all times, on its own plane, and the
-      // billboard faces the viewer while never rising near the zenith (stable orientation).
-      assertTrue(AmbientBackdrop.degreesPerSecond(glow) <= 2.5f)
-      assertTrue(glow.orbitRadiusM >= 8f)
-      assertTrue("${glow.name} glow must never reach the viewer", glow.orbitRadiusM - glow.diameterM / 2f > 4f)
-      val axis = AmbientBackdrop.orbitAxis(glow)
-      var t = 0f
-      while (t <= abs(glow.periodS)) {
-        val p = AmbientBackdrop.position(glow, center, t)
-        val dx = p.x - center.x
-        val dy = p.y - center.y
-        val dz = p.z - center.z
-        assertEquals(glow.orbitRadiusM, kotlin.math.sqrt(dx * dx + dy * dy + dz * dz), 1e-3f)
-        assertEquals("${glow.name} must stay in its orbit plane", 0f, dx * axis.x + dy * axis.y + dz * axis.z, 2e-3f)
-        val facing = AmbientBackdrop.facing(p, center)
-        assertEquals(1f, kotlin.math.sqrt(facing.x * facing.x + facing.y * facing.y + facing.z * facing.z), 1e-4f)
-        assertEquals(-dx / glow.orbitRadiusM, facing.x, 1e-3f)
-        assertTrue("${glow.name} must stay well below the zenith", abs(facing.y) < 0.85f)
-        // At 90 Hz the glow moves well under 2 cm per frame.
-        val step = AmbientBackdrop.position(glow, center, t + 1f / 90f)
-        val moved = kotlin.math.sqrt(
-          (step.x - p.x) * (step.x - p.x) + (step.y - p.y) * (step.y - p.y) + (step.z - p.z) * (step.z - p.z),
-        )
-        assertTrue("${glow.name} per-frame step $moved too fast", moved < 0.02f)
-        t += 5f
-      }
-      // Periodic: returns to its start after one orbit.
-      assertVec(AmbientBackdrop.position(glow, center, 0f), AmbientBackdrop.position(glow, center, abs(glow.periodS)))
-    }
-    // Different speeds and both directions.
-    assertEquals(4, glows.map { abs(it.periodS) }.toSet().size)
+    assertEquals(8, glows.size)
+    assertEquals(8, glows.map { abs(it.periodS) }.toSet().size)
+    assertEquals(8, glows.map { it.tiltRad to it.nodeRad }.toSet().size)
     assertTrue(glows.any { it.periodS > 0f } && glows.any { it.periodS < 0f })
-
+    for (glow in glows) {
+      assertTrue(360f / abs(glow.periodS) <= 1f)
+      assertTrue(glow.radiusRad in 0.54f..0.76f)
+      assertEquals(1f, (1f - cos(glow.radiusRad)) * glow.inverseExtent, 1e-5f)
+      val peak = maxOf(glow.channel(16), glow.channel(8), glow.channel(0))
+      assertTrue(peak in 0.10f..0.17f)
+      val axis = Vec3(sin(glow.tiltRad) * sin(glow.nodeRad), cos(glow.tiltRad), sin(glow.tiltRad) * cos(glow.nodeRad))
+      for (i in 0..90) {
+        val t = i / 90f * abs(glow.periodS)
+        val p = glow.direction(t)
+        assertEquals(1f, p.x*p.x + p.y*p.y + p.z*p.z, 1e-5f)
+        assertEquals(0f, axis.x*p.x + axis.y*p.y + axis.z*p.z, 1e-5f)
+        assertTrue(dist3(p, glow.direction(t + 1f / 90f)) < 0.00021f)
+      }
+      assertVec(glow.direction(0f), glow.direction(abs(glow.periodS)))
+    }
     // Reduced motion (Calm) holds the glows still; normal motion advances (with a clamped dt).
     assertEquals(12f, AmbientBackdrop.advance(12f, 0.016f, reducedMotion = true), 0f)
     assertEquals(12.016f, AmbientBackdrop.advance(12f, 0.016f, reducedMotion = false), 1e-5f)

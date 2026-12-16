@@ -380,3 +380,14 @@ Owner headset checks:
 7. If the glows look too strong or too faint, tune `AmbientBackdrop.GLOWS[*].peak` (0.12–0.18) and `SKY_SRGB`. The unit tests bound peak at 0.08–0.20.
 
 Worksheet stays ACTIVE until those worn checks are done.
+
+## Quest Home cylinder and sky, 2026-12-15
+
+The owner requested one JamSession ping-pong round with Gemini Neon and Claude Opus, then coordinator implementation. The Windows worksheet logger failed to import fcntl, so this entry records the sessions manually.
+
+- Google Gemini 4 Neon, xhigh, session `b7d59f0d-5e2c-465c-816e-9cd402db075d`. Its first command exited 1 after saving the draft in the provider transcript. The critique returned normally.
+- Anthropic Claude Opus 5.5, high, session `5c2c7919-9e06-4a30-bfb0-b6d0d16d6283`. Draft, critique and integration completed. Both sessions were for planning only.
+- Both recommended a stock cylinder for input and display, with a single procedural sky shader. Neon suggested omitting the rear material. The SDK marks it back-sided, so the implementation retains the native mesh. The front view still needs a worn check. Earlier cylinder failure remains undiagnosed.
+- This supersedes the old flat reference, intent calibration modes, separate visual bend and baked glow textures. The bar has an 80 cm arc on a 72 cm radius. The new center is 35 cm below eye level to maintain the three-degree clearance at the tips. No collision priority changes. The sky uses eight slow gradients, pitch-black outside their support, with screen-space dithering and a Calm hold.
+- Build and install passed on Quest 3S. The APK and installed base.apk SHA256 both measured `aadf89eabc09ff9896758b43aeff6d3b531fecabc203c6f9436b91f49c346495`. Native 53/53, companion 39/39, typecheck, lint, repo tests and build passed. MDS CI flagged animation performance and React Doctor.
+- Startup reported a 0.80 x 0.148 m controls surface and 63.661972 degrees for both requested and actual ISDK curvature. The eight-glow sky initialized. Sensor lock paused the activity and an XR runtime error was logged during the wake attempt. Check actual button UVs and radialErrorMm with controller and both hands, including the edges, then verify gradient smoothness and Calm in headset.

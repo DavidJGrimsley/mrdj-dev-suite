@@ -287,11 +287,11 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
       'utf8'
     );
     assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
-    // Floating messages, Home projects, centered controls (plus debug flat ref), and Project depth landing card.
+    // Floating messages, Home projects, centered controls, and Project depth landing card.
     assert.equal(idsXml.split('name="spatial_host_messages"').length, 2);
     assert.equal(idsXml.split('name="spatial_host_projects"').length, 2);
     assert.equal(idsXml.split('name="spatial_host_controls"').length, 2);
-    assert.equal(idsXml.split('name="spatial_host_controls_flat_ref"').length, 2);
+    assert.doesNotMatch(idsXml, /spatial_host_controls_flat_ref/);
     assert.equal(idsXml.split('name="spatial_host_project"').length, 2);
     assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
 
@@ -754,15 +754,9 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /"premultiplied" -> AlphaMode\.PREMULTIPLIED/);
   assert.match(activity, /includeGlass = false/);
   assert.match(activity, /alphaMode = MESSAGES_ALPHA_MODE/);
-  // The default control bar is a flat quad on the device-proven panel input path; standard SDK
-  // CylinderShapeOptions calibration is strictly gated behind BuildConfig.DEBUG, with no custom
-  // cylinder mesh creator, no manual IsdkCurvedPanel override, and no priority override.
-  assert.doesNotMatch(activity, /cylinderSurface|PanelShapeType\.CYLINDER|IsdkCurvedPanel\(/);
-  assert.match(
-    activity,
-    /if \(BuildConfig\.DEBUG && curveMode != ControlsCurveCalibrationMode\.FLAT\)/
-  );
-  assert.match(activity, /if \(!BuildConfig\.DEBUG\) return ControlsCurveCalibrationMode\.FLAT/);
+  // Stock cylinder shape is the single source for visualization and ISDK.
+  assert.doesNotMatch(activity, /cylinderSurface|IsdkCurvedPanel\(|controlsBend|controlsFlatRef/);
+  assert.match(activity, /shape = CylinderShapeOptions\(/);
   assert.match(activity, /registerInteractableObserver\(controls\)/);
   assert.match(activity, /unregisterInteractableObserver\(handle\)/);
   assert.match(activity, /PointerEventType\.Select\.id/);
@@ -779,7 +773,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     /HostLayout\.PROJECT -> listOfNotNull\(projectEntity\?\.let \{ it to projectYaw \}\)/
   );
   assert.match(activity, /messages_panel_config alphaMode=/);
-  assert.match(activity, /controls_panel_config alphaMode=/);
+  assert.match(activity, /panel_setup_complete surface=controls mode=mesh shape=cylinder/);
   // Views are touched on the UI thread when a page is shown.
   assert.match(
     activity,
@@ -1029,7 +1023,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(shortCmake, /\.nrq-nm-managed/);
 });
 
-test('Home control bar presses route through the proven flat panel input path to the shared bridge', () => {
+test('Home controls use one native cylinder and route presses through the shared bridge', () => {
   const activity = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
     'utf8'
@@ -1054,18 +1048,13 @@ test('Home control bar presses route through the proven flat panel input path to
   const projects = classBody('FloatingProjectsPanelSettings');
   const projectCard = classBody('FloatingProjectCardPanelSettings');
 
-  // 1. Physical input routing: messages, projects, and projectCard are always flat quads;
-  // controls defaults to QuadShapeOptions (with debug-only standard SDK CylinderShapeOptions
-  // calibration), with zero custom mesh creator or collision priority override.
+  // Only controls wrap around the viewer.
   for (const body of [messages, projects, projectCard]) {
     assert.match(body, /shape = QuadShapeOptions\(/);
     assert.doesNotMatch(body, /sceneMeshCreator =|panelShapeType|Cylinder|cylinder/);
   }
-  assert.match(
-    controls,
-    /curveMode: ControlsCurveCalibrationMode = ControlsCurveCalibrationMode\.FLAT/
-  );
-  assert.match(controls, /QuadShapeOptions\(/);
+  assert.doesNotMatch(controls, /QuadShapeOptions|BuildConfig|fallback/);
+  assert.match(controls, /radius = SpatialHostConfig\.CONTROLS_CURVE_RADIUS_M/);
   assert.match(controls, /CylinderShapeOptions\(/);
   assert.doesNotMatch(controls, /sceneMeshCreator =|cylinderSurface/);
   for (const body of [controls, messages, projects, projectCard]) {
@@ -1080,75 +1069,14 @@ test('Home control bar presses route through the proven flat panel input path to
   for (const body of [messages, projects, projectCard]) {
     assert.match(body, /return withPanelRenderOrder\(options\)/);
   }
-  // The production bar keeps the flat QuadShapeOptions input surface and only bends its drawn
-  // mesh; the debug cylinder path and the flat reference keep the SDK's own mesh.
-  assert.match(
-    controls,
-    /return if \(shape is QuadShapeOptions && bendVisual\) \{\s+withBentControlsMesh\(options\)\s+\} else \{\s+withPanelRenderOrder\(options\)\s+\}/
-  );
-  const bentHelper = activity.slice(
-    activity.indexOf('private fun withBentControlsMesh('),
-    activity.indexOf('private fun applyPanelRenderOrder(')
-  );
-  assert.match(bentHelper, /ControlsBentSurface\.build\(\)/);
-  assert.match(bentHelper, /SceneMesh\.meshWithMaterials\(/);
-  assert.match(bentHelper, /SceneMaterial\(texture, config\.alphaMode, config\.panelShader\)/);
-  assert.match(bentHelper, /setRenderOrder\(order\)/);
-  assert.match(bentHelper, /controls_bent_mesh_failed fallback=flat/);
-  assert.doesNotMatch(bentHelper, /panelShapeType|IsdkCurvedPanel|cylinderSurface|Cylinder/);
-  assert.match(
-    activity,
-    /FloatingControlsPanelSettings\(ControlsCurveCalibrationMode\.FLAT, bendVisual = false\)/
-  );
-  // Backdrop: navy skybox (display-sRGB baseColor, no linear conversion) plus four soft,
-  // additive, non-hittable glow billboards drawn before the panels without writing depth,
-  // advanced from the frame loop and held still under reduced motion (see AmbientBackdrop).
-  const backdrop = activity.slice(
-    activity.indexOf('private fun createAmbientBackdrop()'),
-    activity.indexOf('override fun onDestroy()')
-  );
-  assert.match(
-    backdrop,
-    /Mesh\(Uri\.parse\("mesh:\/\/skybox"\), hittable = MeshCollision\.NoCollision\)/
-  );
-  assert.match(backdrop, /AmbientBackdrop\.skyColor\(\)/);
-  assert.match(backdrop, /unlit = true/);
-  assert.match(backdrop, /Mesh\(Uri\.parse\(uri\), hittable = MeshCollision\.NoCollision\)/);
-  assert.match(backdrop, /registerMeshCreator\(uri\)/);
-  assert.match(
-    backdrop,
-    /SceneMaterial\(texture, AlphaMode\.ADDITIVE, SceneMaterial\.TEXTURED_UNLIT_SHADER\)/
-  );
-  assert.match(backdrop, /setBlendMode\(BlendMode\.ADDITIVE\)/);
-  assert.match(backdrop, /setDepthWrite\(DepthWrite\.DISABLE\)/);
-  assert.match(backdrop, /setRenderOrder\(AmbientBackdrop\.GLOW_RENDER_ORDER\)/);
-  assert.match(backdrop, /Filter\.LINEAR/);
-  assert.match(backdrop, /arrayOf\(material\),\s+false,/, 'glow meshes build no BVH');
-  assert.doesNotMatch(backdrop, /mesh:\/\/sphere|Sphere\(|srgbToLinear/);
-  assert.match(logic, /const val GLOW_RENDER_ORDER = -10/);
-  assert.match(logic, /const val PANEL_MESH_RENDER_ORDER = -1/);
-  assert.match(backdrop, /AmbientBackdrop\.advance\(ambientSeconds, dt, reducedMotion\)/);
-  assert.match(
-    activity,
-    /createAmbientBackdrop\(\)\r?\n\s+systemManager\.findSystem<AvatarSystem>\(\)/
-  );
-  assert.match(activity, /updateAmbientBackdrop\(dt\)/);
-  assert.match(logic, /const val SKY_SRGB = 0x0D1630/);
-  assert.match(
-    activity,
-    /if \(!BuildConfig\.DEBUG\) return true\r?\n\s+return intent\?\.getBooleanExtra\("controlsBend", true\) != false/
-  );
+  assert.match(controls, /return withPanelRenderOrder\(options\)/);
+  assert.doesNotMatch(activity, /withBentControlsMesh|setPanelCollisionPriority/);
+  assert.doesNotMatch(logic, /ControlsBentSurface|ControlsCurveCalibrationMode/);
   assert.match(controls, /width = SpatialHostConfig\.CONTROLS_WIDTH_M/);
   assert.match(controls, /height = SpatialHostConfig\.CONTROLS_HEIGHT_M/);
-  assert.doesNotMatch(activity, /setPanelCollisionPriority/);
-  assert.doesNotMatch(logic, /CONTROLS_RADIUS_M|CurvedPanelPlacement/);
-  // Default FLAT bar sits centered on its entity origin (CYLINDER_AXIS only shifts in debug calibration).
   assert.match(activity, /Transform\(controlsEntityPose\(controlsPlacement\)\)/);
-  assert.match(
-    activity,
-    /val origin = StageLayout\.controlsCalibrationOrigin\(placement, controlsCurveMode\(\)\)/
-  );
-  assert.doesNotMatch(activity, /curvedPanelPose/);
+  assert.match(activity, /val origin = placement\.axis/);
+  assert.match(activity, /placement\.radialErrorMeters\(/);
 
   // 2. Every surface, including the controls page, gets the same bridge and its own reply proxy.
   assert.match(
@@ -1161,7 +1089,7 @@ test('Home control bar presses route through the proven flat panel input path to
   // the current snapshot (and the controls page the latest reveal), whatever the layout.
   assert.match(
     activity,
-    /PanelCommand\.Ready -> \{\r?\n\s+publishSnapshot\(\)\r?\n\s+if \(\(surface == Surface\.CONTROLS \|\| surface == Surface\.CONTROLS_FLAT_REF\) && revealedMessageId > 0\) \{/
+    /PanelCommand\.Ready -> \{\r?\n\s+publishSnapshot\(\)\r?\n\s+if \(surface == Surface\.CONTROLS && revealedMessageId > 0\) \{/
   );
   assert.match(
     activity,
@@ -1219,4 +1147,29 @@ test('Home control bar presses route through the proven flat panel input path to
   assert.ok(logic.includes(`const val TARGETING_LINE = "${requested}"`));
   assert.ok(meetInfieTs.includes(`export const TARGET_LINE = "${requested}";`));
   assert.doesNotMatch(`${logic}\n${meetInfieTs}`, /A controller ray, a pinch, or a tap all work/);
+});
+
+test('Quest sky builds with the Spatial shader plugin and renders eight gradients in one pass', () => {
+  const root = 'buildscript {\n  dependencies {\n  }\n}';
+  const patched = withQuestSpatialHost.patchProjectGradle(root);
+  assert.match(patched, /spatial-gradle-plugin-impl:0\.15\.0/);
+  assert.equal(withQuestSpatialHost.patchProjectGradle(patched), patched);
+  const app = withQuestSpatialHost.patchGradle(sampleGradle);
+  assert.match(app, /apply plugin: "com\.meta\.spatial\.plugin"/);
+  assert.match(app, /tools\/quest\/spatialhost\/shaders/);
+  const dir = path.join(process.cwd(), 'tools/quest/spatialhost');
+  const activity = fs.readFileSync(path.join(dir, 'SpatialHostActivity.kt'), 'utf8');
+  assert.match(activity, /SceneMaterial\.custom\("i2Sky"/);
+  assert.match(activity, /SceneMesh\.skybox\(100f, material\)/);
+  assert.match(activity, /Mesh\(Uri\.parse\(uri\), hittable = MeshCollision\.NoCollision\)/);
+  assert.match(activity, /AmbientBackdrop\.advance\(ambientSeconds, dt, reducedMotion\)/);
+  assert.match(activity, /updateAmbientBackdrop\(dt\)/);
+  assert.doesNotMatch(activity, /glowTexel|Bitmap\.createBitmap|i2glow/);
+  const shader = fs.readFileSync(path.join(dir, 'shaders/i2Sky.frag'), 'utf8');
+  assert.match(shader, /vec4 centers\[8\]/);
+  assert.match(shader, /vec4 colors\[8\]/);
+  assert.match(shader, /vec3 rgb = vec3\(0\.0\)/);
+  assert.match(shader, /rgb \+= sky\.colors\[i\]\.rgb \* \(k \* k \* k\)/);
+  assert.match(shader, /gl_FragCoord\.xy/);
+  assert.doesNotMatch(shader, /sampler2D|texture\(/);
 });

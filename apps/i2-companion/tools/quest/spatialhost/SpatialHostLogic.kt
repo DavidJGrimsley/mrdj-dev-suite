@@ -5,7 +5,6 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import java.util.Locale
@@ -75,35 +74,18 @@ internal object SpatialHostConfig {
   /** Single approaching Project depth landing card (486 x 319 CSS px at 760 dp/m). */
   const val PROJECT_CARD_WIDTH_M = 0.64f
   const val PROJECT_CARD_HEIGHT_M = 0.42f
-  /**
-   * Independent centered, low-FOV, tap-friendly control bar, pitched 24 deg upward toward the
-   * viewer at comfortable direct hand-poke reach (0.50 m). Its input surface is the same flat
-   * `QuadShapeOptions` panel path as the messages and sign-in panels (device-proven for both the
-   * controller ray and direct hand poke); only its drawn mesh is gently bent (see
-   * [ControlsBentSurface]). At 1280 dp/m, 0.80 x 0.148 m provides 1024 x 189 CSS px for the
-   * desktop Header actions, inline upper tray, and >= 42 mm tall hand-poke targets. Widening from
-   * 0.72 m moved the far corners toward the Messages arc, so [CONTROLS_DISTANCE_M] came in 2 cm
-   * (0.50 -> 0.48 m) to keep every bar point >= 10 cm in front of it, and [CONTROLS_BELOW_EYE_M]
-   * dropped 5 mm (0.34 -> 0.345 m) to keep the far corners >= 3 deg below it in the eye line.
-   */
+  // Cylinder width is arc length. Keep 1024 CSS px and the existing 24 degree pitch.
   const val CONTROLS_WIDTH_M = 0.80f
   const val CONTROLS_HEIGHT_M = 0.148f
   const val CONTROLS_DP_PER_M = 1280f
   const val CONTROLS_RESOLUTION_SCALE = 1.5f
   const val CONTROLS_DISTANCE_M = 0.48f
-  const val CONTROLS_BELOW_EYE_M = 0.345f
+  // The raised ends need an extra 5 mm of clearance below the Home panels.
+  const val CONTROLS_BELOW_EYE_M = 0.350f
   const val CONTROLS_PITCH_RAD = 0.41887903f // 24 degrees tilted upward toward viewer
-  /**
-   * Radius of the production bar's bent visual mesh. Over the 0.80 m chord the arc rises
-   * 20 mm at its ends; the flat input plane sits at mid-depth, so the drawn surface is never
-   * more than [ControlsBentSurface.maxDepthDeviation] (10 mm) in front of or behind it.
-   */
-  const val CONTROLS_CURVE_RADIUS_M = 4.0f
-  /** Vertical strips in the bent mesh; 48 keeps the chord error below 0.03 mm. */
-  const val CONTROLS_CURVE_COLUMNS = 48
-  /** Debug-only standard SDK cylinder calibration parameters (flat input remains default). */
-  const val CONTROLS_DEBUG_CURVE_RADIUS_M = 2.0f
-  const val CONTROLS_FLAT_REF_OFFSET_M = 0.18f
+  // 63.66 degrees across, with the ends 108 mm forward along the center normal.
+  const val CONTROLS_CURVE_RADIUS_M = 0.72f
+  val controlsFovDegrees = Math.toDegrees((CONTROLS_WIDTH_M / CONTROLS_CURVE_RADIUS_M).toDouble()).toFloat()
   /** Smooth glide when transitioning from Meet Infie slots into Home Depth layout. */
   const val HOME_SETTLE_GLIDE_S = 0.60f
   /** Home <-> Project depth transition timings and spatial motion bounds. */
@@ -801,6 +783,21 @@ internal class HostSession {
   @Synchronized
   fun isReady(): Boolean = stage == SessionStage.READY
 
+  @Synchronized
+  fun backdropBrightness(reducedMotion: Boolean): Float = when {
+    stage == SessionStage.SIGN_IN -> 0f
+    stage == SessionStage.READY || reducedMotion -> 1f
+    else -> {
+      val orbitStart = InfieEntrance.orbitStart(entranceKind)
+      if (entranceKind == EntranceKind.REPLAY && entranceSeconds < orbitStart) {
+        1f - InfieEntrance.smoother(entranceSeconds / orbitStart)
+      } else {
+        val orbitDuration = InfieEntrance.landedAt(entranceKind) - orbitStart
+        InfieEntrance.smoother((entranceSeconds - orbitStart) / orbitDuration)
+      }
+    }
+  }
+
   /** Infie's opacity: hidden before sign-in, then a smoothstep fade unless motion is reduced. A replay starts visible. */
   @Synchronized
   fun infieOpacity(reducedMotion: Boolean): Float = when (stage) {
@@ -1211,254 +1208,50 @@ internal data class PanelPlacement(
   val forwardToViewer: HorizontalDir,
 )
 
-/** Vertex data for a custom panel mesh, ready for `SceneMesh.meshWithMaterials`. */
-internal class BentPanelMesh(
-  val positions: FloatArray,
-  val normals: FloatArray,
-  val uvs: FloatArray,
-  val indices: IntArray,
-) {
-  val vertexCount: Int get() = positions.size / 3
-}
-
-/**
- * The production control bar's drawn surface: a flat panel bent around a vertical axis on the
- * viewer's side so its ends lean toward the viewer.
- *
- * Input stays on the flat `QuadShapeOptions` surface (the path proven on the headset for the
- * controller ray and direct hand poke). Previous curved bars changed the ISDK collision surface
- * (`CylinderShapeOptions` + `IsdkCurvedPanel`) and never established that the drawn and touchable
- * cylinders coincided. Here the collision surface does not change at all; only the mesh does:
- * - Each column keeps the flat panel's local X, so the pixel at texture `u` is drawn directly in
- *   front of or behind the flat point that ISDK maps to the same `u` (no sideways error).
- * - The flat input plane sits at the arc's mid-depth, so the drawn surface is at most
- *   [maxDepthDeviation] from it: behind it at the center, in front of it at both ends.
- *
- * Frame (Spatial SDK is left-handed: +X right, +Y up, +Z away from the viewer): the panel front
- * faces local -Z. Texture `u` grows toward +X (the viewer's right) and `v = 0` is the page top,
- * matching ISDK hit UVs (`u = 0.80` -> page x 80%; `v = 0.20` -> page y 20%).
- */
-internal object ControlsBentSurface {
-  /** How far the arc's ends rise toward the viewer relative to its center. */
-  fun sagitta(widthMeters: Float, radiusMeters: Float): Float {
-    val half = widthMeters / 2f
-    require(radiusMeters > half) { "radius must exceed half the width" }
-    return radiusMeters - sqrt(radiusMeters * radiusMeters - half * half)
-  }
-
-  /** The largest distance between the drawn surface and the flat input plane. */
-  fun maxDepthDeviation(widthMeters: Float, radiusMeters: Float): Float = sagitta(widthMeters, radiusMeters) / 2f
-
-  /** Local Z of the drawn surface at local [x] (negative = toward the viewer). */
-  fun localZ(x: Float, widthMeters: Float, radiusMeters: Float): Float {
-    val rise = radiusMeters - sqrt(radiusMeters * radiusMeters - x * x)
-    return maxDepthDeviation(widthMeters, radiusMeters) - rise
-  }
-
-  fun build(
-    widthMeters: Float = SpatialHostConfig.CONTROLS_WIDTH_M,
-    heightMeters: Float = SpatialHostConfig.CONTROLS_HEIGHT_M,
-    radiusMeters: Float = SpatialHostConfig.CONTROLS_CURVE_RADIUS_M,
-    columns: Int = SpatialHostConfig.CONTROLS_CURVE_COLUMNS,
-  ): BentPanelMesh {
-    require(columns >= 1)
-    val half = maxDepthDeviation(widthMeters, radiusMeters)
-    // The bend's axis lies on the viewer's side: x = 0, z = half - radius.
-    val axisZ = half - radiusMeters
-    val vertices = (columns + 1) * 2
-    val positions = FloatArray(vertices * 3)
-    val normals = FloatArray(vertices * 3)
-    val uvs = FloatArray(vertices * 2)
-    for (i in 0..columns) {
-      val u = i.toFloat() / columns
-      val x = (u - 0.5f) * widthMeters
-      val z = localZ(x, widthMeters, radiusMeters)
-      val nx = -x / radiusMeters
-      val nz = (axisZ - z) / radiusMeters
-      for (row in 0..1) {
-        val k = i * 2 + row
-        val y = if (row == 0) heightMeters / 2f else -heightMeters / 2f
-        positions[k * 3] = x
-        positions[k * 3 + 1] = y
-        positions[k * 3 + 2] = z
-        normals[k * 3] = nx
-        normals[k * 3 + 1] = 0f
-        normals[k * 3 + 2] = nz
-        uvs[k * 2] = u
-        uvs[k * 2 + 1] = row.toFloat()
-      }
-    }
-    // Both windings, like the SDK's default thin panel box, so the bar never depends on an
-    // unverified front-face convention.
-    val indices = IntArray(columns * 12)
-    var n = 0
-    for (i in 0 until columns) {
-      val top = i * 2
-      val bottom = top + 1
-      val nextTop = top + 2
-      val nextBottom = top + 3
-      for (tri in intArrayOf(top, bottom, nextTop, nextTop, bottom, nextBottom)) indices[n++] = tri
-      for (tri in intArrayOf(top, nextTop, bottom, nextTop, nextBottom, bottom)) indices[n++] = tri
-    }
-    return BentPanelMesh(positions, normals, uvs, indices)
-  }
-}
-
-/**
- * The immersive backdrop: a dark navy sky with four broad, soft, low-contrast brand-colored
- * glows (the desktop app's radial-gradient background) slowly orbiting the viewer, each on its
- * own tilted plane, direction and speed.
- *
- * Color space: Spatial SDK 0.15.0 uses `Material.baseColor` and unlit texture texels as
- * display (sRGB) values. A Quest 3S capture of the previous build showed the sky at exactly
- * `linear(#0a0814) x 255` = (1,1,1) and the teal light at (1,27,25), so values here are passed
- * as sRGB / 255 with no linear conversion.
- *
- * Each glow is an additive, unlit, depth-write-off billboard whose texture falls smoothly to
- * pure black at its rim, so it can never show an edge, point or streak, and its draw order
- * cannot pop. Comfort: glows stay 8-11.5 m away, never cross the viewer, take 2.5-4.5 minutes
- * per orbit (<= 2.4 deg/s), never flash, and freeze under reduced motion. Performance: one
- * opaque sky plus four 4-vertex quads sharing small static textures; nothing is hittable.
- */
+/** World-space sky directions. All color mixing and quantization happen in i2Sky.frag. */
 internal object AmbientBackdrop {
-  /** Dark navy sky, a bluer take on the IDE's dark gradient base, still dark enough to rest the eyes. */
-  const val SKY_SRGB = 0x0D1630
-  /** Glow texture edge length; bilinear filtering smooths it over the 40-degree billboard. */
-  const val GLOW_TEXTURE_PX = 128
-  /** Translucent queue order below the panels (-1) and ISDK cursors (0), so glows draw first. */
-  const val GLOW_RENDER_ORDER = -10
-
   data class OrbitGlow(
-    val name: String,
     val colorSrgb: Int,
-    val orbitRadiusM: Float,
-    /** Seconds per orbit; the sign sets the direction. */
     val periodS: Float,
-    /** Orbit plane tilt about X, then turned about Y by [nodeRad]. */
     val tiltRad: Float,
     val nodeRad: Float,
     val phaseRad: Float,
-    /** Billboard width and height. */
-    val diameterM: Float,
-    /** Fraction of the brand color added at the glow's center (kept low-contrast). */
+    val radiusRad: Float,
     val peak: Float,
+  ) {
+    val inverseExtent = 1f / (1f - cos(radiusRad))
+    fun channel(shift: Int) = ((colorSrgb shr shift) and 255) * peak / 255f
+
+    /** Tilt the unit orbit about X, then turn it about Y. Negative periods reverse direction. */
+    fun direction(seconds: Float): Vec3 {
+      val theta = phaseRad + (2.0 * Math.PI * seconds / periodS).toFloat()
+      val x = cos(theta)
+      val z = sin(theta) * cos(tiltRad)
+      return Vec3(
+        x * cos(nodeRad) + z * sin(nodeRad),
+        -sin(theta) * sin(tiltRad),
+        -x * sin(nodeRad) + z * cos(nodeRad),
+      )
+    }
+  }
+
+  // Spread the initial centers around the viewer. Each lobe fades into black over 31 to 43 degrees.
+  val GLOWS = listOf(
+    OrbitGlow(0x2DD4BF,  380f,  0.35f, 0.0f, 0.12f, 0.71f, 0.16f),
+    OrbitGlow(0xABEFA3, -430f, -0.60f, 1.2f, 2.10f, 0.55f, 0.12f),
+    OrbitGlow(0x7DD3FC,  475f,  0.95f, 2.4f, 4.00f, 0.69f, 0.15f),
+    OrbitGlow(0xA78BFA, -535f, -0.25f, 3.7f, 5.88f, 0.75f, 0.16f),
+    OrbitGlow(0x60A5FA,  410f,  0.56f, 0.7f, 3.85f, 0.64f, 0.14f),
+    OrbitGlow(0x5EEAD4, -495f, -0.80f, 2.0f, 5.92f, 0.67f, 0.12f),
+    OrbitGlow(0x7B9AB5,  555f,  0.46f, 4.7f, 3.10f, 0.59f, 0.16f),
+    OrbitGlow(0x34D399, -590f, -0.44f, 5.5f, 4.68f, 0.61f, 0.125f),
   )
 
-  val GLOWS: List<OrbitGlow> = listOf(
-    OrbitGlow("teal", 0x2DD4BF, 9.0f, 150f, 0.35f, 0.0f, 0.0f, 7.0f, 0.16f),
-    OrbitGlow("mint", 0xABEFA3, 10.5f, -190f, -0.60f, 1.2f, 2.1f, 8.0f, 0.12f),
-    OrbitGlow("sky", 0x7DD3FC, 8.0f, 230f, 0.95f, 2.4f, 4.0f, 6.0f, 0.15f),
-    OrbitGlow("purple", 0xA78BFA, 11.5f, -270f, -0.25f, 3.7f, 5.2f, 9.0f, 0.18f),
-  )
-
-  private fun channels(srgb: Int): FloatArray = floatArrayOf(
-    ((srgb shr 16) and 0xFF) / 255f,
-    ((srgb shr 8) and 0xFF) / 255f,
-    (srgb and 0xFF) / 255f,
-  )
-
-  /** Sky `baseColor` in the display (sRGB 0..1) values the SDK expects. */
-  fun skyColor(): FloatArray = channels(SKY_SRGB)
-
-  /**
-   * Radial falloff for normalized radius `r` (0 center, 1 rim): `(1 - r^2)^3`. Gaussian-like,
-   * monotonic, exactly 0 with zero slope at the rim, so the billboard edge is invisible.
-   */
-  fun falloff(r: Float): Float {
-    if (r >= 1f) return 0f
-    val k = 1f - r * r
-    return k * k * k
-  }
-
-  /**
-   * One opaque ARGB texel of a glow texture (additive: black adds nothing). A fixed +/- half
-   * code-value ordered dither keeps the shallow gradient from banding; the rim stays pure black.
-   */
-  fun glowTexel(glow: OrbitGlow, x: Int, y: Int, size: Int = GLOW_TEXTURE_PX): Int {
-    val half = size / 2f
-    val dx = (x + 0.5f - half) / half
-    val dy = (y + 0.5f - half) / half
-    val f = falloff(kotlin.math.sqrt(dx * dx + dy * dy)) * glow.peak
-    if (f <= 0f) return 0xFF000000.toInt()
-    val bayer = intArrayOf(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
-    val dither = (bayer[(y and 3) * 4 + (x and 3)] + 0.5f) / 16f - 0.5f
-    val c = channels(glow.colorSrgb)
-    val rgb = IntArray(3) { (c[it] * f * 255f + dither).roundToInt().coerceIn(0, 255) }
-    return (0xFF shl 24) or (rgb[0] shl 16) or (rgb[1] shl 8) or rgb[2]
-  }
-
-  /** Visual size of a glow as seen from the orbit center. */
-  fun angularDiameterDeg(glow: OrbitGlow): Float =
-    (2.0 * atan2(glow.diameterM / 2.0, glow.orbitRadiusM.toDouble()) * 180.0 / Math.PI).toFloat()
-
-  /** Unit normal of the glow's orbit plane. */
-  fun orbitAxis(glow: OrbitGlow): Vec3 = Vec3(
-    sin(glow.tiltRad) * sin(glow.nodeRad),
-    cos(glow.tiltRad),
-    sin(glow.tiltRad) * cos(glow.nodeRad),
-  )
-
-  /** Degrees per second the glow travels around the viewer. */
-  fun degreesPerSecond(glow: OrbitGlow): Float = 360f / abs(glow.periodS)
-
-  fun position(glow: OrbitGlow, center: Vec3, timeSeconds: Float): Vec3 {
-    val theta = glow.phaseRad + (2.0 * Math.PI * timeSeconds / glow.periodS).toFloat()
-    val cx = cos(theta) * glow.orbitRadiusM
-    val cz = sin(theta) * glow.orbitRadiusM
-    // Tilt about X, then turn about Y.
-    val ty = -cz * sin(glow.tiltRad)
-    val tz = cz * cos(glow.tiltRad)
-    return Vec3(
-      center.x + cx * cos(glow.nodeRad) + tz * sin(glow.nodeRad),
-      center.y + ty,
-      center.z - cx * sin(glow.nodeRad) + tz * cos(glow.nodeRad),
-    )
-  }
-
-  /** Unit direction from a glow toward the orbit center; the billboard's plane faces it. */
-  fun facing(position: Vec3, center: Vec3): Vec3 {
-    val x = center.x - position.x
-    val y = center.y - position.y
-    val z = center.z - position.z
-    val len = kotlin.math.sqrt(x * x + y * y + z * z)
-    return Vec3(x / len, y / len, z / len)
-  }
-
-  /**
-   * A flat square billboard in its local XY plane (faces local +/-Z), UV (0,0) at the top-left,
-   * wound both ways so it shows from either side like the SDK's own panel box.
-   */
-  fun billboard(diameterM: Float): BentPanelMesh {
-    val h = diameterM / 2f
-    val positions = floatArrayOf(-h, h, 0f, h, h, 0f, -h, -h, 0f, h, -h, 0f)
-    val normals = floatArrayOf(0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f)
-    val uvs = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
-    val indices = intArrayOf(0, 1, 2, 1, 3, 2, 0, 2, 1, 1, 2, 3)
-    return BentPanelMesh(positions, normals, uvs, indices)
-  }
-
-  /** Advances orbit time; reduced motion holds every glow still (no jump when it resumes). */
   fun advance(timeSeconds: Float, dtSeconds: Float, reducedMotion: Boolean): Float =
     if (reducedMotion) timeSeconds else timeSeconds + dtSeconds.coerceIn(0f, 0.1f)
 }
 
-internal enum class ControlsCurveCalibrationMode(val wire: String) {
-  FLAT("flat"),
-  CYLINDER_AXIS("cylinder-axis"),
-  CYLINDER_MIDPOINT("cylinder-midpoint");
-
-  companion object {
-    fun fromWire(value: String?): ControlsCurveCalibrationMode =
-      entries.firstOrNull { it.wire == value } ?: FLAT
-  }
-}
-
-/**
- * Pose and geometry for the flat, upward-tilted control bar panel (`QuadShapeOptions`).
- *
- * A flat Spatial SDK panel is centered on its entity origin with its visible front facing
- * local `-Z`, so the entity sits exactly at [surfaceCenter] and faces [frontDir].
- */
+/** SDK cylinder axis, pitched about local X. Local +Z runs from axis to arc midpoint. */
 internal data class TiltedPanelPlacement(
   val surfaceCenter: Vec3,
   /** Unit 3D vector from the panel center toward the viewer (tilted upward by [pitchRad]). */
@@ -1469,23 +1262,34 @@ internal data class TiltedPanelPlacement(
   val heightMeters: Float,
   val pitchRad: Float,
 ) {
-  /**
-   * World-space point on the tilted flat surface for normalized `(u, v)` in `[0, 1]`
-   * (`u = 0` viewer's left -> `u = 1` viewer's right; `v = 0` bottom -> `v = 1` top).
-   */
+  val radius = SpatialHostConfig.CONTROLS_CURVE_RADIUS_M
+  val axis = Vec3(
+    surfaceCenter.x + frontDir.x * radius,
+    surfaceCenter.y + frontDir.y * radius,
+    surfaceCenter.z + frontDir.z * radius,
+  )
+
+  /** Normalized arc length left to right and height bottom to top. Texture V runs downward. */
   fun surfacePoint(u: Float, v: Float): Vec3 {
-    val xOff = (u.coerceIn(0f, 1f) - 0.5f) * widthMeters
-    val yOff = (v.coerceIn(0f, 1f) - 0.5f) * heightMeters
-    val right = StageLayout.viewerRight(horizontalFront)
-    // Local +Y on the tilted panel leans back away from the viewer as frontDir pitches upward.
-    val localUpX = -horizontalFront.x * sin(pitchRad)
-    val localUpY = cos(pitchRad)
-    val localUpZ = -horizontalFront.z * sin(pitchRad)
+    val angle = (u - 0.5f) * widthMeters / radius
+    val x = radius * sin(angle)
+    val y = (v - 0.5f) * heightMeters
+    val z = radius * cos(angle)
     return Vec3(
-      x = surfaceCenter.x + right.x * xOff + localUpX * yOff,
-      y = surfaceCenter.y + localUpY * yOff,
-      z = surfaceCenter.z + right.z * xOff + localUpZ * yOff,
+      axis.x - horizontalFront.z * x - horizontalFront.x * sin(pitchRad) * y - frontDir.x * z,
+      axis.y + cos(pitchRad) * y - frontDir.y * z,
+      axis.z + horizontalFront.x * x - horizontalFront.z * sin(pitchRad) * y - frontDir.z * z,
     )
+  }
+
+  /** Compare actual SDK world hits to the cylinder, independent of the reported texture UV. */
+  fun radialErrorMeters(hit: Vec3): Float {
+    val dx = hit.x - axis.x
+    val dy = hit.y - axis.y
+    val dz = hit.z - axis.z
+    val x = -horizontalFront.z * dx + horizontalFront.x * dz
+    val z = -(frontDir.x * dx + frontDir.y * dy + frontDir.z * dz)
+    return sqrt(x * x + z * z) - radius
   }
 }
 
@@ -1637,7 +1441,7 @@ internal object StageLayout {
   }
 
   /**
-   * Centered (`yaw = 0`), lower-FOV flat control bar pitched upward toward the nominal
+   * Centered (`yaw = 0`), lower-FOV cylindrical control bar pitched upward toward the nominal
    * viewer at comfortable direct hand-poke reach.
    */
   fun controls(anchor: PanelPlacement): TiltedPanelPlacement {
@@ -1660,46 +1464,6 @@ internal object StageLayout {
       widthMeters = SpatialHostConfig.CONTROLS_WIDTH_M,
       heightMeters = SpatialHostConfig.CONTROLS_HEIGHT_M,
       pitchRad = pitch,
-    )
-  }
-
-  /**
-   * Computes the entity transform origin for the controls panel under a calibration mode:
-   * - [ControlsCurveCalibrationMode.FLAT] and [ControlsCurveCalibrationMode.CYLINDER_MIDPOINT]
-   *   place the entity at [TiltedPanelPlacement.surfaceCenter].
-   * - [ControlsCurveCalibrationMode.CYLINDER_AXIS] places the entity at the cylinder axis
-   *   (`surfaceCenter + frontDir * radiusMeters`) so local `(0, 0, +R)` lands on `surfaceCenter`.
-   */
-  fun controlsCalibrationOrigin(
-    placement: TiltedPanelPlacement,
-    mode: ControlsCurveCalibrationMode,
-    radiusMeters: Float = SpatialHostConfig.CONTROLS_DEBUG_CURVE_RADIUS_M,
-  ): Vec3 = when (mode) {
-    ControlsCurveCalibrationMode.FLAT,
-    ControlsCurveCalibrationMode.CYLINDER_MIDPOINT -> placement.surfaceCenter
-    ControlsCurveCalibrationMode.CYLINDER_AXIS -> Vec3(
-      x = placement.surfaceCenter.x + placement.frontDir.x * radiusMeters,
-      y = placement.surfaceCenter.y + placement.frontDir.y * radiusMeters,
-      z = placement.surfaceCenter.z + placement.frontDir.z * radiusMeters,
-    )
-  }
-
-  /**
-   * Optional debug flat-reference bar placed slightly below the primary controls bar along its
-   * local down axis so curved and flat inputs can be compared side-by-side without overlapping.
-   */
-  fun controlsFlatReference(anchor: PanelPlacement): TiltedPanelPlacement {
-    val primary = controls(anchor)
-    val offset = SpatialHostConfig.CONTROLS_FLAT_REF_OFFSET_M
-    val localUpX = -primary.horizontalFront.x * sin(primary.pitchRad)
-    val localUpY = cos(primary.pitchRad)
-    val localUpZ = -primary.horizontalFront.z * sin(primary.pitchRad)
-    return primary.copy(
-      surfaceCenter = Vec3(
-        x = primary.surfaceCenter.x - localUpX * offset,
-        y = primary.surfaceCenter.y - localUpY * offset,
-        z = primary.surfaceCenter.z - localUpZ * offset,
-      ),
     )
   }
 

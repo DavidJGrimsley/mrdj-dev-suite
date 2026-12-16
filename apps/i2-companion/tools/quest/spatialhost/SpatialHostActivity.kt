@@ -2,7 +2,6 @@ package com.mrdj.i2companion
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -31,7 +30,6 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.meta.spatial.core.Color4
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
@@ -45,12 +43,10 @@ import com.meta.spatial.isdk.IsdkCurvedPanel
 import com.meta.spatial.isdk.IsdkDefaultCursorSystem
 import com.meta.spatial.isdk.IsdkPanelDimensions
 import com.meta.spatial.isdk.IsdkSystem
-import com.meta.spatial.runtime.AddressMode
 import com.meta.spatial.runtime.AlphaMode
 import com.meta.spatial.runtime.BlendMode
 import com.meta.spatial.runtime.ButtonBits
 import com.meta.spatial.runtime.DepthWrite
-import com.meta.spatial.runtime.Filter
 import com.meta.spatial.runtime.HitInfo
 import com.meta.spatial.runtime.InputListener
 import com.meta.spatial.runtime.PanelConfigOptions
@@ -58,12 +54,11 @@ import com.meta.spatial.runtime.PanelInputListener
 import com.meta.spatial.runtime.PointerEvent
 import com.meta.spatial.runtime.PointerEventType
 import com.meta.spatial.runtime.ReferenceSpace
-import com.meta.spatial.runtime.SamplerConfig
 import com.meta.spatial.runtime.SceneMaterial
+import com.meta.spatial.runtime.SceneMaterialAttribute
+import com.meta.spatial.runtime.SceneMaterialDataType
 import com.meta.spatial.runtime.SceneMesh
 import com.meta.spatial.runtime.SceneObject
-import com.meta.spatial.runtime.SceneTexture
-import com.meta.spatial.runtime.SortOrder
 import com.meta.spatial.toolkit.Animated
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.AvatarSystem
@@ -71,7 +66,6 @@ import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.ControllerType
 import com.meta.spatial.toolkit.CylinderShapeOptions
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
-import com.meta.spatial.toolkit.Material
 import com.meta.spatial.toolkit.Mesh
 import com.meta.spatial.toolkit.MeshCollision
 import com.meta.spatial.toolkit.Panel
@@ -119,10 +113,7 @@ import java.util.concurrent.atomic.AtomicLong
  * independent floating surfaces appear:
  * - A flat transparent messages panel on Infie's right (`+18°`) holding her rolling
  *   3-message stack and chat composer (`AlphaMode.PREMULTIPLIED`, no glass frame).
- * - A centered (`0°`), low-FOV flat control bar tilted upward at direct hand-poke reach,
- *   using the same flat-quad panel input path as the messages and sign-in panels (the
- *   device-proven route for both the controller ray and direct hand poke), staying fixed
- *   to `stageAnchor` so targets never drift underneath a reaching finger.
+ * - A cylindrical control bar fixed to the stage, with SDK-managed curved ray and poke input.
  * Both surfaces share render order [SpatialHostConfig.PANEL_MESH_RENDER_ORDER] (`-1`,
  * within SDK 0.15.0's documented `-3..+3` range) so ISDK cursors and lasers (order `0`)
  * draw cleanly in front. Tutorial and Home share both surfaces seamlessly.
@@ -170,11 +161,6 @@ class SpatialHostActivity : AppSystemActivity() {
     PROJECTS("surface=projects&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
     /** Independent centered, low-FOV, tap-friendly Control Panel. */
     CONTROLS("surface=controls&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
-    /** Debug-only flat reference bar for side-by-side cylinder calibration. */
-    CONTROLS_FLAT_REF(
-      "surface=controls&blend=${SpatialHostConfig.MESSAGES_BLEND}&curveCal=flat-ref",
-      Color.TRANSPARENT,
-    ),
     /** Single approaching Project depth landing card. */
     PROJECT("surface=project&blend=${SpatialHostConfig.MESSAGES_BLEND}", Color.TRANSPARENT),
   }
@@ -206,7 +192,7 @@ class SpatialHostActivity : AppSystemActivity() {
   private data class MistRig(val sceneObject: SceneObject, val nodes: IntArray, val parent: Int)
 
   /**
-   * Wraps the default quad mesh creator so translucent panel materials (and Sign-In's
+   * Wraps the SDK shape's mesh creator so translucent panel materials (and Sign-In's
    * additive glass rim) get [SpatialHostConfig.PANEL_MESH_RENDER_ORDER] at creation and
    * across any reshape, guaranteeing ISDK cursors and lasers (order 0) draw on top.
    */
@@ -219,48 +205,6 @@ class SpatialHostActivity : AppSystemActivity() {
     options.sceneMeshCreator = { texture ->
       baseCreator(this, texture).also { mesh ->
         mesh.materials?.forEach { it.setRenderOrder(order) }
-      }
-    }
-    return options
-  }
-
-  /**
-   * Production control bar mesh: draws the panel texture on [ControlsBentSurface] (a gentle
-   * concave bend) while the panel keeps its `QuadShapeOptions` shape, so ISDK's ray and poke
-   * surface remains the device-proven flat plane. The material mirrors the SDK's own panel
-   * material (texture, alpha mode, shader, unlit, stereo) with the shared render order. If the
-   * custom mesh cannot be created the SDK's flat mesh is used instead.
-   */
-  @OptIn(SpatialSDKExperimentalAPI::class)
-  private fun withBentControlsMesh(
-    options: PanelConfigOptions,
-    order: Int = SpatialHostConfig.PANEL_MESH_RENDER_ORDER,
-  ): PanelConfigOptions {
-    val baseCreator = options.generateSceneMeshCreator()
-    val bent = ControlsBentSurface.build()
-    val white = IntArray(bent.vertexCount) { -1 }
-    options.sceneMeshCreator = { texture ->
-      val config = this
-      try {
-        val material = SceneMaterial(texture, config.alphaMode, config.panelShader)
-        material.setUnlit(config.unlit)
-        material.setStereoMode(config.stereoMode)
-        material.setRenderOrder(order)
-        SceneMesh.meshWithMaterials(
-          bent.positions,
-          bent.normals,
-          bent.uvs,
-          white,
-          bent.indices,
-          intArrayOf(0, bent.indices.size),
-          arrayOf(material),
-          true,
-        )
-      } catch (error: Throwable) {
-        Log.e(TAG, "controls_bent_mesh_failed fallback=flat", error)
-        baseCreator(config, texture).also { mesh ->
-          mesh.materials?.forEach { it.setRenderOrder(order) }
-        }
       }
     }
     return options
@@ -318,33 +262,15 @@ class SpatialHostActivity : AppSystemActivity() {
     }
   }
 
-  /**
-   * Centered, low-FOV control bar. Its input shape is always the flat quad (the device-proven
-   * panel input path for both controller ray and direct hand poke); in production its drawn
-   * mesh is gently bent by [withBentControlsMesh]. In debug calibration builds only
-   * (`BuildConfig.DEBUG` + `controlsCurve` intent extra), supports standard SDK
-   * `CylinderShapeOptions(radius = 2.0f, width = 0.80f, height = 0.148f)` with no custom mesh
-   * creator and no collision priority override.
-   */
-  private inner class FloatingControlsPanelSettings(
-    private val curveMode: ControlsCurveCalibrationMode = ControlsCurveCalibrationMode.FLAT,
-    private val bendVisual: Boolean = true,
-  ) : PanelSettings {
+  /** One native cylinder. ISDK derives dimensions and field of view from this same shape. */
+  private inner class FloatingControlsPanelSettings : PanelSettings {
     override fun toPanelConfigOptions(): PanelConfigOptions {
-      val shape = if (BuildConfig.DEBUG && curveMode != ControlsCurveCalibrationMode.FLAT) {
-        CylinderShapeOptions(
-          radius = SpatialHostConfig.CONTROLS_DEBUG_CURVE_RADIUS_M,
-          width = SpatialHostConfig.CONTROLS_WIDTH_M,
-          height = SpatialHostConfig.CONTROLS_HEIGHT_M,
-        )
-      } else {
-        QuadShapeOptions(
-          width = SpatialHostConfig.CONTROLS_WIDTH_M,
-          height = SpatialHostConfig.CONTROLS_HEIGHT_M,
-        )
-      }
       val options = UIPanelSettings(
-        shape = shape,
+        shape = CylinderShapeOptions(
+          radius = SpatialHostConfig.CONTROLS_CURVE_RADIUS_M,
+          width = SpatialHostConfig.CONTROLS_WIDTH_M,
+          height = SpatialHostConfig.CONTROLS_HEIGHT_M,
+        ),
         display = DpPerMeterDisplayOptions(
           dpPerMeter = SpatialHostConfig.CONTROLS_DP_PER_M,
           resolutionScale = SpatialHostConfig.CONTROLS_RESOLUTION_SCALE,
@@ -358,11 +284,11 @@ class SpatialHostActivity : AppSystemActivity() {
         includeGlass = false
         alphaMode = MESSAGES_ALPHA_MODE
       }
-      return if (shape is QuadShapeOptions && bendVisual) {
-        withBentControlsMesh(options)
-      } else {
-        withPanelRenderOrder(options)
+      check(options.panelShapeType == com.meta.spatial.runtime.PanelShapeType.CYLINDER &&
+        options.radiusForCylinderOrSphere == SpatialHostConfig.CONTROLS_CURVE_RADIUS_M) {
+        "Control panel must retain its native cylinder geometry"
       }
+      return withPanelRenderOrder(options)
     }
   }
 
@@ -442,15 +368,12 @@ class SpatialHostActivity : AppSystemActivity() {
   @Volatile private var messagesEntity: Entity? = null
   @Volatile private var projectsEntity: Entity? = null
   @Volatile private var controlsEntity: Entity? = null
-  @Volatile private var controlsFlatRefEntity: Entity? = null
   @Volatile private var projectEntity: Entity? = null
   @Volatile private var infieEntity: Entity? = null
-  /** Soft orbiting backdrop glows, in [AmbientBackdrop.GLOWS] order. */
-  private val ambientGlows = mutableListOf<Pair<AmbientBackdrop.OrbitGlow, Entity>>()
+  @Volatile private var skyMaterial: SceneMaterial? = null
   private var ambientSeconds = 0f
-  private var ambientCenter: Vec3? = null
+  private var ambientBrightness = 0f
   private var controlsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
-  private var controlsFlatRefObserverHandle: IsdkSystem.InteractableObserverHandle? = null
   private var projectsObserverHandle: IsdkSystem.InteractableObserverHandle? = null
   private var globalPointerObserver: ((PointerEvent) -> Unit)? = null
   private val panelObserverHandles = mutableListOf<IsdkSystem.InteractableObserverHandle>()
@@ -557,13 +480,6 @@ class SpatialHostActivity : AppSystemActivity() {
     lessonMode = meetInfie.mode == ExperienceMode.MEET_INFIE
     refreshReducedMotion()
     registerSpatialHostSystems(systemManager, faceUserSystem, mistTrailSystem)
-    if (BuildConfig.DEBUG) {
-      Log.i(
-        TAG,
-        "controls_calibration mode=${controlsCurveMode().wire} flatRef=${controlsFlatRefEnabled()} " +
-          "radius=${SpatialHostConfig.CONTROLS_DEBUG_CURVE_RADIUS_M} width=${SpatialHostConfig.CONTROLS_WIDTH_M}",
-      )
-    }
     Log.i(
       TAG,
       "activity_created exclusiveRuntime=true experience=${meetInfie.mode.wire} " +
@@ -675,7 +591,7 @@ class SpatialHostActivity : AppSystemActivity() {
       ViewPanelRegistration(
         registrationId = R.id.spatial_host_controls,
         dynamicViewCreator = { _, context -> createPanelView(context, Surface.CONTROLS) },
-        settingsCreator = { FloatingControlsPanelSettings(controlsCurveMode(), controlsBendEnabled()) },
+        settingsCreator = { FloatingControlsPanelSettings() },
         panelSetupWithRootView = { rootView, sceneObject, _ ->
           rootView.setBackgroundColor(Color.TRANSPARENT)
           sceneObject.display?.presentation?.window?.setBackgroundDrawable(
@@ -683,49 +599,12 @@ class SpatialHostActivity : AppSystemActivity() {
           )
           applyPanelRenderOrder(sceneObject, "controls")
           installPanelInputArbiter(sceneObject, "controls", allowControllerButtonA = false)
-          val curveMode = controlsCurveMode()
-          val shapeName = when {
-            curveMode != ControlsCurveCalibrationMode.FLAT -> "cylinder"
-            controlsBendEnabled() -> "quad-input+bent-mesh"
-            else -> "quad"
-          }
           Log.i(
             TAG,
-            "panel_setup_complete surface=controls mode=mesh shape=$shapeName curveCal=${curveMode.wire} " +
-              "hasLayer=${sceneObject.layer != null} hasDisplay=${sceneObject.display != null}",
-          )
-          Log.i(
-            TAG,
-            "controls_panel_config alphaMode=${MESSAGES_ALPHA_MODE.name} includeGlass=false " +
-              "width=${SpatialHostConfig.CONTROLS_WIDTH_M} " +
-              "height=${SpatialHostConfig.CONTROLS_HEIGHT_M} pitchRad=${SpatialHostConfig.CONTROLS_PITCH_RAD} " +
-              "dpPerMeter=${SpatialHostConfig.CONTROLS_DP_PER_M} renderOrder=${SpatialHostConfig.PANEL_MESH_RENDER_ORDER} " +
-              "curveMode=${curveMode.wire} bend=${controlsBendEnabled()} " +
-              "bendRadius=${SpatialHostConfig.CONTROLS_CURVE_RADIUS_M} maxDeviationM=" +
-              ControlsBentSurface.maxDepthDeviation(
-                SpatialHostConfig.CONTROLS_WIDTH_M,
-                SpatialHostConfig.CONTROLS_CURVE_RADIUS_M,
-              ),
-          )
-        },
-      ),
-      ViewPanelRegistration(
-        registrationId = R.id.spatial_host_controls_flat_ref,
-        dynamicViewCreator = { _, context -> createPanelView(context, Surface.CONTROLS_FLAT_REF) },
-        settingsCreator = {
-          FloatingControlsPanelSettings(ControlsCurveCalibrationMode.FLAT, bendVisual = false)
-        },
-        panelSetupWithRootView = { rootView, sceneObject, _ ->
-          rootView.setBackgroundColor(Color.TRANSPARENT)
-          sceneObject.display?.presentation?.window?.setBackgroundDrawable(
-            ColorDrawable(Color.TRANSPARENT),
-          )
-          applyPanelRenderOrder(sceneObject, "controls_flat_ref")
-          installPanelInputArbiter(sceneObject, "controls_flat_ref", allowControllerButtonA = false)
-          Log.i(
-            TAG,
-            "panel_setup_complete surface=controls_flat_ref mode=mesh shape=quad " +
-              "hasLayer=${sceneObject.layer != null} hasDisplay=${sceneObject.display != null}",
+            "panel_setup_complete surface=controls mode=mesh shape=cylinder " +
+              "hasLayer=${sceneObject.layer != null} hasDisplay=${sceneObject.display != null} " +
+              "radius=${SpatialHostConfig.CONTROLS_CURVE_RADIUS_M} arc=${SpatialHostConfig.CONTROLS_WIDTH_M} " +
+              "expectedFov=${SpatialHostConfig.controlsFovDegrees}",
           )
         },
       ),
@@ -832,16 +711,6 @@ class SpatialHostActivity : AppSystemActivity() {
       Visible(false),
     )
     controlsEntity = controls
-    val flatRef = if (controlsFlatRefEnabled()) {
-      Entity.create(
-        Panel(R.id.spatial_host_controls_flat_ref),
-        Transform(tiltedPanelPose(StageLayout.controlsFlatReference(anchor))),
-        Visible(false),
-      )
-    } else {
-      null
-    }
-    controlsFlatRefEntity = flatRef
     // Single Project depth landing card; hidden until a project is opened.
     val project = Entity.create(
       Panel(R.id.spatial_host_project),
@@ -873,30 +742,18 @@ class SpatialHostActivity : AppSystemActivity() {
         if (BuildConfig.DEBUG && event.type != PointerEventType.Move.id) {
           // Routing evidence: compare these ISDK hits with the page's panel_click lines.
           val uv = event.hitInfo.textureCoordinate
+          val point = event.hitInfo.point
+          val placement = StageLayout.controls(stageAnchor)
+          val error = placement.radialErrorMeters(Vec3(point.x, point.y, point.z))
           Log.i(
             TAG,
             "controls_pointer type=${event.type} pointerType=${event.pointerType} " +
-              "u=${uv.x} v=${uv.y} distance=${event.hitInfo.distance}",
+              "u=${uv.x} v=${uv.y} distance=${event.hitInfo.distance} radialErrorMm=${error * 1000f} " +
+                "hit=${point.x},${point.y},${point.z} axis=${placement.axis}",
           )
         }
         if (event.type == PointerEventType.Select.id) {
           dismissMessagesImeOnCrossPanelSelect("controls")
-        }
-      }
-      if (flatRef != null) {
-        controlsFlatRefObserverHandle = interaction.registerInteractableObserver(flatRef) { event ->
-          handlePanelPointerEvent(flatRef, event)
-          if (BuildConfig.DEBUG && event.type != PointerEventType.Move.id) {
-            val uv = event.hitInfo.textureCoordinate
-            Log.i(
-              TAG,
-              "controlsFlatRef_pointer type=${event.type} pointerType=${event.pointerType} " +
-                "u=${uv.x} v=${uv.y} distance=${event.hitInfo.distance}",
-            )
-          }
-          if (event.type == PointerEventType.Select.id) {
-            dismissMessagesImeOnCrossPanelSelect("controlsFlatRef")
-          }
         }
       }
       projectsObserverHandle = interaction.registerInteractableObserver(projects) { event ->
@@ -925,105 +782,51 @@ class SpatialHostActivity : AppSystemActivity() {
     Log.i(TAG, "scene_ready referenceSpace=LOCAL_FLOOR")
   }
 
-  /**
-   * Navy sky plus four soft orbiting glows (see [AmbientBackdrop]).
-   *
-   * Sky: the SDK's `mesh://skybox` (a 950 m sphere around the origin) with an unlit solid
-   * `Material`, as in Meta's "Create an environment" doc; `baseColor` is given in display sRGB.
-   *
-   * Glows: each is a registered 4-vertex billboard mesh whose `SceneMaterial` uses the SDK's
-   * textured-unlit shader with a small generated radial-gradient texture, additive blending,
-   * depth writes off (so it never occludes anything), and translucent render order
-   * [AmbientBackdrop.GLOW_RENDER_ORDER], below the panels (-1) and ISDK cursors (0). Opaque
-   * content (Infie, hands, controllers) still depth-tests in front of it. Entities use
-   * `MeshCollision.NoCollision` and the mesh is built without a BVH, so no ray or poke can hit
-   * a glow. If a glow cannot be built, the sky still shows and the failure is logged.
-   */
+  /** A single opaque sky pass. The shader mixes all eight lobes before display-space dithering. */
   @OptIn(SpatialSDKExperimentalAPI::class)
   private fun createAmbientBackdrop() {
-    val sky = AmbientBackdrop.skyColor()
-    Entity.create(
-      Mesh(Uri.parse("mesh://skybox"), hittable = MeshCollision.NoCollision),
-      Material(baseColor = Color4(sky[0], sky[1], sky[2], 1f), unlit = true),
-    )
-    val center = StageLayout.nominalViewer(stageAnchor)
-    val sampler = SamplerConfig(
-      Filter.LINEAR,
-      Filter.LINEAR,
-      Filter.LINEAR,
-      AddressMode.CLAMP_TO_EDGE,
-      AddressMode.CLAMP_TO_EDGE,
-      0f,
-    )
-    AmbientBackdrop.GLOWS.forEach { glow ->
-      val uri = "mesh://i2glow${glow.name}"
-      try {
-        registerMeshCreator(uri) { _: Entity ->
-          try {
-            val size = AmbientBackdrop.GLOW_TEXTURE_PX
-            val pixels = IntArray(size * size) { i -> AmbientBackdrop.glowTexel(glow, i % size, i / size, size) }
-            val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-            val texture = SceneTexture(bitmap, sampler)
-            bitmap.recycle()
-            val material = SceneMaterial(texture, AlphaMode.ADDITIVE, SceneMaterial.TEXTURED_UNLIT_SHADER)
-            material.setUnlit(true)
-            material.setBlendMode(BlendMode.ADDITIVE)
-            material.setDepthWrite(DepthWrite.DISABLE)
-            material.setSortOrder(SortOrder.TRANSLUCENT)
-            material.setRenderOrder(AmbientBackdrop.GLOW_RENDER_ORDER)
-            val quad = AmbientBackdrop.billboard(glow.diameterM)
-            SceneMesh.meshWithMaterials(
-              quad.positions,
-              quad.normals,
-              quad.uvs,
-              IntArray(quad.vertexCount) { -1 },
-              quad.indices,
-              intArrayOf(0, quad.indices.size),
-              arrayOf(material),
-              false,
-            )
-          } catch (error: Throwable) {
-            Log.e(TAG, "ambient_glow_mesh_failed name=${glow.name}", error)
-            throw error
-          }
-        }
-        val p = AmbientBackdrop.position(glow, center, ambientSeconds)
-        val entity = Entity.create(
-          Mesh(Uri.parse(uri), hittable = MeshCollision.NoCollision),
-          Transform(glowPose(p, center)),
-          Visible(true),
-        )
-        ambientGlows.add(glow to entity)
-      } catch (error: Throwable) {
-        Log.e(TAG, "ambient_glow_failed name=${glow.name}", error)
+    check(SceneMaterial.supportsCustomShaders()) { "Quest sky requires Spatial SDK custom shaders" }
+    val glows = AmbientBackdrop.GLOWS
+    check(glows.size == 8) { "i2Sky requires exactly eight centers and tints" }
+    val attributes = arrayOf("center", "tint").flatMap { group ->
+      glows.indices.map { i -> SceneMaterialAttribute("$group$i", SceneMaterialDataType.Vector4) }
+    } + SceneMaterialAttribute("glowBrightness", SceneMaterialDataType.Vector4)
+    val material = SceneMaterial.custom("i2Sky", attributes.toTypedArray())
+    glows.forEachIndexed { i, glow ->
+      material.setAttribute("tint$i", Vector4(glow.channel(16), glow.channel(8), glow.channel(0), 1f))
+    }
+    writeSkyDirections(material, ambientSeconds)
+    updateSkyBrightness(material, session.backdropBrightness(reducedMotion))
+    skyMaterial = material
+    val uri = "mesh://i2sky"
+    registerMeshCreator(uri) { _: Entity ->
+      SceneMesh.skybox(100f, material).also {
+        Log.i(TAG, "ambient_backdrop sky=#000000 glows=${glows.size} shader=i2Sky reduced=$reducedMotion")
       }
     }
-    Log.i(
-      TAG,
-      "ambient_backdrop sky=#${"%06x".format(AmbientBackdrop.SKY_SRGB)} space=srgb glows=${ambientGlows.size} " +
-        "texture=${AmbientBackdrop.GLOW_TEXTURE_PX} blend=additive depthWrite=off order=${AmbientBackdrop.GLOW_RENDER_ORDER} " +
-        "reduced=$reducedMotion",
-    )
+    Entity.create(Mesh(Uri.parse(uri), hittable = MeshCollision.NoCollision))
   }
 
-  /** A glow billboard at [p] whose plane faces the orbit center (the nominal viewer). */
-  private fun glowPose(p: Vec3, center: Vec3): Pose {
-    val f = AmbientBackdrop.facing(p, center)
-    return Pose(Vector3(p.x, p.y, p.z), Quaternion.fromDirection(f.x, f.y, f.z).normalize())
-  }
-
-  /** Moves the backdrop glows along their orbits around the current stage. System thread. */
-  private fun updateAmbientBackdrop(dt: Float) {
-    if (ambientGlows.isEmpty()) return
-    val next = AmbientBackdrop.advance(ambientSeconds, dt, reducedMotion)
-    val center = StageLayout.nominalViewer(stageAnchor)
-    // Frozen (reduced motion) glows still follow a recentered stage, but are not rewritten.
-    if (next == ambientSeconds && center == ambientCenter) return
-    ambientSeconds = next
-    ambientCenter = center
-    ambientGlows.forEach { (glow, entity) ->
-      entity.setComponent(Transform(glowPose(AmbientBackdrop.position(glow, center, ambientSeconds), center)))
+  private fun writeSkyDirections(material: SceneMaterial, seconds: Float) {
+    AmbientBackdrop.GLOWS.forEachIndexed { i, glow ->
+      val p = glow.direction(seconds)
+      material.setAttribute("center$i", Vector4(p.x, p.y, p.z, glow.inverseExtent))
     }
+  }
+
+  private fun updateAmbientBackdrop(dt: Float) {
+    val material = skyMaterial ?: return
+    val brightness = session.backdropBrightness(reducedMotion)
+    if (brightness != ambientBrightness) updateSkyBrightness(material, brightness)
+    val next = AmbientBackdrop.advance(ambientSeconds, dt, reducedMotion)
+    if (next == ambientSeconds) return
+    ambientSeconds = next
+    writeSkyDirections(material, next)
+  }
+
+  private fun updateSkyBrightness(material: SceneMaterial, brightness: Float) {
+    material.setAttribute("glowBrightness", Vector4(brightness, 0f, 0f, 0f))
+    ambientBrightness = brightness
   }
 
   override fun onDestroy() {
@@ -1036,10 +839,7 @@ class SpatialHostActivity : AppSystemActivity() {
       interaction?.unregisterInteractableObserver(handle)
     }
     controlsObserverHandle = null
-    controlsFlatRefObserverHandle?.let { handle ->
-      interaction?.unregisterInteractableObserver(handle)
-    }
-    controlsFlatRefObserverHandle = null
+    skyMaterial = null
     projectsObserverHandle?.let { handle ->
       interaction?.unregisterInteractableObserver(handle)
     }
@@ -1276,15 +1076,10 @@ class SpatialHostActivity : AppSystemActivity() {
     } else {
       SpatialHostConfig.PANEL_URL
     }
-    val curveQuery = if (BuildConfig.DEBUG && surface == Surface.CONTROLS && controlsCurveMode() != ControlsCurveCalibrationMode.FLAT) {
-      "&curveCal=${controlsCurveMode().wire}"
-    } else {
-      ""
-    }
     val initialUrl = when {
       surface.query.isEmpty() -> base
-      base.contains('?') -> "$base&${surface.query}$curveQuery"
-      else -> "$base?${surface.query}$curveQuery"
+      base.contains('?') -> "$base&${surface.query}"
+      else -> "$base?${surface.query}"
     }
     webView.loadUrl(initialUrl)
   }
@@ -1434,7 +1229,7 @@ class SpatialHostActivity : AppSystemActivity() {
     when (command) {
       PanelCommand.Ready -> {
         publishSnapshot()
-        if ((surface == Surface.CONTROLS || surface == Surface.CONTROLS_FLAT_REF) && revealedMessageId > 0) {
+        if (surface == Surface.CONTROLS && revealedMessageId > 0) {
           proxy.postMessage(PanelProtocol.revealStateJson(revealedMessageId))
         }
         Log.i(TAG, "panel_bridge_ready surface=${surface.name}")
@@ -1632,7 +1427,6 @@ class SpatialHostActivity : AppSystemActivity() {
     if (id <= 0) return
     val payload = PanelProtocol.revealStateJson(id)
     surfaces.getValue(Surface.CONTROLS).replyProxy?.postMessage(payload)
-    surfaces.getValue(Surface.CONTROLS_FLAT_REF).replyProxy?.postMessage(payload)
   }
 
   /** Forwards a controller A press or controls-bar Continue tap to the messages page. Runs on the UI thread. */
@@ -1708,9 +1502,6 @@ class SpatialHostActivity : AppSystemActivity() {
     messages.setComponent(Transform(panelPose(messagesPlacement)))
     projects.setComponent(Transform(panelPose(StageLayout.homeProjects(placement))))
     controls.setComponent(Transform(controlsEntityPose(controlsPlacement)))
-    controlsFlatRefEntity?.setComponent(
-      Transform(tiltedPanelPose(StageLayout.controlsFlatReference(placement))),
-    )
     project.setComponent(Transform(panelPose(StageLayout.projectCard(placement))))
     mainYaw.reset()
     messagesYaw.reset()
@@ -1773,41 +1564,11 @@ class SpatialHostActivity : AppSystemActivity() {
     return Pose(Vector3(p.x, p.y, p.z), panelRotationFacing(front.x, front.z))
   }
 
-  private fun controlsCurveMode(): ControlsCurveCalibrationMode {
-    if (!BuildConfig.DEBUG) return ControlsCurveCalibrationMode.FLAT
-    return ControlsCurveCalibrationMode.fromWire(intent?.getStringExtra("controlsCurve"))
-  }
-
-  /**
-   * The production bar draws the bent mesh. Debug builds can turn it off with the
-   * `controlsBend=false` intent extra for a side-by-side headset comparison.
-   */
-  private fun controlsBendEnabled(): Boolean {
-    if (!BuildConfig.DEBUG) return true
-    return intent?.getBooleanExtra("controlsBend", true) != false
-  }
-
-  private fun controlsFlatRefEnabled(): Boolean {
-    if (!BuildConfig.DEBUG) return false
-    return controlsCurveMode() != ControlsCurveCalibrationMode.FLAT &&
-      intent?.getBooleanExtra("controlsFlatRef", false) == true
-  }
-
   private fun controlsEntityPose(placement: TiltedPanelPlacement): Pose {
-    val origin = StageLayout.controlsCalibrationOrigin(placement, controlsCurveMode())
-    val q = tiltedPanelPose(placement).q
-    return Pose(Vector3(origin.x, origin.y, origin.z), q)
-  }
-
-  /**
-   * A flat panel centered at `placement.surfaceCenter` whose front (local -Z) faces
-   * `placement.frontDir`, preserving its upward pitch with roll = 0.
-   */
-  private fun tiltedPanelPose(placement: TiltedPanelPlacement): Pose {
-    val c = placement.surfaceCenter
+    val origin = placement.axis
     val f = placement.frontDir
     val q = Quaternion.fromDirection(-f.x, -f.y, -f.z).normalize()
-    return Pose(Vector3(c.x, c.y, c.z), q)
+    return Pose(Vector3(origin.x, origin.y, origin.z), q)
   }
 
   /** Infie's pose for a stand, eyes (her local +Z) along its facing direction. */
@@ -1865,9 +1626,6 @@ class SpatialHostActivity : AppSystemActivity() {
       messagesEntity?.setComponent(Transform(panelPose(StageLayout.homeMessages(anchor))))
       projectsEntity?.setComponent(Transform(panelPose(StageLayout.homeProjects(anchor))))
       controlsEntity?.setComponent(Transform(controlsEntityPose(StageLayout.controls(anchor))))
-      controlsFlatRefEntity?.setComponent(
-        Transform(tiltedPanelPose(StageLayout.controlsFlatReference(anchor))),
-      )
       projectEntity?.setComponent(Transform(panelPose(StageLayout.projectCard(anchor))))
       messagesYaw.reset()
       projectsYaw.reset()
@@ -1912,9 +1670,6 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       projects.setComponent(Transform(panelPose(StageLayout.homeProjects(anchor))))
       controls.setComponent(Transform(controlsEntityPose(StageLayout.controls(anchor))))
-      controlsFlatRefEntity?.setComponent(
-        Transform(tiltedPanelPose(StageLayout.controlsFlatReference(anchor))),
-      )
       messagesYaw.reset()
       projectsYaw.reset()
     } else if (!depthNav.active) {
@@ -1928,9 +1683,6 @@ class SpatialHostActivity : AppSystemActivity() {
       messages.setComponent(Transform(panelPose(messagesPlacement)))
       projects.setComponent(Transform(panelPose(StageLayout.homeProjects(anchor))))
       controls.setComponent(Transform(controlsEntityPose(StageLayout.controls(anchor))))
-      controlsFlatRefEntity?.setComponent(
-        Transform(tiltedPanelPose(StageLayout.controlsFlatReference(anchor))),
-      )
       project.setComponent(Transform(panelPose(StageLayout.projectCard(anchor))))
       mainYaw.reset()
       messagesYaw.reset()
@@ -1940,7 +1692,6 @@ class SpatialHostActivity : AppSystemActivity() {
     if (depthNav.active) {
       panel.setComponent(Visible(false))
       controls.setComponent(Visible(true))
-      controlsFlatRefEntity?.setComponent(Visible(true))
       Log.i(TAG, "layout_transition_active from=$previous to=$layout calm=${depthNav.calm}")
       return
     }
@@ -1953,7 +1704,6 @@ class SpatialHostActivity : AppSystemActivity() {
         messages.setComponent(Visible(false))
         projects.setComponent(Visible(false))
         controls.setComponent(Visible(false))
-        controlsFlatRefEntity?.setComponent(Visible(false))
         project.setComponent(Visible(false))
         panel.setComponent(Visible(true))
       }
@@ -1963,7 +1713,6 @@ class SpatialHostActivity : AppSystemActivity() {
         messages.setComponent(Visible(false))
         projects.setComponent(Visible(false))
         controls.setComponent(Visible(false))
-        controlsFlatRefEntity?.setComponent(Visible(false))
         project.setComponent(Visible(false))
         val startOpacity = session.infieOpacity(reducedMotion)
         val needsFade = !reducedMotion && session.entranceKind == EntranceKind.TUTORIAL && startOpacity < 1f
@@ -2001,11 +1750,9 @@ class SpatialHostActivity : AppSystemActivity() {
         messages.setComponent(Visible(true))
         projects.setComponent(Visible(false))
         controls.setComponent(Visible(true))
-        controlsFlatRefEntity?.setComponent(Visible(true))
         project.setComponent(Visible(false))
         invalidateSurface(Surface.MESSAGES)
         invalidateSurface(Surface.CONTROLS)
-        if (controlsFlatRefEntity != null) invalidateSurface(Surface.CONTROLS_FLAT_REF)
       }
       HostLayout.HOME -> {
         infieAwaitingFadeMaterials = false
@@ -2016,13 +1763,11 @@ class SpatialHostActivity : AppSystemActivity() {
         messages.setComponent(Visible(true))
         projects.setComponent(Visible(true))
         controls.setComponent(Visible(true))
-        controlsFlatRefEntity?.setComponent(Visible(true))
         project.setComponent(Visible(false))
         invalidateSurface(Surface.PROJECTS)
         if (!seamlessHome) {
           invalidateSurface(Surface.MESSAGES)
           invalidateSurface(Surface.CONTROLS)
-          if (controlsFlatRefEntity != null) invalidateSurface(Surface.CONTROLS_FLAT_REF)
         }
       }
       HostLayout.PROJECT -> {
@@ -2034,7 +1779,6 @@ class SpatialHostActivity : AppSystemActivity() {
         messages.setComponent(Visible(false))
         projects.setComponent(Visible(false))
         controls.setComponent(Visible(true))
-        controlsFlatRefEntity?.setComponent(Visible(true))
         project.setComponent(Visible(true))
         invalidateSurface(Surface.PROJECT)
       }
@@ -2493,7 +2237,7 @@ class SpatialHostActivity : AppSystemActivity() {
     val state =
       "panelSurface=${surfaceSize(panelEntity)} messagesSurface=${surfaceSize(messagesEntity)} " +
         "projectsSurface=${surfaceSize(projectsEntity)} controlsSurface=${surfaceSize(controlsEntity)} " +
-        "controlsCurvedFov=$controlsCurvedFov controlsFlatRefSurface=${surfaceSize(controlsFlatRefEntity)} " +
+        "controlsCurvedFov=$controlsCurvedFov " +
         "projectSurface=${surfaceSize(projectEntity)} " +
         "interactionSdk=${interaction?.active} cursorPresent=${cursor != null} " +
         "devices=[$devices] models=[$models]"
@@ -2611,10 +2355,6 @@ class SpatialHostActivity : AppSystemActivity() {
       }
       controlsEntity?.let {
         it.setComponent(Transform(controlsEntityPose(frame.controlsPlacement)))
-        it.setComponent(Visible(true))
-      }
-      controlsFlatRefEntity?.let {
-        it.setComponent(Transform(tiltedPanelPose(StageLayout.controlsFlatReference(stageAnchor))))
         it.setComponent(Visible(true))
       }
       projectEntity?.let {
@@ -2800,7 +2540,6 @@ class SpatialHostActivity : AppSystemActivity() {
     syncPanelEntityVisibility(messagesEntity)
     syncPanelEntityVisibility(projectsEntity)
     syncPanelEntityVisibility(controlsEntity)
-    syncPanelEntityVisibility(controlsFlatRefEntity)
     syncPanelEntityVisibility(projectEntity)
   }
 
