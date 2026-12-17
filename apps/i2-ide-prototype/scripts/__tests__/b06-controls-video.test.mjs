@@ -123,7 +123,7 @@ test('B06 controls chain cue timings are 25% shorter (0s, 4.05s, 7.425s) while p
   assert.equal(mod.b06TurnForMediaTime(10.83), 3)
 })
 
-test('ffprobe: infie-controls-chain-alpha.webm is ~10.83s (100/3 fps, 361 frames, exact 30ms frame step, VP9 + alpha)', () => {
+test('ffprobe: infie-controls-chain-alpha.webm is ~10.86s with true VP9 alpha (100/3 fps, 362 frames, exact 30ms frame step)', () => {
   assert.ok(fs.existsSync(videoAssetPath), 'public/assets/infie-controls-chain-alpha.webm exists')
 
   const probeJson = execFileSync(
@@ -140,10 +140,10 @@ test('ffprobe: infie-controls-chain-alpha.webm is ~10.83s (100/3 fps, 361 frames
   assert.equal(stream.r_frame_rate, '100/3')
   assert.equal(stream.avg_frame_rate, '100/3')
   assert.equal(stream.tags?.ALPHA_MODE ?? stream.tags?.alpha_mode, '1')
-  assert.equal(Number(probe.format.duration), 10.83)
+  assert.equal(Number(probe.format.duration), 10.86)
 
   const packets = probe.packets
-  assert.equal(packets.length, 361, 'all 361 frames preserved (25% shorter than prior 480)')
+  assert.equal(packets.length, 362, 'all 362 frames preserved (25% shorter than prior 480)')
   for (let i = 0; i < packets.length; i++) {
     assert.equal(packets[i].pts, i * 30, `frame ${i} PTS must be exact ${i * 30}ms`)
     assert.equal(packets[i].duration, 30, `frame ${i} duration must be 30ms`)
@@ -155,23 +155,31 @@ test('ffprobe: infie-controls-chain-alpha.webm is ~10.83s (100/3 fps, 361 frames
 
   // Stage boundary frames match the 25%-shorter timestamps (prior 14.4s chain * 0.75)
   assert.equal(packets[0].pts, 0) // Mist start
-  assert.equal(packets[22].pts, 660) // Keyboard+mouse morph (~0.9s * 0.75)
-  assert.equal(packets[90].pts, 2700) // Keyboard+mouse hold (~3.6s * 0.75)
   assert.equal(packets[135].pts, 4050) // Turn 2 cue (Gamepad morph): 5.4s * 0.75
-  assert.equal(packets[202].pts, 6060) // Gamepad hold (~8.1s * 0.75)
   assert.equal(packets[247].pts, 7410) // Turn 3 cue (~9.9s * 0.75)
-  assert.equal(packets[315].pts, 9450) // Joystick+keypad hold (~12.6s * 0.75)
-  assert.equal(packets[360].pts, 10800) // Final frame PTS; duration ends at 10.830s
+  assert.equal(packets[361].pts, 10830) // Final frame PTS; duration ends at 10.860s
 
-  const candidatePath = path.join(workspaceRoot, 'generated', 'test-exact.webm')
+  // Decode proves alpha is real (corner transparent), not just an ALPHA_MODE tag.
+  const rawPath = path.join(appRoot, '.tmp-b06-alpha-corner.raw')
+  execFileSync(
+    'ffmpeg',
+    ['-hide_banner', '-loglevel', 'error', '-y', '-c:v', 'libvpx-vp9', '-ss', '5.0', '-i', videoAssetPath, '-frames:v', '1', '-pix_fmt', 'rgba', '-f', 'rawvideo', rawPath],
+    { maxBuffer: 20 * 1024 * 1024 }
+  )
+  const rgba = fs.readFileSync(rawPath)
+  fs.unlinkSync(rawPath)
+  assert.equal(rgba[3], 0, 'corner alpha must be transparent (yuva preserved through retime)')
+  assert.ok(rgba[(540 * 1080 + 540) * 4 + 3] > 0, 'center alpha must be opaque where the device is')
+
+  const candidatePath = path.join(workspaceRoot, 'generated', 'infie-controls-chain-alpha-10p8.webm')
   if (fs.existsSync(candidatePath)) {
     const assetSha = crypto.createHash('sha256').update(fs.readFileSync(videoAssetPath)).digest('hex')
     const candSha = crypto.createHash('sha256').update(fs.readFileSync(candidatePath)).digest('hex')
-    assert.equal(assetSha, candSha, 'placed asset matches generated/test-exact.webm SHA-256')
+    assert.equal(assetSha, candSha, 'placed asset matches generated/infie-controls-chain-alpha-10p8.webm SHA-256')
   }
 })
 
-test('browser: B06 controls animation plays ~10.83s VP9-alpha chain with cues at 0s/4.05s/7.425s and preserves reduced-motion fallback', async (t) => {
+test('browser: B06 controls animation plays ~10.86s VP9-alpha chain with cues at 0s/4.05s/7.425s and preserves reduced-motion fallback', async (t) => {
   const chromePath =
     process.env.CHROME_PATH ||
     path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
@@ -213,7 +221,7 @@ test('browser: B06 controls animation plays ~10.83s VP9-alpha chain with cues at
       }, { seconds, play, rate })
     }
 
-    await t.test('normal motion: B06 video mounts with true alpha, advances turns at 4.05s and 7.425s, and offers Continue after ~10.83s', async () => {
+    await t.test('normal motion: B06 video mounts with true alpha, advances turns at 4.05s and 7.425s, and offers Continue after ~10.86s', async () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
       const page = await context.newPage()
       page.on('pageerror', (e) => pageErrors.push(e.message))
@@ -253,7 +261,7 @@ test('browser: B06 controls animation plays ~10.83s VP9-alpha chain with cues at
             cornerAlpha: corner[3],
           }
         })
-        assert.equal(turn1Meta.duration, 10.83)
+        assert.equal(turn1Meta.duration, 10.86)
         assert.equal(turn1Meta.width, 1080)
         assert.equal(turn1Meta.height, 1080)
         assert.equal(turn1Meta.cornerAlpha, 0, 'VP9 alpha transparency preserved in live B06 video')

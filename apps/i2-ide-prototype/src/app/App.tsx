@@ -3807,6 +3807,15 @@ function Header({
     </SpotlightToDock>
   ) : null;
 
+  // Spotlighted tutorial controls use transforms inside this Header. Raise the whole header
+  // above OnboardingStage (z-30) while a gate is live so the enlarged target stays clickable.
+  const headerAboveStage =
+    highlightProjectNav ||
+    highlightNotificationsNav ||
+    highlightTutorialsNav ||
+    highlightWidgetsNav ||
+    highlightHomeNav;
+
   return (
     <div
       className={
@@ -3815,7 +3824,9 @@ function Header({
           showHeaderControls
             ? "border-[rgba(255,255,255,0.06)] border-b-[0.667px] border-solid "
             : ""
-        }content-stretch flex flex-wrap lg:flex-nowrap min-h-[59px] lg:h-[59px] gap-2 items-center justify-between px-3 sm:px-[24px] py-2 lg:py-0 relative w-full shrink-0 z-20`
+        }content-stretch flex flex-wrap lg:flex-nowrap min-h-[59px] lg:h-[59px] gap-2 items-center justify-between px-3 sm:px-[24px] py-2 lg:py-0 relative w-full shrink-0 ${
+          headerAboveStage ? "z-50" : "z-20"
+        }`
       }
       data-node-id="200:3"
       data-name="Header"

@@ -580,6 +580,8 @@ test('onboarding Stage 1: FloatingPrimitives exports, synchronized copy across t
   assert.match(appSrc, /This is a demo\. Nothing is emailed, and everything stays in this browser\. You can type your own email or remember this one to skip the tutorial after completing it once\./)
   assert.match(appSrc, /const isHeaderDisabled = Boolean\(activeTutorial\);/)
   assert.match(appSrc, /const tutorialLocksChrome = isTutorialActive \|\| isWidgetsTourActive;/)
+  assert.match(appSrc, /headerAboveStage \? "z-50" : "z-20"/)
+  assert.match(stageSrc, /data-name="OnboardingChatColumn"[\s\S]{0,180}?pointer-events-none/)
   assert.match(appSrc, /m\.id === "greet"[\s\S]{0,120}?\{\s*" "\s*\}/)
 
   // 5. B15 both-tasks gate in App.tsx SessionScreen

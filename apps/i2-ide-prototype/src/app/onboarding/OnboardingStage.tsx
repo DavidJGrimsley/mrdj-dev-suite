@@ -100,11 +100,11 @@ interface ControlsTurnMedia {
   pngSrc: string;
 }
 
-// One continuous transparent recording (VP9 + alpha, 1080x1080, ~10.8 s, no audio):
-// Retimed 25% shorter from the original 14.4s chain. Mist → keyboard+mouse (cue hold to 4.05s),
-// → gamepad (hold to 7.425s), → joystick + keypad (hold to end). Plain <video> (no canvas keying)
-// so the browser's own alpha compositing is used.
-const B06_CONTROLS_CHAIN_VIDEO_SRC = assetUrl("/assets/infie-controls-chain-alpha.webm");
+// One continuous transparent recording (VP9 + alpha / yuva420p, 1080x1080, ~10.86 s, no audio):
+// Retimed 25% shorter from the original 14.4s chain with libvpx-vp9 so BlockAdditional alpha survives.
+// Mist → keyboard+mouse (cue hold to 4.05s), → gamepad (hold to 7.425s), → joystick + keypad (hold to end).
+// Plain <video> (no canvas keying) so the browser's own alpha compositing is used.
+const B06_CONTROLS_CHAIN_VIDEO_SRC = `${assetUrl("/assets/infie-controls-chain-alpha.webm")}?v=10p8-alpha`;
 
 // Device turns follow the video's own media time, not wall-clock timers: each turn starts
 // when the video reaches `t` seconds (keyboard at the start, gamepad at 4.05s, joystick at 7.425s).
@@ -1659,7 +1659,7 @@ export function OnboardingStage({
       >
         <div
           data-name="OnboardingChatColumn"
-          className="i2-chat-scale flex flex-col items-center gap-2 max-w-4xl w-full h-full min-h-0 pointer-events-auto"
+          className="i2-chat-scale flex flex-col items-center gap-2 max-w-4xl w-full h-full min-h-0 pointer-events-none"
           style={{
             paddingTop: STAGE_TOP,
             paddingBottom: `calc(${PREDOCK_BOTTOM_OFFSET} + 132px)`,
@@ -1844,7 +1844,7 @@ export function OnboardingStage({
           <div
             ref={stageScrollRef}
             data-name="OnboardingMessageScroller"
-            className="i2-conversation-scroll shrink min-h-0 overflow-y-auto w-full max-w-[540px]"
+            className="i2-conversation-scroll shrink min-h-0 overflow-y-auto w-full max-w-[540px] pointer-events-auto"
           >
             <div className="flex flex-col items-center gap-1.5 w-full">
               <AnimatePresence initial={currentBeat === "B02"} mode="popLayout">
@@ -1917,7 +1917,7 @@ export function OnboardingStage({
               initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: reducedMotion ? 0.25 : 0.45, ease: "easeOut" }}
-              className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-[460px] mt-1"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-[460px] mt-1 pointer-events-auto"
             >
               <FloatingField
                 ref={nameInputRef}
@@ -2164,7 +2164,7 @@ export function OnboardingStage({
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.3 }}
-              className="flex flex-col items-center gap-3 pt-1 max-w-xl w-full"
+              className="flex flex-col items-center gap-3 pt-1 max-w-xl w-full pointer-events-auto"
               style={{ background: "transparent", border: "none" }}
             >
               <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -2410,7 +2410,7 @@ export function OnboardingStage({
               initial={{ opacity: 0, y: reducedMotion ? 0 : 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: reducedMotion ? 0.15 : 0.25 }}
-              className="flex flex-wrap items-center justify-center gap-2"
+              className="flex flex-wrap items-center justify-center gap-2 pointer-events-auto"
             >
               {TECHNICAL_LEVEL_STOPS.map((stop) => (
                 <FloatingButton
