@@ -467,24 +467,26 @@ test('onboarding Stage 1: FloatingPrimitives exports, synchronized copy across t
   const requiredCopy = [
     // Meet Infie
     "What a noob.",
+    "Let's see what we can do about that.",
     "Tell me a little about what you like to build and why.",
     "I don't do much coding myself. I'll bet you don't either, or we wouldn't be talking. i² helps you focus on the big picture, but I won't hide your files or make them hard to edit by hand. Your ideas and abilities are what make you special and awesome. I'm here to amplify that.",
     "Oh yea, that's my jam. Your music player can live here for now. You can also connect a music streaming service later in settings.",
     "Your music player will be right here when you want it and comes preloaded with some smooth Lo-fi but you can connect a music streaming service later.",
     "I'm all ears if you want to speak conversationally. The built-in music will automatically turn down while either of us is talking, but you can configure push-to-talk later in settings.",
     "Prefer a joystick and programmable keypad? You can do that too.",
-    "I'm your orchestrator, coordinator, question-answerer, and maybe friend. I take the boring stuff out of building and show you what you need when you need it.",
-    "I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as your partner-in-crime, your right hand.",
-    "You can ask me for help with any part of the IDE just by holding the hotkeys and clicking it. Even individual words or phrases in Session Agent chats! I'll explain things in a way that makes sense to you. I'll get to what Session Agents are later.",
-    "Here's how navigation works: i² takes you Home, Project shows your current project, and a Session is a space for a feature, fix, or experiment. Those buttons are handy dropdowns. If you use Git, I'll manage separate worktrees. If not, no problem! You can start Sessions just by talking to me.",
-    "I am run by an open-weight LLM plus a decision model, like Jev, on iSquared's server which is included in your plan. I also have a set of deterministic actions to control the UI and state of projects when appropriate, so that I stay consistent. If you want to give me an upgrade with a local or frontier model, you can do so later in settings, so long as the model meets the minimum requirements I need.",
-    "Click Learn for tutorials and lessons, and Widgets to customize your workspace. Games unlock at level five, take your level into account and pause when I need you to review something. They're a fun way to wait for Session Agents. You can submit a tutorial, widget or game to the Infinite Intelligence too!",
-    "Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list.",
+    "I'm your agent orchestrator, worktree coordinator, and take the boring stuff out of building by showing you what you need when you need it.",
+    "How technical should I be with you?",
+    "I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as an extension of yourself.",
+    "Hold Alt and click this sentence. I'll explain it the way you just picked.",
+    "These three move you around. Click Project.",
+    "Session Agents do the coding. Pick who you want on the team. I'm already included.",
+    "Learn for tutorials and lessons, and Widgets to customize your workspace. Games unlock at level five, take your level into account and pause when I need you to review something. They're a fun way to wait for Session Agents. You can submit a tutorial, widget or game to the Infinite Intelligence too!",
+    "Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list which is for chores that aren't tied to a project — like updating SSL certificates on MyWebsite.com and has your tasks grouped by project and session. Click the bell to check it out.",
     "This is i² Home.",
-    "Here you can talk with me about whatever you want, or use our conversation in a project. I can also help you manage our Global To-Do list: it includes open project tasks and reminders like ‘Update SSL certificates on MyWebsite.com.’",
-    "I'll present Action Buttons specific to the next steps of your projects to save you time typing.",
-    "Learn has the other tutorials whenever you're ready. Send feedback any time. Now go build cool stuff.",
-    "Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (in good vibes). Toodles for now.",
+    "Are you starting something new, or bringing a project with you?",
+    "When something needs you next, I'll put a button for it right here.",
+    "Learn has the other tutorials whenever you're ready. Now go build cool stuff.",
+    "Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (jk). Toodles for now.",
     // Project & Session Flow
     "Here you'll work in an i² Workspace. It keeps your project, Sessions, and files organized and light on disk. Version control or not, I've got you covered.",
     "The key to working with i² is the project folder. It holds what we're building, our plans, design choices, and guidelines, so every Session Agent sees the whole application, not just their task.",
@@ -564,9 +566,23 @@ test('onboarding Stage 1: FloatingPrimitives exports, synchronized copy across t
   }
 
   assert.equal(stageSrc.includes('other Session Agents'), false, 'B09-3 must not say "other Session Agents"')
-  // Global To-Do stays in Meet Infie: the notifications line (B11) and the Home chat line (B12).
-  assert.match(stageSrc, /I'll also help you manage the Global To-Do list\./)
-  assert.match(stageSrc, /I can also help you manage our Global To-Do list: it includes open project tasks/)
+  // Global To-Do stays in Meet Infie on the B11 notifications/bell line (no Home yes/no chips).
+  assert.match(stageSrc, /Click the bell to check it out\./)
+  assert.match(stageSrc, /chores that aren't tied to a project/)
+  assert.doesNotMatch(stageSrc, /Keep it on/)
+  assert.doesNotMatch(stageSrc, /Leave it off/)
+  assert.doesNotMatch(stageSrc, /b07-hotkey-try/)
+  const headerLearnGroup = appSrc.match(/data-name="HeaderTutorialsWidgetsGames"[\s\S]*?SpotlightToDock/)?.[0] ?? ""
+  assert.ok(headerLearnGroup.includes('data-name="HeaderTutorialsWidgetsGames"'))
+  assert.equal(headerLearnGroup.includes("send-feedback-link"), false, "Send feedback must not sit in Learn/Widgets/Games")
+  assert.match(appSrc, /m\.id === "greet"[\s\S]{0,400}?send-feedback-link/)
+  assert.match(appSrc, /header-notifications-bell/)
+  assert.match(appSrc, /This is a demo\. Nothing is emailed, and everything stays in this browser\. You can type your own email or remember this one to skip the tutorial after completing it once\./)
+  assert.match(appSrc, /const isHeaderDisabled = Boolean\(activeTutorial\);/)
+  assert.match(appSrc, /const tutorialLocksChrome = isTutorialActive \|\| isWidgetsTourActive;/)
+  assert.match(appSrc, /headerAboveStage \? "z-50" : "z-20"/)
+  assert.match(stageSrc, /data-name="OnboardingChatColumn"[\s\S]{0,180}?pointer-events-none/)
+  assert.match(appSrc, /m\.id === "greet"[\s\S]{0,120}?\{\s*" "\s*\}/)
 
   // 5. B15 both-tasks gate in App.tsx SessionScreen
   assert.match(appSrc, /if \(becomingDone && \(!isTutorialActive \|\| nextTests\.every\(x => x\.done\)\)\)/)

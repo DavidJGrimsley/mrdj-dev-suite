@@ -94,7 +94,9 @@ Infie's form changes silently (no caption, announcement, or labeling; soft cross
 
 **Infie:** “What a noob.”
 
-**Gate:** The level indicator automatically glides to its top-right anchor during the greeting. The greeting and “What a noob.” each finish revealing and hold for reading, then advance automatically without Continue. The next message waits for the user's reply and Send.
+**Infie:** “Let's see what we can do about that.”
+
+**Gate:** The level indicator automatically glides to its top-right anchor during the greeting. The greeting and “What a noob.” each finish revealing and hold for reading, then advance automatically without Continue. “Let's see what we can do about that.” keeps Continue before the next message waits for the user's reply and Send.
 
 ### B04 — What do you want to build?
 
@@ -140,24 +142,24 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 
 **Gate:** Simulated microphone choice: either “Allow microphone” or “Not now” advances to the next line. It is simulation only: the prototype never calls `getUserMedia` or any microphone/permission API and never accesses a microphone.
 
-**Stage — one continuous transparent chain:** A single muted video, `infie-controls-chain-alpha.webm` (VP9 with true alpha, 1080×1080, 100/3 fps, 14.400 s, no audio), plays once at Infie's position with no black box, card, panel or backplate; the stage background shows through it. When the video starts, Infie grows to 2x while the three messages appear and the chat animates sliding down to make room, then returns to normal size as the video ends. It replaces the live Infie while it plays: Infie (Mist) transforms into the keyboard and mouse, then into the gamepad, then into the upright joystick and separate number pad, and the final devices hold until the video ends. There is no Mist between devices and the video is not restarted between messages. Video time: 0–0.9 s Mist, 0.9–3.6 s Infie → keyboard and mouse, 3.6–5.4 s hold, 5.4–8.1 s → gamepad, 8.1–9.9 s hold, 9.9–12.6 s → joystick and number pad, 12.6–14.4 s hold.
+**Stage — one continuous transparent chain:** A single muted video, `infie-controls-chain-alpha.webm` (VP9 with true alpha / `yuva420p`, 1080×1080, ~10.86 s, no audio), plays once at Infie's position with no black box, card, panel or backplate; the stage background shows through it. When the video starts, Infie grows to 2x while the three messages appear and the chat animates sliding down to make room, then returns to normal size as the video ends. It replaces the live Infie while it plays: Infie (Mist) transforms into the keyboard and mouse, then into the gamepad, then into the upright joystick and separate number pad, and the final devices hold until the video ends. There is no Mist between devices and the video is not restarted between messages. Timing is ~25% shorter than the prior 14.4 s chain.
 
 **Message cues (tied to video time, not wall-clock timers; each cue makes the next caption eligible once the preceding caption has fully revealed and held for reading):**
 
 | Video time | Message shown |
 |---|---|
 | 0 s (video start) | Keyboard and mouse |
-| 5.4 s | Gamepad |
-| 9.9 s | Joystick and programmable keypad |
-| 14.4 s (video ends) | Final caption advances automatically to the closing message once readable and the video ends |
+| 4.05 s | Gamepad |
+| 7.425 s | Joystick and programmable keypad |
+| ~10.8 s (video ends) | Final caption advances automatically to the closing message once readable and the video ends |
 
 **Infie (at 0 s):** “You can control this IDE in a number of ways. Of course you can use the keyboard and mouse.”
 
-**Infie (at 5.4 s):** “Or pick up a gamepad if that's more your groove.”
+**Infie (at 4.05 s):** “Or pick up a gamepad if that's more your groove.”
 
-**Infie (at 9.9 s):** “Prefer a joystick and programmable keypad? You can do that too.”
+**Infie (at 7.425 s):** “Prefer a joystick and programmable keypad? You can do that too.”
 
-**Gate:** All three device captions advance automatically: keyboard and gamepad follow the media cues after reading dwell, and the joystick caption advances automatically after its reading dwell and the end of the video (no Continue button). Slower text can finish after a media cue without pausing or restarting playback. In reduced-motion or fallback stills mode, each still holds for its reading dwell and advances cleanly into the closing controller message (which keeps Continue).
+**Gate:** All three device captions advance automatically: keyboard and gamepad follow the media cues after a shorter reading dwell, and the joystick caption advances automatically after its reading dwell and the end of the video (no Continue button). Slower text can finish after a media cue without pausing or restarting playback. In reduced-motion or fallback stills mode, each still holds for its reading dwell (at least 1.6 s) and advances cleanly into the closing controller message (which keeps Continue).
 
 **Infie (after the joystick caption completes):** “Since navigating the UI and executing common actions are mapped to a controller, you can set up any kind of custom scenario you want in settings later. Some games may require a specific input device.”
 
@@ -169,41 +171,43 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 - Persistent elements (level indicator at top right and music widget at its Home position) remain steady and visible.
 - Audio: The video has no sound; leave the music widget playing or paused exactly as it was.
 - Transformation staging: While the chain plays it replaces the live Infie at her position; the live Infie returns when it ends and the illustrations float beside her. The video fades in and out with a slight overlap so there is no visible seam. It is composited by the browser from its own alpha channel (no keying).
-- Reduced motion: Do not play the video. Show gentle fades of the three still PNGs, one beside Infie per message, with the exact same spoken lines and presentation order; each still stays up for a reading dwell (at least 2.6 s) after the caption finishes revealing. Continue on the final caption opens the closing message and all three illustrations.
+- Reduced motion: Do not play the video. Show gentle fades of the three still PNGs, one beside Infie per message, with the exact same spoken lines and presentation order; each still stays up for a reading dwell (at least 1.6 s) after the caption finishes revealing. Continue on the final caption opens the closing message and all three illustrations.
 - Failure fallback: If the video errors, does not start within 3 s, stalls for 4 s while the tab is visible, or the browser cannot decode VP9, use the reduced-motion still presentation for the rest of the beat (the video is not retried or restarted). If it fails midway, the still for the message currently showing takes over and the remaining messages follow after their reading dwell.
 - Scope: Keyboard, mouse, gamepad, joystick, number pad, and voice describe the product vision; the prototype presents illustrations and the one controls video only. Voice is shown with a simulated microphone prompt only; both choices advance and no microphone is accessed.
 
 ### B07 — Working with Infie
 
-**Infie:** “I'm your orchestrator, coordinator, question-answerer, and maybe friend. I take the boring stuff out of building and show you what you need when you need it.”
+**Infie:** “I'm your agent orchestrator, worktree coordinator, and take the boring stuff out of building by showing you what you need when you need it.”
 
-**Infie:** “I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as your partner-in-crime, your right hand.”
+**Infie:** “How technical should I be with you?”
+
+**Reveal:** Five chips using the existing Technical Level stops (`Plain Language`, `Practical`, `Experienced`, `Specialist`, `Principal`), not the full Preference Sliders modal. Choosing one stores `technicalLevelStopIndex` (and persists on the profile; restored on replay) and advances directly without an extra acknowledgement message.
+
+**Infie:** “I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as an extension of yourself.”
 
 **Reveal:** The existing hotkey guide, showing Alt-click, Shift-click and Ctrl-click.
 
-**Infie:** “You can ask me for help with any part of the IDE just by holding the hotkeys and clicking it. Even individual words or phrases in Session Agent chats! I'll explain things in a way that makes sense to you. I'll get to what Session Agents are later.”
+**Infie:** “Hold Alt and click this sentence. I'll explain it the way you just picked.”
 
 **Stage note:** The spoken line stays as written. A short card centered in the empty area to the right of the chat lists the combinations: Alt+click asks a question (voice or text, then a follow-up); Shift+click reports a problem (confirm or ask, then a todo or an in-branch fix); Ctrl+click opens links, go-to-symbol, and import, or a quick summary. The card footer reads “Alt = question · Shift = problem.” This is a margin card only. Do not add a new help backend.
 
-**Gate:** The first turn (orchestrator/coordinator/friend) advances automatically after its full reveal and readable dwell (no Continue). Turns 2 and 3 keep Continue.
+**Gate:** Turn 0 (agent orchestrator / worktree coordinator) advances automatically after its full reveal and readable dwell (no Continue). Turn 1 requires picking a Technical Level chip. Turn 2 keeps Continue. Turn 3 requires Alt-clicking the sentence (no “Try it” shortcut). That appends one short explanation to the chat history tailored to the chosen Technical Level (everyday words for Plain Language; “modifier,” “symbol,” and “import” for Experienced and above). The explanation stays in the rolling chat history and holds for a readable dwell before advancing to B08.
 
 ### B08 — Navigation
 
-**Reveal:** The `i² / Project / Session` navigation group appears together near Infie (existing spotlight motion) and docks in the header on Continue.
+**Reveal:** The `i² / Project / Session` navigation group appears together near Infie (existing spotlight motion) with `Project` enabled and highlighted.
 
-**Infie:** “Here's how navigation works: i² takes you Home, Project shows your current project, and a Session is a space for a feature, fix, or experiment. Those buttons are handy dropdowns. If you use Git, I'll manage separate worktrees. If not, no problem! You can start Sessions just by talking to me.”
+**Infie:** “These three move you around. Click Project.”
 
-**Gate:** Continue docks the navigation group. The detailed workspace tree and `project/` folder lesson are in Project & Session Flow.
+**Gate:** Clicking `Project` opens a short preview menu, then closes it and docks the navigation group in the header before advancing to B10. The detailed workspace tree and `project/` folder lesson are in Project & Session Flow.
 
 ### B10 — Models
 
-**Stage:** Let the user configure the models they will use for their Session Agents.
-
-**Infie:** “I am run by an open-weight LLM plus a decision model, like Jev, on iSquared's server which is included in your plan. I also have a set of deterministic actions to control the UI and state of projects when appropriate, so that I stay consistent. If you want to give me an upgrade with a local or frontier model, you can do so later in settings, so long as the model meets the minimum requirements I need.”
+**Stage:** Let the user configure the models they will use for their Session Agents right away.
 
 **Reveal:** An array of faux sign-in buttons to sign in with: Claude, ChatGPT, Grok, Gemini, Cline, plus a simulated local-model choice (“Use local models”). Each opens a simulated sign-in modal (clearly fake: no real OAuth, no network, no real credentials collected, no password fields that submit anywhere; completing it marks that provider “connected” in demo state).
 
-**Infie:** “You can use any combination of models for your Session Agents, those are the ones to whom I pass off your requests to get the coding work done. I manage them as a team but more on that later. For now just configure your choices and you can always adjust later in settings.”
+**Infie:** “Session Agents do the coding. Pick who you want on the team. I'm already included.”
 
 **Gate:** At least one completed choice is required before Continue is enabled; the user may complete more. Never initiate real OAuth or collect real credentials.
 
@@ -217,13 +221,15 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 
 **Reveal:** Learn, Widgets and Games appear as a group near Infie and dock in their header positions on Continue.
 
-**Infie:** “Click Learn for tutorials and lessons, and Widgets to customize your workspace. Games unlock at level five, take your level into account and pause when I need you to review something. They're a fun way to wait for Session Agents. You can submit a tutorial, widget or game to the Infinite Intelligence too!”
+**Infie:** “Learn for tutorials and lessons, and Widgets to customize your workspace. Games unlock at level five, take your level into account and pause when I need you to review something. They're a fun way to wait for Session Agents. You can submit a tutorial, widget or game to the Infinite Intelligence too!”
 
-**Reveal:** The notification bell and Settings appear together and dock in the header on Continue.
+**Reveal:** Learn, Widgets and Games only (no Send feedback in this header group). Continue docks that group.
 
-**Infie:** “Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list.”
+**Infie:** “Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list which is for chores that aren't tied to a project — like updating SSL certificates on MyWebsite.com and has your tasks grouped by project and session. Click the bell to check it out.”
 
-**Gate:** Continue per turn; each Continue sends the header group just introduced to its docked position (it spotlights and holds first, per the shared Experience guidelines rule).
+**Reveal:** The notification bell and Settings appear together near Infie (spotlighted). The bell is enabled and highlighted.
+
+**Gate:** Clicking the bell opens Global To-Do for 5 seconds, then closes it, docks the notifications/settings group, and advances to B12. No Continue on this turn.
 
 ### B12 — i² Home
 
@@ -233,27 +239,23 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 
 **Infie:** “This is i² Home.”
 
-**Reveal:** The Active Projects area. These cards are not clickable during Meet Infie.
+**Reveal:** The Active Projects area and the real Generate / Import buttons appear together (cards and buttons stay disabled during any tutorial).
 
-**Infie:** “You can resume projects that are already onboarded to iSquared.”
+**Infie:** “Are you starting something new, or bringing a project with you?”
 
-**Reveal:** Generate a new project and Import project.
-
-**Infie:** “You can also start new projects or onboard existing ones to iSquared.”
-
-**Infie:** “Here you can talk with me about whatever you want, or use our conversation in a project. I can also help you manage our Global To-Do list: it includes open project tasks and reminders like ‘Update SSL certificates on MyWebsite.com.’”
+**Gate:** Two chips — **Start new** and **Bring one with me**. Choosing one stores the answer on the profile, highlights the matching Generate or Import button without launching it, and advances.
 
 **Reveal:** The action buttons in Infie's chat (greyed out and inert during the tutorial).
 
-**Infie:** “I'll present Action Buttons specific to the next steps of your projects to save you time typing.”
+**Infie:** “When something needs you next, I'll put a button for it right here.”
 
-**Gate:** The bridge and “This is i² Home.” advance automatically once the chat has landed and each line has had its reading dwell. The resume-projects line waits for Continue after Active Projects appears. The new/import line advances automatically, the Global To-Do line waits for Continue, and the Action Buttons line advances automatically to B20.
+**Gate:** The bridge and “This is i² Home.” advance automatically once the chat has landed and each line has had its reading dwell. Project origin waits for its choice (resets consecutive automatic advances), and the Action Buttons line advances automatically to B20.
 
-### B20 — Learn, feedback and level-up
+### B20 — Learn and level-up
 
-**Infie:** “Learn has the other tutorials whenever you're ready. Send feedback any time. Now go build cool stuff.”
+**Infie:** “Learn has the other tutorials whenever you're ready. Now go build cool stuff.”
 
-**Reveal:** Learn glows in the header while this line is up.
+**Reveal:** Learn glows in the header while this line is up. No Send feedback control on this line.
 
 **Gate:** Continue.
 
@@ -261,9 +263,9 @@ Continue then leads to the “that's my jam” line and the music keeps playing.
 
 **Stage:** Level-up animation: Lvl. indicator floats from its place to the middle of the screen while growing to take up around 20% of the screen. Then the view shakes and glows increasingly, 0 rolls to 1 rolodex-style, glows Infie teal for a moment, then everything returns to normal and the level indicator returns to its docked destination.
 
-**Infie:** “Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (in good vibes). Toodles for now.”
+**Infie:** “Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (jk). Toodles for now.”
 
-**Stage:** On the final acknowledgement, mark Meet Infie complete in place on i² Home (the level already changed from 0 to 1 during the level-up animation above). This is the prototype's completion reward, not a verified backend leveling rule. Retire the final message and its temporary Continue control. Release the tutorial interaction gate in place. Infie settles into her normal Home presence. Do not navigate to an end screen. Award the first level and show the existing plan choice only on the first completion; a replay restores the user's real level, profile and model choices instead.
+**Stage:** On the final acknowledgement, mark Meet Infie complete in place on i² Home (the level already changed from 0 to 1 during the level-up animation above). This is the prototype's completion reward, not a verified backend leveling rule. Retire the final message and its temporary Continue control. Release the tutorial interaction gate in place. Infie settles into her normal Home presence. The first ordinary Home greeting after Meet Infie includes a Send feedback link. Do not navigate to an end screen. Award the first level and show the existing plan choice only on the first completion; a replay restores the user's real level, profile and model choices instead.
 
 **Final state:** Existing Home design, introduced normal controls, retained profile and Home content, level 1, Learn entry, and the default music widget at its current location and playback position. No demo project/session, ephemeral explanation, final splash, leftover restriction or duplicate player.
 

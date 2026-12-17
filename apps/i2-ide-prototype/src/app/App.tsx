@@ -2966,8 +2966,12 @@ interface HeaderProps {
   tutorialsWidgetsGamesDocked?: boolean;
   notificationsSettingsDocked?: boolean;
   highlightHomeNav?: boolean;
+  highlightProjectNav?: boolean;
+  onTutorialProjectNavComplete?: () => void;
   highlightTutorialsNav?: boolean;
   highlightWidgetsNav?: boolean;
+  highlightNotificationsNav?: boolean;
+  onTutorialNotificationsComplete?: () => void;
   disabled?: boolean;
 }
 
@@ -3122,17 +3126,66 @@ function Header({
   tutorialsWidgetsGamesDocked,
   notificationsSettingsDocked,
   highlightHomeNav = false,
+  highlightProjectNav = false,
+  onTutorialProjectNavComplete,
   highlightTutorialsNav = false,
   highlightWidgetsNav = false,
+  highlightNotificationsNav = false,
+  onTutorialNotificationsComplete,
   disabled = false,
 }: HeaderProps) {
   const [internalTab, setInternalTab] = useState<"Workspace" | "Emulators">("Workspace");
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
+  const [tutorialProjectMenuOpen, setTutorialProjectMenuOpen] = useState(false);
+  const tutorialProjectTimerRef = useRef<number | null>(null);
+  const tutorialBellTimerRef = useRef<number | null>(null);
+  const onTutorialNotificationsCompleteRef = useRef(onTutorialNotificationsComplete);
+  onTutorialNotificationsCompleteRef.current = onTutorialNotificationsComplete;
   const [sessionDropdownOpen, setSessionDropdownOpen] = useState(false);
   const projectRef = useRef<HTMLDivElement | null>(null);
   const sessionRef = useRef<HTMLDivElement | null>(null);
   const currentTab = tab ?? internalTab;
   const handleTabChange = onTabChange ?? setInternalTab;
+
+  const onTutorialProjectNavCompleteRef = useRef(onTutorialProjectNavComplete);
+  onTutorialProjectNavCompleteRef.current = onTutorialProjectNavComplete;
+  const finishTutorialProjectMenu = useCallback(() => {
+    if (tutorialProjectTimerRef.current !== null) {
+      window.clearTimeout(tutorialProjectTimerRef.current);
+      tutorialProjectTimerRef.current = null;
+    }
+    setTutorialProjectMenuOpen(false);
+    onTutorialProjectNavCompleteRef.current?.();
+  }, []);
+
+  useEffect(() => {
+    if (!highlightProjectNav) {
+      if (tutorialProjectTimerRef.current !== null) {
+        window.clearTimeout(tutorialProjectTimerRef.current);
+        tutorialProjectTimerRef.current = null;
+      }
+      setTutorialProjectMenuOpen(false);
+    }
+    return () => {
+      if (tutorialProjectTimerRef.current !== null) {
+        window.clearTimeout(tutorialProjectTimerRef.current);
+        tutorialProjectTimerRef.current = null;
+      }
+    };
+  }, [highlightProjectNav]);
+
+  useEffect(() => {
+    if (!highlightNotificationsNav && tutorialBellTimerRef.current !== null) {
+      window.clearTimeout(tutorialBellTimerRef.current);
+      tutorialBellTimerRef.current = null;
+    }
+    return () => {
+      if (tutorialBellTimerRef.current !== null) {
+        window.clearTimeout(tutorialBellTimerRef.current);
+        tutorialBellTimerRef.current = null;
+      }
+    };
+  }, [highlightNotificationsNav]);
 
   useEffect(() => {
     const onDocDown = (e: MouseEvent) => {
@@ -3160,7 +3213,19 @@ function Header({
   const learn = useLearn();
   const handleTutorials = onTutorials ?? learn?.open ?? (() => onScopeNotice?.("Tutorials and lessons are coming soon!"));
   const handleWidgets = onWidgets ?? (() => onScopeNotice?.("Widgets gallery coming soon!"));
-  const handleNotifications = onNotifications ?? (() => onScopeNotice?.("No unread notifications."));
+  const handleNotifications = () => {
+    if (highlightNotificationsNav) {
+      if (tutorialBellTimerRef.current != null) window.clearTimeout(tutorialBellTimerRef.current);
+      onNotifications?.();
+      tutorialBellTimerRef.current = window.setTimeout(() => {
+        tutorialBellTimerRef.current = null;
+        onTutorialNotificationsCompleteRef.current?.();
+      }, 5000);
+      return;
+    }
+    if (onNotifications) onNotifications();
+    else onScopeNotice?.("No unread notifications.");
+  };
   const handleSettings = onSettings ?? (() => onScopeNotice?.("Settings configured to defaults."));
 
   const breadcrumbsVisible = showHeaderControls || showBreadcrumbs;
@@ -3322,20 +3387,42 @@ function Header({
         <div ref={projectRef} className="content-stretch flex items-center relative shrink-0" data-node-id="200:10" data-name="Container">
           <button
             type="button"
+            data-testid="header-project-menu"
             onClick={() => {
+              if (highlightProjectNav) {
+                if (tutorialProjectMenuOpen) {
+                  finishTutorialProjectMenu();
+                  return;
+                }
+                setSessionDropdownOpen(false);
+                setTutorialProjectMenuOpen(true);
+                const reduced =
+                  typeof window !== "undefined" &&
+                  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                tutorialProjectTimerRef.current = window.setTimeout(() => {
+                  finishTutorialProjectMenu();
+                }, reduced ? 350 : 900);
+                return;
+              }
               if (disabled) return;
               setSessionDropdownOpen(false);
               setProjectDropdownOpen((v) => !v);
             }}
-            disabled={disabled}
-            title={disabled ? undefined : "Projects"}
-            aria-expanded={projectDropdownOpen}
+            disabled={disabled && !highlightProjectNav}
+            title={disabled && !highlightProjectNav ? undefined : "Projects"}
+            aria-expanded={highlightProjectNav ? tutorialProjectMenuOpen : projectDropdownOpen}
             className={`content-stretch flex gap-[6px] h-[30px] items-center justify-center relative rounded-[9px] shrink-0 transition-all ${
-              disabled ? "cursor-default opacity-60" : "cursor-pointer"
+              highlightProjectNav
+                ? "infie-glow bg-[rgba(45,212,191,0.22)] border border-[#2dd4bf] cursor-pointer text-white"
+                : disabled
+                ? "cursor-default opacity-60"
+                : "cursor-pointer"
             } ${
               projectLabel && projectLabel !== "Project" ? "px-[12px] min-w-[73px]" : "w-[73px]"
             } ${
-              activeLevel === "project"
+              highlightProjectNav
+                ? ""
+                : activeLevel === "project"
                 ? "bg-[#abefa3] hover:brightness-95 text-[#061413]"
                 : "bg-[rgba(171,239,163,0.16)] hover:bg-[rgba(171,239,163,0.25)] text-white/80 hover:text-white"
             }`}
@@ -3349,7 +3436,9 @@ function Header({
             )}
             <p
               className={`[word-break:break-word] font-['Space_Grotesk:Bold',sans-serif] font-bold leading-[27px] relative shrink-0 text-[18px] tracking-[-0.54px] whitespace-nowrap transition-colors ${
-                activeLevel === "project"
+                highlightProjectNav
+                  ? "text-white"
+                  : activeLevel === "project"
                   ? "text-[#061413]"
                   : activeLevel === "session"
                   ? "text-[rgba(255,255,255,0.85)]"
@@ -3362,6 +3451,30 @@ function Header({
               {projectLabel || "Project"}
             </p>
           </button>
+
+          {highlightProjectNav && tutorialProjectMenuOpen && (
+            <div
+              data-name="TutorialProjectPreviewMenu"
+              className="absolute left-0 top-full mt-2 z-50 min-w-[200px] rounded-[10px] border border-[#2dd4bf]/45 bg-[#1a1818] py-1 shadow-2xl"
+            >
+              <div className="px-3 py-1.5 border-b border-white/[0.06] mb-1">
+                <span className="text-[10px] font-['Space_Grotesk',sans-serif] font-semibold text-[#2dd4bf] uppercase tracking-wider">
+                  Projects
+                </span>
+              </div>
+              {["Pet Show & Tell", "Experimemo", "New Project…"].map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={finishTutorialProjectMenu}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12px] font-['Space_Grotesk',sans-serif] text-[#c5c5c5] hover:bg-white/5 hover:text-white transition-colors"
+                >
+                  <ProjectGlyph size={13} color="rgba(45,212,191,0.75)" />
+                  <span className="truncate">{item}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {projectDropdownOpen && (
             <div
@@ -3634,17 +3747,6 @@ function Header({
             Games
           </p>
         </button>
-        <a
-          href="https://isquared.dev/feedback/"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="send-feedback-link"
-          className="content-stretch flex flex-col items-center justify-center px-[12px] py-[4px] relative rounded-[7px] shrink-0 hover:bg-white/5 cursor-pointer"
-        >
-          <span className="font-['Space_Grotesk',sans-serif] text-[13px] text-[rgba(255,255,255,0.55)] hover:text-white/80 whitespace-nowrap">
-            Send feedback
-          </span>
-        </a>
       </div>
     </SpotlightToDock>
   ) : null;
@@ -3665,11 +3767,16 @@ function Header({
         <div className="bg-[rgba(171,239,163,0.07)] border-[0.667px] border-[rgba(171,239,163,0.2)] border-solid content-stretch flex gap-[6px] items-center px-[12px] py-[5px] relative rounded-[100px] shrink-0" data-node-id="200:44" data-name="Container">
           <button
             type="button"
-            onClick={disabled ? undefined : handleNotifications}
-            disabled={disabled}
-            title={disabled ? undefined : "Notifications"}
-            className={`content-stretch flex flex-col items-start justify-center p-[4px] relative shrink-0 transition-opacity ${
-              disabled ? "opacity-50 cursor-default pointer-events-none" : "hover:opacity-80 cursor-pointer"
+            onClick={disabled && !highlightNotificationsNav ? undefined : handleNotifications}
+            disabled={disabled && !highlightNotificationsNav}
+            data-testid="header-notifications-bell"
+            title={disabled && !highlightNotificationsNav ? undefined : "Notifications"}
+            className={`content-stretch flex flex-col items-start justify-center p-[4px] relative shrink-0 rounded-[7px] transition-all ${
+              highlightNotificationsNav
+                ? "infie-glow border border-[#2dd4bf] bg-[rgba(45,212,191,0.14)] cursor-pointer"
+                : disabled
+                ? "opacity-50 cursor-default pointer-events-none"
+                : "hover:opacity-80 cursor-pointer"
             }`}
             data-node-id="200:45"
             data-name="Button"
@@ -3700,6 +3807,15 @@ function Header({
     </SpotlightToDock>
   ) : null;
 
+  // Spotlighted tutorial controls use transforms inside this Header. Raise the whole header
+  // above OnboardingStage (z-30) while a gate is live so the enlarged target stays clickable.
+  const headerAboveStage =
+    highlightProjectNav ||
+    highlightNotificationsNav ||
+    highlightTutorialsNav ||
+    highlightWidgetsNav ||
+    highlightHomeNav;
+
   return (
     <div
       className={
@@ -3708,7 +3824,9 @@ function Header({
           showHeaderControls
             ? "border-[rgba(255,255,255,0.06)] border-b-[0.667px] border-solid "
             : ""
-        }content-stretch flex flex-wrap lg:flex-nowrap min-h-[59px] lg:h-[59px] gap-2 items-center justify-between px-3 sm:px-[24px] py-2 lg:py-0 relative w-full shrink-0 z-20`
+        }content-stretch flex flex-wrap lg:flex-nowrap min-h-[59px] lg:h-[59px] gap-2 items-center justify-between px-3 sm:px-[24px] py-2 lg:py-0 relative w-full shrink-0 ${
+          headerAboveStage ? "z-50" : "z-20"
+        }`
       }
       data-node-id="200:3"
       data-name="Header"
@@ -5688,6 +5806,7 @@ function ProjectHomeScreen({
 }) {
   const {
     isTutorialActive,
+    isWidgetsTourActive,
     currentBeat,
     turnIndex,
     setTurnIndex,
@@ -5696,6 +5815,7 @@ function ProjectHomeScreen({
     agentQuestionReplyText,
     submitAgentQuestionReply,
   } = useOnboarding();
+  const tutorialLocksChrome = isTutorialActive || isWidgetsTourActive;
   const petSession = usePetSession();
   const isUnguidedPetProject = !isTutorialActive && project.id === PET_REPLAY_PROJECT_ID;
   const isUnguidedEmptyProject = !isTutorialActive && project.id === "nothotdog";
@@ -8160,10 +8280,10 @@ function SessionScreen({
                   {showDockedContinue && <FloatingContinueButton onClick={dockedChat.onContinue!} />}
                   {/* What's Next — teal */}
                   <button
-                    onClick={isTutorialActive ? undefined : handleWhatsNext}
-                    disabled={isTutorialActive}
-                    data-tutorial-disabled={isTutorialActive ? "true" : undefined}
-                    className={`drop-shadow-[0px_0px_6px_rgba(45,212,191,0.35)] relative rounded-[999px] shrink-0 hover:opacity-90 transition-opacity ${isTutorialActive ? TUTORIAL_DISABLED_ACTION_CLS : ""}`}
+                    onClick={tutorialLocksChrome ? undefined : handleWhatsNext}
+                    disabled={tutorialLocksChrome}
+                    data-tutorial-disabled={tutorialLocksChrome ? "true" : undefined}
+                    className={`drop-shadow-[0px_0px_6px_rgba(45,212,191,0.35)] relative rounded-[999px] shrink-0 hover:opacity-90 transition-opacity ${tutorialLocksChrome ? TUTORIAL_DISABLED_ACTION_CLS : ""}`}
                   >
                     <div aria-hidden className="absolute bg-[rgba(17,40,37,0.75)] inset-0 pointer-events-none rounded-[999px]" />
                     <div aria-hidden className="absolute border border-[rgba(45,212,191,0.5)] inset-0 pointer-events-none rounded-[999px]" />
@@ -8177,10 +8297,10 @@ function SessionScreen({
                   </button>
                   {/* Test changes — amber */}
                   <button
-                    onClick={isTutorialActive ? undefined : handleTestChanges}
-                    disabled={isTutorialActive}
-                    data-tutorial-disabled={isTutorialActive ? "true" : undefined}
-                    className={`drop-shadow-[0px_0px_6px_rgba(251,191,36,0.35)] relative rounded-[999px] shrink-0 hover:opacity-90 transition-opacity ${isTutorialActive ? TUTORIAL_DISABLED_ACTION_CLS : ""}`}
+                    onClick={tutorialLocksChrome ? undefined : handleTestChanges}
+                    disabled={tutorialLocksChrome}
+                    data-tutorial-disabled={tutorialLocksChrome ? "true" : undefined}
+                    className={`drop-shadow-[0px_0px_6px_rgba(251,191,36,0.35)] relative rounded-[999px] shrink-0 hover:opacity-90 transition-opacity ${tutorialLocksChrome ? TUTORIAL_DISABLED_ACTION_CLS : ""}`}
                   >
                     <div aria-hidden className="absolute bg-[rgba(45,37,15,0.75)] inset-0 pointer-events-none rounded-[999px]" />
                     <div aria-hidden className="absolute border border-[rgba(251,191,36,0.5)] inset-0 pointer-events-none rounded-[999px]" />
@@ -8194,10 +8314,10 @@ function SessionScreen({
                   </button>
                   {/* Action — teal compact */}
                   <button
-                    onClick={isTutorialActive ? undefined : handleAction}
-                    disabled={isTutorialActive}
-                    data-tutorial-disabled={isTutorialActive ? "true" : undefined}
-                    className={`drop-shadow-[0px_0px_6px_rgba(45,212,191,0.35)] relative rounded-[999px] shrink-0 hover:opacity-90 transition-opacity ${isTutorialActive ? TUTORIAL_DISABLED_ACTION_CLS : ""}`}
+                    onClick={tutorialLocksChrome ? undefined : handleAction}
+                    disabled={tutorialLocksChrome}
+                    data-tutorial-disabled={tutorialLocksChrome ? "true" : undefined}
+                    className={`drop-shadow-[0px_0px_6px_rgba(45,212,191,0.35)] relative rounded-[999px] shrink-0 hover:opacity-90 transition-opacity ${tutorialLocksChrome ? TUTORIAL_DISABLED_ACTION_CLS : ""}`}
                   >
                     <div aria-hidden className="absolute bg-[rgba(17,40,37,0.75)] inset-0 pointer-events-none rounded-[999px]" />
                     <div aria-hidden className="absolute border border-[rgba(45,212,191,0.5)] inset-0 pointer-events-none rounded-[999px]" />
@@ -8426,8 +8546,12 @@ function I2HomeScreen({
   breadcrumbsDocked,
   tutorialsWidgetsGamesDocked,
   notificationsSettingsDocked,
+  highlightProjectNav = false,
+  onTutorialProjectNavComplete,
   highlightTutorialsNav = false,
   highlightWidgetsNav = false,
+  highlightNotificationsNav = false,
+  onTutorialNotificationsComplete,
   disabled,
   danceNonce = 0,
   whatsNextScan,
@@ -8473,15 +8597,21 @@ function I2HomeScreen({
   breadcrumbsDocked?: boolean;
   tutorialsWidgetsGamesDocked?: boolean;
   notificationsSettingsDocked?: boolean;
+  highlightProjectNav?: boolean;
+  onTutorialProjectNavComplete?: () => void;
   highlightTutorialsNav?: boolean;
   highlightWidgetsNav?: boolean;
+  highlightNotificationsNav?: boolean;
+  onTutorialNotificationsComplete?: () => void;
   disabled?: boolean;
   danceNonce?: number;
   /** Infie's live scan of the open projects (Pet, imported Field Notes, generated Experimemo). */
   whatsNextScan?: WhatsNextScan;
   onOpenRecommendation?: (destination: WhatsNextDestination) => void;
 }) {
-  const { isTutorialActive, currentFormAsset, dockedChat, currentBeat, turnIndex } = useOnboarding();
+  const { isTutorialActive, isWidgetsTourActive, currentFormAsset, dockedChat, currentBeat, turnIndex, projectOriginChoice } = useOnboarding();
+  // Lock Generate/Import/action chrome for Meet Infie, Project & Session, and Widgets tours.
+  const tutorialLocksChrome = isTutorialActive || isWidgetsTourActive;
   const petSession = usePetSession();
   const homeReducedMotion = useReducedMotion();
   // B12 Turn 0 is the only time the conversation entry mounts sliding in from center
@@ -8492,6 +8622,9 @@ function I2HomeScreen({
     dockedChat.currentMessageId
   );
   const showDockedContinue = Boolean(isTutorialActive && dockedChat.showContinue && dockedChat.onContinue && homeDockedTextComplete);
+  const showDockedChoices = Boolean(isTutorialActive && dockedChat.choices && dockedChat.choices.length > 0 && homeDockedTextComplete);
+  const highlightNewProject = isTutorialActive && currentBeat === "B12" && projectOriginChoice === "new";
+  const highlightImportProject = isTutorialActive && currentBeat === "B12" && projectOriginChoice === "existing";
   const [tab, setTab] = useState<"Workspace" | "Emulators">("Workspace");
   const [emuConnected, setEmuConnected] = useState(false);
   const [messages, setMessages] = useState<Message[]>([{ id: "greet", role: "assistant", content: INFIE_HOME_GREETING }]);
@@ -8551,18 +8684,18 @@ function I2HomeScreen({
     }, WIDGET_HEADER_CLICK_MS);
   };
 
-  // Idle Home actions: What's Next plus the current Add Comments step. During the tutorial they stay
+  // Idle Home actions: What's Next plus the current Add Comments step. During any tutorial they stay
   // greyed out in place; afterwards What's Next dissolves them and Infie proposes up to three actions.
   const homeIdleActions = (
     <>
     <button
       type="button"
-      disabled={isTutorialActive}
-      aria-disabled={isTutorialActive || undefined}
-      data-tutorial-disabled={isTutorialActive ? "true" : undefined}
-      data-testid={isTutorialActive ? undefined : "home-whats-next-button"}
-      onClick={isTutorialActive ? undefined : whatsNext.start}
-      className={isTutorialActive ? TUTORIAL_DISABLED_ACTION_CLS : "contents"}
+      disabled={tutorialLocksChrome}
+      aria-disabled={tutorialLocksChrome || undefined}
+      data-tutorial-disabled={tutorialLocksChrome ? "true" : undefined}
+      data-testid={tutorialLocksChrome ? undefined : "home-whats-next-button"}
+      onClick={tutorialLocksChrome ? undefined : whatsNext.start}
+      className={tutorialLocksChrome ? TUTORIAL_DISABLED_ACTION_CLS : "contents"}
     >
       <FigmaInfieActionButton
         preset="Recommendation"
@@ -8573,12 +8706,12 @@ function I2HomeScreen({
     </button>
     <button
       type="button"
-      disabled={isTutorialActive}
-      aria-disabled={isTutorialActive || undefined}
-      data-tutorial-disabled={isTutorialActive ? "true" : undefined}
-      data-testid={isTutorialActive ? undefined : "home-pet-action-button"}
+      disabled={tutorialLocksChrome}
+      aria-disabled={tutorialLocksChrome || undefined}
+      data-tutorial-disabled={tutorialLocksChrome ? "true" : undefined}
+      data-testid={tutorialLocksChrome ? undefined : "home-pet-action-button"}
       onClick={
-        isTutorialActive
+        tutorialLocksChrome
           ? undefined
           : () => {
               if (petSession.state.status === "PLAN REVIEW") {
@@ -8589,7 +8722,7 @@ function I2HomeScreen({
               onOpenSessionShortcut(PET_REPLAY_SESSION_ID);
             }
       }
-      className={isTutorialActive ? TUTORIAL_DISABLED_ACTION_CLS : "contents"}
+      className={tutorialLocksChrome ? TUTORIAL_DISABLED_ACTION_CLS : "contents"}
     >
       {isTutorialActive ? (
         <FigmaInfieActionButton
@@ -8694,8 +8827,12 @@ function I2HomeScreen({
         breadcrumbsDocked={breadcrumbsDocked}
         tutorialsWidgetsGamesDocked={tutorialsWidgetsGamesDocked}
         notificationsSettingsDocked={notificationsSettingsDocked}
+        highlightProjectNav={highlightProjectNav}
+        onTutorialProjectNavComplete={onTutorialProjectNavComplete}
         highlightTutorialsNav={highlightTutorialsNav}
         highlightWidgetsNav={highlightWidgetsNav}
+        highlightNotificationsNav={highlightNotificationsNav}
+        onTutorialNotificationsComplete={onTutorialNotificationsComplete}
         disabled={disabled}
       />
 
@@ -8794,17 +8931,6 @@ function I2HomeScreen({
                                 ) : (
                                   m.text
                                 )}
-                                {isLatest && currentBeat === "B20" && (
-                                  <a
-                                    href="https://isquared.dev/feedback/"
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    data-testid="send-feedback-link"
-                                    className="mt-2 inline-flex text-[12px] text-[#2dd4bf] underline"
-                                  >
-                                    Send feedback
-                                  </a>
-                                )}
                               </div>
                             </motion.div>
                           );
@@ -8821,7 +8947,23 @@ function I2HomeScreen({
                               background: m.role === "user" ? "#2dd4bf" : "rgba(255,255,255,0.05)",
                               color: m.role === "user" ? "#06201d" : "rgba(255,255,255,0.8)",
                               border: "none",
-                            }}>{m.role === "assistant" ? <RevealingInfieText text={m.content} /> : m.content}</div>
+                            }}>
+                              {m.role === "assistant" ? <RevealingInfieText text={m.content} /> : m.content}
+                              {m.id === "greet" && (
+                                <>
+                                  {" "}
+                                  <a
+                                    href="https://isquared.dev/feedback/"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid="send-feedback-link"
+                                    className="text-[12px] text-[#2dd4bf] underline"
+                                  >
+                                    Send feedback
+                                  </a>
+                                </>
+                              )}
+                            </div>
                         </div>
                       ))
                     )}
@@ -8844,9 +8986,20 @@ function I2HomeScreen({
                         <div
                           data-name="DockedChatActionRow"
                           className={`content-stretch flex gap-[8px] items-center justify-center p-[8px] relative size-full ${
-                            showDockedContinue ? "flex-wrap" : ""
+                            showDockedContinue || showDockedChoices ? "flex-wrap" : ""
                           } ${isTutorialActive ? "min-h-[54px]" : ""}`}
                         >
+                          {showDockedChoices && dockedChat.choices!.map((choice) => (
+                            <FloatingButton
+                              key={choice.id}
+                              type="button"
+                              data-testid={`tutorial-choice-${choice.id}`}
+                              variant={choice.variant ?? "secondary"}
+                              onClick={choice.onSelect}
+                            >
+                              {choice.label}
+                            </FloatingButton>
+                          ))}
                           {showDockedContinue && (
                             <FloatingContinueButton onClick={dockedChat.onContinue!} />
                           )}
@@ -8983,7 +9136,7 @@ function I2HomeScreen({
               animate={{ opacity: 1 }}
               transition={{ duration: 0.3 }}
               className={`content-stretch flex flex-wrap sm:flex-nowrap gap-[12px] min-h-[58px] items-center justify-center relative shrink-0 w-full max-w-[558px] ${
-                isTutorialActive ? "pointer-events-none" : ""
+                tutorialLocksChrome ? `${TUTORIAL_DISABLED_ACTION_CLS}` : ""
               }`}
             >
               <GenerateProjectButton
@@ -8991,11 +9144,27 @@ function I2HomeScreen({
                 onChange={onProjectTypeChange}
                 onGenerate={onSuperStack}
                 onSupportNewFramework={onSupportNewFramework}
+                glow={highlightNewProject}
+                disabled={tutorialLocksChrome}
               />
-              <button onClick={onOpenProject}
-                className="bg-[rgba(255,255,255,0.04)] border-[0.667px] border-[rgba(255,255,255,0.08)] content-stretch flex gap-[8px] h-full items-center justify-center px-[20px] py-[14px] relative rounded-[12px] shrink-0 whitespace-nowrap hover:bg-white/[0.07] transition-colors"
-                style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 14, fontWeight: 500, color: "rgba(255,255,255,0.7)" }}>
-                <FolderOpen size={16} strokeOpacity={0.7} /> Import Project
+              <button
+                type="button"
+                onClick={tutorialLocksChrome ? undefined : onOpenProject}
+                disabled={tutorialLocksChrome}
+                aria-disabled={tutorialLocksChrome || undefined}
+                data-tutorial-disabled={tutorialLocksChrome ? "true" : undefined}
+                data-tutorial-highlighted={highlightImportProject ? "true" : "false"}
+                className={`bg-[rgba(255,255,255,0.04)] border-[0.667px] content-stretch flex gap-[8px] h-full items-center justify-center px-[20px] py-[14px] relative rounded-[12px] shrink-0 whitespace-nowrap transition-all ${
+                  tutorialLocksChrome
+                    ? "opacity-40 grayscale cursor-not-allowed pointer-events-none"
+                    : "hover:bg-white/[0.07]"
+                } ${
+                  highlightImportProject
+                    ? "infie-glow border-[#2dd4bf] ring-2 ring-[#2dd4bf]/70 shadow-[0_0_24px_rgba(45,212,191,0.5)]"
+                    : "border-[rgba(255,255,255,0.08)]"
+                }`}
+                style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 14, fontWeight: 500, color: highlightImportProject ? "#ffffff" : "rgba(255,255,255,0.7)" }}>
+                <FolderOpen size={16} strokeOpacity={highlightImportProject ? 1 : 0.7} /> Import Project
               </button>
             </motion.div>}
             </motion.div>
@@ -9135,12 +9304,13 @@ function ProjectCard({
 
 // ─── Generate button with embedded framework dropdown ──────────────────────
 
-function GenerateProjectButton({ value, onChange, onGenerate, onSupportNewFramework, glow = false }: {
+function GenerateProjectButton({ value, onChange, onGenerate, onSupportNewFramework, glow = false, disabled = false }: {
   value: ProjectType;
   onChange: (v: ProjectType) => void;
   onGenerate: () => void;
   onSupportNewFramework?: () => void;
   glow?: boolean;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -9151,11 +9321,21 @@ function GenerateProjectButton({ value, onChange, onGenerate, onSupportNewFramew
   }, []);
 
   return (
-    <div ref={ref} className="relative flex-[1.5]">
-      <div className="flex items-stretch w-full overflow-hidden" style={{ borderRadius: 12, background: "linear-gradient(160deg, #8cffff 5%, #1a9999 87%)" }}>
+    <div ref={ref} className={`relative flex-[1.5] ${disabled ? "pointer-events-none" : ""}`}>
+      <div
+        data-tutorial-highlighted={glow ? "true" : "false"}
+        data-tutorial-disabled={disabled ? "true" : undefined}
+        className={`flex items-stretch w-full overflow-hidden transition-shadow ${
+          glow ? "infie-glow ring-2 ring-[#2dd4bf]/80 shadow-[0_0_24px_rgba(45,212,191,0.55)]" : ""
+        } ${disabled ? "opacity-40 grayscale" : ""}`}
+        style={{ borderRadius: 12, background: "linear-gradient(160deg, #8cffff 5%, #1a9999 87%)" }}
+      >
         {/* Main action */}
-        <button onClick={onGenerate}
-          className={`flex-1 flex items-center justify-center gap-2 transition-opacity hover:opacity-90 ${glow ? "infie-glow" : ""}`}
+        <button
+          type="button"
+          onClick={disabled ? undefined : onGenerate}
+          disabled={disabled}
+          className={`flex-1 flex items-center justify-center gap-2 transition-opacity ${disabled ? "cursor-not-allowed" : "hover:opacity-90"}`}
           style={{ padding: "14px 18px", fontFamily: "'Space Grotesk',sans-serif", fontSize: 14, fontWeight: 600, color: "#061413" }}>
           <Zap size={16} />
           {value === "generic" ? (
@@ -9165,8 +9345,11 @@ function GenerateProjectButton({ value, onChange, onGenerate, onSupportNewFramew
           )}
         </button>
         {/* Framework selector segment */}
-        <button onClick={() => setOpen(o => !o)}
-          className="flex items-center justify-center px-3 transition-colors hover:bg-black/10"
+        <button
+          type="button"
+          onClick={disabled ? undefined : () => setOpen(o => !o)}
+          disabled={disabled}
+          className={`flex items-center justify-center px-3 transition-colors ${disabled ? "cursor-not-allowed" : "hover:bg-black/10"}`}
           style={{ borderLeft: "1px solid rgba(6,20,19,0.25)", color: "#061413" }}>
           <ChevronDown size={16} className={`transition-transform ${open ? "rotate-180" : ""}`} />
         </button>
@@ -9923,7 +10106,7 @@ function AuthScreen({ onEnter }: { onEnter: (firstTime: boolean) => void }) {
         >
           <p style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 20, fontWeight: 600, color: "#fff" }}>Welcome back</p>
           <p data-testid="demo-account-note" style={{ fontFamily: "'Rounded Mplus 1c',sans-serif", fontSize: 12, color: "rgba(255,255,255,0.62)", lineHeight: 1.45 }}>
-            This is a demo. Nothing is emailed, and everything stays in this browser. You can type your own.
+            This is a demo. Nothing is emailed, and everything stays in this browser. You can type your own email or remember this one to skip the tutorial after completing it once.
           </p>
 
           <div className="flex flex-col gap-3 mt-1">
@@ -10286,9 +10469,9 @@ export default function App() {
     return { initialQueryBeat: undefined, startWithOpening: false };
   })();
   return (
-    <OnboardingProvider initialBeat={initialQueryBeat ?? "COMPLETE"} initialB00GateHeld={startWithOpening}>
-      <TutorialProvider>
-        <InfiePreferencesProvider>
+    <InfiePreferencesProvider>
+      <OnboardingProvider initialBeat={initialQueryBeat ?? "COMPLETE"} initialB00GateHeld={startWithOpening}>
+        <TutorialProvider>
           <PrototypeLimitProvider>
             <SimulatorTargetProvider>
               <PetSessionProvider>
@@ -10300,9 +10483,9 @@ export default function App() {
               </PetSessionProvider>
             </SimulatorTargetProvider>
           </PrototypeLimitProvider>
-        </InfiePreferencesProvider>
-      </TutorialProvider>
-    </OnboardingProvider>
+        </TutorialProvider>
+      </OnboardingProvider>
+    </InfiePreferencesProvider>
   );
 }
 
@@ -11247,7 +11430,8 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
   // - B11 header groups glide when the user clicks Continue.
   const levelPillDocked =
     !meetInfieActive || currentBeat !== "B03" || turnIndex >= 1 ? true : undefined;
-  const breadcrumbsDocked = !meetInfieActive || currentBeat !== "B08";
+  const breadcrumbsDocked =
+    !meetInfieActive || currentBeat !== "B08" || turnIndex >= 1;
   const tutorialsWidgetsGamesDocked =
     !meetInfieActive || currentBeat !== "B11" || turnIndex >= 1;
   const notificationsSettingsDocked =
@@ -11258,7 +11442,20 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
     !isFirstRunIntro || BEAT_ORDER.indexOf(currentBeat) > BEAT_ORDER.indexOf("B05")
       ? true
       : undefined;
-  const isHeaderDisabled = !isTutorialComplete;
+  // Any running tutorial locks header chrome except the currently spotlighted control.
+  const isHeaderDisabled = Boolean(activeTutorial);
+  const highlightProjectNav = meetInfieActive && currentBeat === "B08" && turnIndex === 0;
+  const handleTutorialProjectNavComplete = () => {
+    if (meetInfieActive && currentBeat === "B08" && turnIndex === 0) {
+      setTurnIndex(1);
+    }
+  };
+  const highlightNotificationsNav = meetInfieActive && currentBeat === "B11" && turnIndex === 1;
+  const handleTutorialNotificationsComplete = () => {
+    if (!(meetInfieActive && currentBeat === "B11" && turnIndex === 1)) return;
+    setRootModal(null);
+    setTurnIndex(2);
+  };
   const highlightTutorialsNav = meetInfieActive && currentBeat === "B20";
   const highlightWidgetsNav = isWidgetsOpenTurn;
   const canExitTutorial = Boolean(activeTutorial) && !isFirstRunIntro;
@@ -11424,8 +11621,12 @@ function PersistentAppShell({ initialOpening = false }: { initialOpening?: boole
               breadcrumbsDocked={breadcrumbsDocked}
               tutorialsWidgetsGamesDocked={tutorialsWidgetsGamesDocked}
               notificationsSettingsDocked={notificationsSettingsDocked}
+              highlightProjectNav={highlightProjectNav}
+              onTutorialProjectNavComplete={handleTutorialProjectNavComplete}
               highlightTutorialsNav={highlightTutorialsNav}
               highlightWidgetsNav={highlightWidgetsNav}
+              highlightNotificationsNav={highlightNotificationsNav}
+              onTutorialNotificationsComplete={handleTutorialNotificationsComplete}
               disabled={isHeaderDisabled}
               danceNonce={danceNonce}
               whatsNextScan={whatsNextScan}

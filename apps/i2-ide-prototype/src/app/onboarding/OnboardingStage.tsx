@@ -14,7 +14,7 @@ import {
   Palette,
   Sparkles,
 } from "lucide-react";
-import { useOnboarding, UserProfile, DockedTutorialChatEntry } from "./onboardingContextDef";
+import { useOnboarding, UserProfile, DockedTutorialChatEntry, DockedTutorialChatChoice } from "./onboardingContextDef";
 import {
   BEAT_ORDER,
   B17_EXPLANATIONS,
@@ -46,7 +46,13 @@ import { useInfieDance } from "./infieDanceAnimation";
 import { StylistPreview } from "./StylistPreview";
 import { ProjectFilePreview } from "./ProjectFilePreview";
 import { WidgetArrangeDemo } from "./WidgetArrangeDemo";
-import { RevealingInfieText, usePrefersReducedMotion, useTextRevealGate } from "../widgets/infiePreferencesContext";
+import {
+  RevealingInfieText,
+  TECHNICAL_LEVEL_STOPS,
+  useInfiePreferences,
+  usePrefersReducedMotion,
+  useTextRevealGate,
+} from "../widgets/infiePreferencesContext";
 import { capturePredockChatBox } from "./HomeConversationSlide";
 import { TUTORIAL_CHAT_LIMIT, usePrototypeLimit } from "../widgets/prototypeLimit";
 import { chatScale } from "../widgets/chatScale";
@@ -62,7 +68,10 @@ import {
   B12_PROJECTS_FADE_MS,
   PREDOCK_BOTTOM_OFFSET,
   readingDwellMs,
+  b06DeviceDwellMs,
   meetInfieAutoAdvance,
+  hotkeyExplanationDwellMs,
+  hotkeyExplanationForTechnicalLevel,
 } from "./onboardingTiming";
 
 // Infie and her message live at one fixed vertical anchor for B01–B11, so
@@ -91,18 +100,18 @@ interface ControlsTurnMedia {
   pngSrc: string;
 }
 
-// One continuous transparent recording (VP9 + alpha, 1080x1080, 100/3 fps, 14.4 s, no audio):
-// Mist 0-0.9s, Infie -> keyboard+mouse 0.9-3.6s (hold to 5.4s), -> gamepad 5.4-8.1s (hold to 9.9s),
-// -> joystick + keypad 9.9-12.6s (hold to 14.4s). It is a plain <video> (no canvas keying)
-// so the browser's own alpha compositing is used.
-const B06_CONTROLS_CHAIN_VIDEO_SRC = assetUrl("/assets/infie-controls-chain-alpha.webm");
+// One continuous transparent recording (VP9 + alpha / yuva420p, 1080x1080, ~10.86 s, no audio):
+// Retimed 25% shorter from the original 14.4s chain with libvpx-vp9 so BlockAdditional alpha survives.
+// Mist → keyboard+mouse (cue hold to 4.05s), → gamepad (hold to 7.425s), → joystick + keypad (hold to end).
+// Plain <video> (no canvas keying) so the browser's own alpha compositing is used.
+const B06_CONTROLS_CHAIN_VIDEO_SRC = `${assetUrl("/assets/infie-controls-chain-alpha.webm")}?v=10p8-alpha`;
 
 // Device turns follow the video's own media time, not wall-clock timers: each turn starts
-// when the video reaches `t` seconds (keyboard at the start, gamepad at 5.4s, joystick at 9.9s).
+// when the video reaches `t` seconds (keyboard at the start, gamepad at 4.05s, joystick at 7.425s).
 export const B06_CONTROLS_CHAIN_CUES: ReadonlyArray<{ t: number; turn: 1 | 2 | 3 }> = [
   { t: 0, turn: 1 },
-  { t: 5.4, turn: 2 },
-  { t: 9.9, turn: 3 },
+  { t: 4.05, turn: 2 },
+  { t: 7.425, turn: 3 },
 ];
 
 export function b06TurnForMediaTime(mediaTime: number): number {
@@ -377,12 +386,15 @@ export function OnboardingStage({
     connectedModels,
     connectModel,
     setMicPermissionChoice,
+    setProjectOriginChoice,
+    syncProfileTechnicalLevel,
     setDockedChat,
     isRevealed,
     revealGroup,
     retireGroup,
     advanceBeat,
   } = useOnboarding();
+  const { preferences: infiePreferences } = useInfiePreferences();
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
   const projectOnlyPortion = activeTutorial === "project-session" && projectSessionPortion === "project";
@@ -413,12 +425,13 @@ export function OnboardingStage({
   messageStackRef.current = messageStack;
 
   // B06 Controls video: ONE continuous transparent recording plays across turns 1-3. The
-  // device turns follow its media time (keyboard at 0s, gamepad at 5.4s, joystick at 9.9s) and
+  // device turns follow its media time (keyboard at 0s, gamepad at 4.05s, joystick at 7.425s) and
   // its `ended` event releases the final caption’s Continue before the summary. A failure
   // latches for the rest of the beat and falls back to still PNGs with the reading dwell.
   const [b06VideoPhase, setB06VideoPhase] = useState<B06VideoPhase>("idle");
   const [b06Recentering, setB06Recentering] = useState(false);
   const [b06MediaTurn, setB06MediaTurn] = useState(1);
+  const b06MediaTurnRef = useRef(1);
   const b06VideoRef = useRef<HTMLVideoElement | null>(null);
   // True once the chain video actually reported playback (start watchdog checks it)
   const b06VideoStartedRef = useRef(false);
@@ -432,6 +445,7 @@ export function OnboardingStage({
   } | null>(null);
 
   const [consecutiveAutos, setConsecutiveAutos] = useState(0);
+  const [hotkeyTried, setHotkeyTried] = useState(false);
   const deviceCaption = currentBeat === "B06" && turnIndex >= 1 && turnIndex <= 3;
   const displayName = userProfile?.name || "Null";
 
@@ -448,8 +462,11 @@ export function OnboardingStage({
       if (turnIndex === 0) {
         currentLine = `Nice to meet you, ${displayName}. I can see you're level zero.`;
         onContinue = () => setTurnIndex(1);
-      } else {
+      } else if (turnIndex === 1) {
         currentLine = "What a noob.";
+        onContinue = () => setTurnIndex(2);
+      } else {
+        currentLine = "Let's see what we can do about that.";
         onContinue = () => advanceBeat("B04");
       }
       break;
@@ -509,24 +526,27 @@ export function OnboardingStage({
     case "B07":
       if (turnIndex === 0) {
         currentLine =
-          "I'm your orchestrator, coordinator, question-answerer, and maybe friend. I take the boring stuff out of building and show you what you need when you need it.";
+          "I'm your agent orchestrator, worktree coordinator, and take the boring stuff out of building by showing you what you need when you need it.";
         onContinue = () => setTurnIndex(1);
       } else if (turnIndex === 1) {
+        currentLine = "How technical should I be with you?";
+        onContinue = undefined;
+      } else if (turnIndex === 2) {
         currentLine =
-          "I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as your partner-in-crime, your right hand.";
-        onContinue = () => setTurnIndex(2);
+          "I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as an extension of yourself.";
+        onContinue = () => setTurnIndex(3);
       } else {
         currentLine =
-          "You can ask me for help with any part of the IDE just by holding the hotkeys and clicking it. Even individual words or phrases in Session Agent chats! I'll explain things in a way that makes sense to you. I'll get to what Session Agents are later.";
-        onContinue = () => advanceBeat("B08");
+          "Hold Alt and click this sentence. I'll explain it the way you just picked.";
+        onContinue = undefined;
       }
       break;
     case "B08":
       if (activeTutorial !== "project-session") {
-        // Meet Infie: the i² / Project / Session group docks in the header on Continue.
-        currentLine =
-          "Here's how navigation works: i² takes you Home, Project shows your current project, and a Session is a space for a feature, fix, or experiment. Those buttons are handy dropdowns. If you use Git, I'll manage separate worktrees. If not, no problem! You can start Sessions just by talking to me.";
-        onContinue = () => advanceBeat("B10");
+        // Meet Infie: clicking Project opens a short preview menu, then turn 1 docks the group in the header.
+        currentMessageId = "B08-0";
+        currentLine = "These three move you around. Click Project.";
+        onContinue = undefined;
       } else if (turnIndex === 0) {
         currentLine =
           "Here you'll work in an i² Workspace. It keeps your project, Sessions, and files organized and light on disk. Version control or not, I've got you covered.";
@@ -575,42 +595,33 @@ export function OnboardingStage({
       }
       break;
     case "B10":
-      if (turnIndex === 0) {
-        currentLine =
-          "I am run by an open-weight LLM plus a decision model, like Jev, on iSquared's server which is included in your plan. I also have a set of deterministic actions to control the UI and state of projects when appropriate, so that I stay consistent. If you want to give me an upgrade with a local or frontier model, you can do so later in settings, so long as the model meets the minimum requirements I need.";
-        onContinue = () => setTurnIndex(1);
-      } else {
-        currentLine =
-          connectedModels.length >= 1
-            ? "Checking your developer environment (simulated)... Node.js and Python could use updates. I can update them and all your agent skills now, and keep them updated nightly if you'd like."
-            : "You can use any combination of models for your Session Agents, those are the ones to whom I pass off your requests to get the coding work done. I manage them as a team but more on that later. For now just configure your choices and you can always adjust later in settings.";
-        onContinue =
-          connectedModels.length >= 1
-            ? () => {
-                setActiveModelModal(null);
-                retireGroup("model_signin_buttons");
-                advanceBeat("B11");
-              }
-            : undefined;
-      }
+      currentLine =
+        connectedModels.length >= 1
+          ? "Checking your developer environment (simulated)... Node.js and Python could use updates. I can update them and all your agent skills now, and keep them updated nightly if you'd like."
+          : "Session Agents do the coding. Pick who you want on the team. I'm already included.";
+      onContinue =
+        connectedModels.length >= 1
+          ? () => {
+              setActiveModelModal(null);
+              retireGroup("model_signin_buttons");
+              advanceBeat("B11");
+            }
+          : undefined;
       break;
     case "B11":
       if (turnIndex === 0) {
         currentLine =
-          "Click Learn for tutorials and lessons, and Widgets to customize your workspace. Games unlock at level five, take your level into account and pause when I need you to review something. They're a fun way to wait for Session Agents. You can submit a tutorial, widget or game to the Infinite Intelligence too!";
+          "Learn for tutorials and lessons, and Widgets to customize your workspace. Games unlock at level five, take your level into account and pause when I need you to review something. They're a fun way to wait for Session Agents. You can submit a tutorial, widget or game to the Infinite Intelligence too!";
         onContinue = () => setTurnIndex(1);
       } else if (turnIndex === 1) {
         currentMessageId = "B11-1";
         currentLine =
-          "Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list.";
-        onContinue = () => {
-          retireGroup("continue_button");
-          setTurnIndex(2);
-        };
+          "Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list which is for chores that aren't tied to a project — like updating SSL certificates on MyWebsite.com and has your tasks grouped by project and session. Click the bell to check it out.";
+        onContinue = undefined;
       } else {
         currentMessageId = "B11-1";
         currentLine =
-          "Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list.";
+          "Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list which is for chores that aren't tied to a project — like updating SSL certificates on MyWebsite.com and has your tasks grouped by project and session. Click the bell to check it out.";
         onContinue = undefined;
       }
       break;
@@ -622,19 +633,10 @@ export function OnboardingStage({
         currentLine = "This is i² Home.";
         onContinue = () => setTurnIndex(2);
       } else if (turnIndex === 2) {
-        currentLine = "You can resume projects that are already onboarded to iSquared.";
-        onContinue = () => setTurnIndex(3);
-      } else if (turnIndex === 3) {
-        currentLine =
-          "You can also start new projects or onboard existing ones to iSquared.";
-        onContinue = () => setTurnIndex(4);
-      } else if (turnIndex === 4) {
-        currentLine =
-          "Here you can talk with me about whatever you want, or use our conversation in a project. I can also help you manage our Global To-Do list: it includes open project tasks and reminders like ‘Update SSL certificates on MyWebsite.com.’";
-        onContinue = () => setTurnIndex(5);
+        currentLine = "Are you starting something new, or bringing a project with you?";
+        onContinue = undefined;
       } else {
-        currentLine =
-          "I'll present Action Buttons specific to the next steps of your projects to save you time typing.";
+        currentLine = "When something needs you next, I'll put a button for it right here.";
         onContinue = () => advanceBeat("B20");
       }
       break;
@@ -737,12 +739,12 @@ export function OnboardingStage({
       break;
     case "B20":
       currentLine =
-        "Learn has the other tutorials whenever you're ready. Send feedback any time. Now go build cool stuff.";
+        "Learn has the other tutorials whenever you're ready. Now go build cool stuff.";
       onContinue = () => advanceBeat("B21");
       break;
     case "B21":
       currentLine =
-        "Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (in good vibes). Toodles for now.";
+        "Speaking of… there's your first level. I hope you enjoyed this tutorial, and if you didn't, I don't really care. I got paid either way (jk). Toodles for now.";
       onContinue = () => onFinish();
       break;
   }
@@ -779,15 +781,15 @@ export function OnboardingStage({
     [handleTextComplete]
   );
 
-  // Only reading gates participate. Identity, Send, music, mic, model setup, header
-  // docking and the final acknowledgement retain their original actions.
+  // Only reading gates participate. Identity, Send, music, mic, technical level,
+  // hotkey try, navigation click, model setup, Home choices, header docking and the
+  // final acknowledgement retain their own interactive gates.
   const readingTurn =
     currentBeat === "B03" ||
     (currentBeat === "B04" && turnIndex === 1) ||
     deviceCaption ||
-    currentBeat === "B07" ||
-    (currentBeat === "B10" && turnIndex === 0) ||
-    currentBeat === "B12" ||
+    (currentBeat === "B07" && (turnIndex === 0 || turnIndex === 2)) ||
+    (currentBeat === "B12" && (turnIndex === 0 || turnIndex === 1 || turnIndex === 3)) ||
     currentBeat === "B20";
   const autoAdvance = meetInfieAutoAdvance({
     activeTutorial,
@@ -799,7 +801,9 @@ export function OnboardingStage({
   });
   const stillCaption = deviceCaption && (reducedMotion || b06VideoPhase === "failed");
   const dwellKey = currentMessageId + (stillCaption ? "-still" : "");
-  const dwellMs = readingDwellMs(currentLine, stillCaption ? B06_STILL_MIN_DWELL_MS : undefined);
+  const dwellMs = deviceCaption
+    ? b06DeviceDwellMs(currentLine, stillCaption ? B06_STILL_MIN_DWELL_MS : undefined)
+    : readingDwellMs(currentLine);
   const dwellComplete = useVisibleDwell(dwellKey, textComplete && (autoAdvance || deviceCaption) ? dwellMs : null);
   const [finishedCue, setFinishedCue] = useState("");
   const turnKey = `${currentBeat}-${turnIndex}`;
@@ -831,9 +835,42 @@ export function OnboardingStage({
     onContinueRef.current();
   }, []);
 
-  // B11 turn 2 finishes the docking animation initiated by the previous click.
+  // B07 Turn 3: Alt-click explanation stays in the chat stack, then advances to B08 after a readable dwell.
+  const isB07HotkeyTurn = currentBeat === "B07" && turnIndex === 3;
+  const hotkeyExplanation = hotkeyExplanationForTechnicalLevel(infiePreferences.technicalLevelStopIndex);
+  const HOTKEY_EXPLAIN_ID = "B07-3-explain";
+  useEffect(() => {
+    if (!isB07HotkeyTurn) setHotkeyTried(false);
+  }, [isB07HotkeyTurn]);
+  const triggerHotkeyTry = useCallback(() => {
+    if (!isB07HotkeyTurn || hotkeyTried) return;
+    setConsecutiveAutos(0);
+    setHotkeyTried(true);
+    setMessageStack((prev) => {
+      if (prev.some((m) => m.id === HOTKEY_EXPLAIN_ID)) return prev;
+      return [...prev, { id: HOTKEY_EXPLAIN_ID, text: hotkeyExplanation }].slice(-3);
+    });
+  }, [isB07HotkeyTurn, hotkeyTried, hotkeyExplanation]);
+  const hotkeyExplainReady = useVisibleDwell(
+    "B07-3-hotkey-explanation",
+    isB07HotkeyTurn && hotkeyTried ? hotkeyExplanationDwellMs(hotkeyExplanation) : null
+  );
+  const hotkeyAdvancedRef = useRef(false);
+  useEffect(() => {
+    if (!isB07HotkeyTurn || !hotkeyTried) {
+      hotkeyAdvancedRef.current = false;
+      return;
+    }
+    if (!hotkeyExplainReady || document.hidden || hotkeyAdvancedRef.current) return;
+    hotkeyAdvancedRef.current = true;
+    setConsecutiveAutos(0);
+    advanceBeat("B08");
+  }, [isB07HotkeyTurn, hotkeyTried, hotkeyExplainReady, advanceBeat]);
+
+  // B08 turn 1 (Meet Infie) and B11 turn 2 finish the header docking animation initiated by the prior interaction.
+  const dockingBreadcrumbs = currentBeat === "B08" && activeTutorial !== "project-session" && turnIndex === 1;
   const dockingHeader = currentBeat === "B11" && turnIndex === 2;
-  const settlingDelay = dockingHeader ? (reducedMotion ? 150 : 600)
+  const settlingDelay = dockingHeader || dockingBreadcrumbs ? (reducedMotion ? 150 : 600)
     : b06Recentering ? B06_RECENTER_MS + 50 : null;
   const settled = useVisibleDwell(turnKey, settlingDelay);
   const settledAdvancedFor = useRef<string | null>(null);
@@ -859,8 +896,9 @@ export function OnboardingStage({
         });
       }
     }
-    advanceBeat(dockingHeader ? "B12" : "B07");
-  }, [settled, textComplete, dockingHeader, advanceBeat, turnKey]);
+    if (dockingBreadcrumbs) setConsecutiveAutos(0);
+    advanceBeat(dockingHeader ? "B12" : dockingBreadcrumbs ? "B10" : "B07");
+  }, [settled, textComplete, dockingHeader, dockingBreadcrumbs, advanceBeat, turnKey]);
 
   // Reset chat dock state when starting or returning to early beats
   useEffect(() => {
@@ -882,6 +920,7 @@ export function OnboardingStage({
       return;
     }
     if (turnIndex === 0 || turnIndex === 4) {
+      b06MediaTurnRef.current = 1;
       setB06MediaTurn(1);
       setB06VideoPhase("idle");
       setB06Recentering(false);
@@ -952,7 +991,11 @@ export function OnboardingStage({
     if (!v) return;
     const sync = (mediaTime: number) => {
       const turn = b06TurnForMediaTime(mediaTime);
-      setB06MediaTurn((previous) => Math.max(previous, turn));
+      // Video frames arrive dozens of times a second. Updating React on each one
+      // keeps the main thread busy and stretches the text timer to the frame rate.
+      if (turn <= b06MediaTurnRef.current) return;
+      b06MediaTurnRef.current = turn;
+      setB06MediaTurn(turn);
     };
     const onTimeUpdate = () => sync(v.currentTime);
     v.addEventListener("timeupdate", onTimeUpdate);
@@ -1047,12 +1090,13 @@ export function OnboardingStage({
         revealGroup("controls_illustrations");
       }
     } else if (currentBeat === "B07") {
-      at(400, () => revealGroup("continue_button"));
+      if (turnIndex === 0 || turnIndex === 2) {
+        at(400, () => revealGroup("continue_button"));
+      }
     } else if (currentBeat === "B08") {
       if (activeTutorial !== "project-session") {
-        // Meet Infie: the i² / Project / Session group appears with the navigation line.
+        // Meet Infie: the i² / Project / Session group appears with the Click Project prompt.
         revealGroup("header_breadcrumbs");
-        at(500, () => revealGroup("continue_button"));
       } else if (turnIndex === 0) {
         at(300, () => revealGroup("workspace_tree"));
         at(500, () => revealGroup("continue_button"));
@@ -1071,16 +1115,11 @@ export function OnboardingStage({
       }
       at(450, () => revealGroup("continue_button"));
     } else if (currentBeat === "B10") {
-      if (turnIndex === 0) {
-        retireGroup("model_signin_buttons");
-        at(450, () => revealGroup("continue_button"));
+      revealGroup("model_signin_buttons");
+      if (connectedModels.length >= 1) {
+        at(200, () => revealGroup("continue_button"));
       } else {
-        revealGroup("model_signin_buttons");
-        if (connectedModels.length >= 1) {
-          at(200, () => revealGroup("continue_button"));
-        } else {
-          retireGroup("continue_button");
-        }
+        retireGroup("continue_button");
       }
     } else if (currentBeat === "B11") {
       retireGroup("model_signin_buttons");
@@ -1088,14 +1127,16 @@ export function OnboardingStage({
         revealGroup(["header_tutorials_widgets_games", "tutorials_entry"]);
         at(450, () => revealGroup("continue_button"));
       } else if (turnIndex === 1) {
+        // Bell click is the gate; no Continue.
+        retireGroup("continue_button");
         revealGroup([
           "header_tutorials_widgets_games",
           "tutorials_entry",
           "header_notifications_settings",
         ]);
-        at(450, () => revealGroup("continue_button"));
       } else {
         // Turn 2: Notification/Settings pill glides to its top-right Header dock before B12 begins
+        retireGroup("continue_button");
         revealGroup([
           "header_tutorials_widgets_games",
           "tutorials_entry",
@@ -1116,26 +1157,18 @@ export function OnboardingStage({
       if (turnIndex === 0) {
         // Bridge line → conversation slides left and lands → dwell → i² Home (Turn 1).
         at(
-          reducedMotion ? 1000 : B12_BRIDGE_READ_MS + B12_SLIDE_MS + B12_LANDED_DWELL_MS,
+          reducedMotion ? 500 : B12_BRIDGE_READ_MS + B12_SLIDE_MS + B12_LANDED_DWELL_MS,
           finishCue,
           false
         );
       } else if (turnIndex === 1) {
-        at(450, finishCue);
+        at(225, finishCue);
       } else if (turnIndex === 2) {
-        revealGroup("home_resume_projects");
-        // Continue only after Active Projects finish their entrance
-        // (not compressed in reduced motion: the fade still runs, order must hold).
-        at(B12_PROJECTS_FADE_MS + 120, finishCue, false);
-      } else if (turnIndex === 3) {
         revealGroup(["home_resume_projects", "home_new_import_buttons"]);
-        at(450, finishCue, false);
-      } else if (turnIndex === 4) {
-        revealGroup(["home_resume_projects", "home_new_import_buttons"]);
-        at(400, finishCue);
+        at(B12_PROJECTS_FADE_MS + 60, finishCue, false);
       } else {
         revealGroup(["home_resume_projects", "home_new_import_buttons", "home_action_buttons"]);
-        at(400, finishCue);
+        at(200, finishCue);
       }
     } else if (currentBeat === "B13") {
       if (turnIndex === 0) {
@@ -1158,7 +1191,7 @@ export function OnboardingStage({
         at(450, () => revealGroup("continue_button"));
       } else if (turnIndex === 2 && projectOnlyPortion) {
         // Project/files portion alone: finish a moment after the reply lands.
-        at(900, () => onFinishRef.current());
+        at(450, () => onFinishRef.current());
       }
     } else if (currentBeat === "B15") {
       if (turnIndex < B15_TASKS_TURN) {
@@ -1339,12 +1372,40 @@ export function OnboardingStage({
     currentBeat === "B18" &&
     (turnIndex === B18_MOVE_TURN || !widgetsTourInProject || slidersCoversChat || galleryCoversChat);
 
+  const dockedChoices = React.useMemo<ReadonlyArray<DockedTutorialChatChoice> | undefined>(() => {
+    if (currentBeat === "B12" && turnIndex === 2) {
+      return [
+        {
+          id: "origin-new",
+          label: "Start new",
+          variant: "primary",
+          onSelect: () => {
+            setConsecutiveAutos(0);
+            setProjectOriginChoice("new");
+            setTurnIndex(3);
+          },
+        },
+        {
+          id: "origin-existing",
+          label: "Bring one with me",
+          variant: "secondary",
+          onSelect: () => {
+            setConsecutiveAutos(0);
+            setProjectOriginChoice("existing");
+            setTurnIndex(3);
+          },
+        },
+      ];
+    }
+    return undefined;
+  }, [currentBeat, turnIndex, setProjectOriginChoice, setTurnIndex]);
+
   useEffect(() => {
     // A callout line stays out of the project chat. Hide a Continue left by the previous turn.
     if (isFloatingCallout) {
       setDockedChat((prev) =>
-        prev.showContinue || prev.onContinue
-          ? { ...prev, showContinue: false, onContinue: undefined }
+        prev.showContinue || prev.onContinue || prev.choices
+          ? { ...prev, showContinue: false, onContinue: undefined, choices: undefined }
           : prev
       );
     }
@@ -1360,6 +1421,7 @@ export function OnboardingStage({
     const nextShowContinue = showContinueNow;
     const nextOnContinue = triggerContinue;
     const nextOnTextComplete = handleMessageTextComplete;
+    const nextChoices = dockedChoices;
     setDockedChat((prev) => {
       const msgId = currentMessageId;
       const baseHistory: ReadonlyArray<DockedTutorialChatEntry> =
@@ -1378,6 +1440,7 @@ export function OnboardingStage({
         prev.showContinue === nextShowContinue &&
         prev.onContinue === nextOnContinue &&
         prev.onTextComplete === nextOnTextComplete &&
+        prev.choices === nextChoices &&
         prev.history.length > 0
       ) {
         return prev;
@@ -1406,6 +1469,7 @@ export function OnboardingStage({
         showContinue: nextShowContinue,
         onContinue: nextOnContinue,
         onTextComplete: nextOnTextComplete,
+        choices: nextChoices,
       };
     });
   }, [
@@ -1418,6 +1482,7 @@ export function OnboardingStage({
     showContinueNow,
     triggerContinue,
     handleMessageTextComplete,
+    dockedChoices,
     setDockedChat,
   ]);
 
@@ -1554,7 +1619,7 @@ export function OnboardingStage({
       besideMedia === "array" ? B06_ARRAY_WIDTH_PX : besideMedia === "single" ? B06_SINGLE_PNG_PX : 0;
     const infieGroupShift = besideMedia ? -(besideWidth + B06_BESIDE_GAP_PX) / 2 : 0;
     const besideLeft = `calc(100% + ${B06_BESIDE_GAP_PX}px)`;
-    const showHotkeyCard = currentBeat === "B07" && turnIndex === 2;
+    const showHotkeyCard = currentBeat === "B07" && turnIndex === 3;
     const showInfoMargin = currentBeat === "B09" && turnIndex === 0;
     const showTodoMargin = currentBeat === "B09" && turnIndex === 1;
     const showStylistMargin = currentBeat === "B09" && turnIndex === 2 && isRevealed("stylist_preview");
@@ -1594,7 +1659,7 @@ export function OnboardingStage({
       >
         <div
           data-name="OnboardingChatColumn"
-          className="i2-chat-scale flex flex-col items-center gap-2 max-w-4xl w-full h-full min-h-0 pointer-events-auto"
+          className="i2-chat-scale flex flex-col items-center gap-2 max-w-4xl w-full h-full min-h-0 pointer-events-none"
           style={{
             paddingTop: STAGE_TOP,
             paddingBottom: `calc(${PREDOCK_BOTTOM_OFFSET} + 132px)`,
@@ -1779,13 +1844,19 @@ export function OnboardingStage({
           <div
             ref={stageScrollRef}
             data-name="OnboardingMessageScroller"
-            className="i2-conversation-scroll shrink min-h-0 overflow-y-auto w-full max-w-[540px]"
+            className="i2-conversation-scroll shrink min-h-0 overflow-y-auto w-full max-w-[540px] pointer-events-auto"
           >
             <div className="flex flex-col items-center gap-1.5 w-full">
               <AnimatePresence initial={currentBeat === "B02"} mode="popLayout">
                 {displayedMessages.map((msg, idx) => {
                   const isLatest = idx === displayedMessages.length - 1;
                   const isB02Greeting = msg.id === "B02-0";
+                  const isHotkeyTarget =
+                    msg.id === currentMessageId &&
+                    isB07HotkeyTurn &&
+                    textComplete &&
+                    !hotkeyTried;
+                  const isHotkeyExplain = msg.id === HOTKEY_EXPLAIN_ID;
                   const greetingDelay = isB02Greeting ? (reducedMotion ? 0.35 : 0.75) : 0;
                   const greetingDuration = isB02Greeting ? (reducedMotion ? 0.3 : 0.5) : 0.22;
                   return (
@@ -1793,20 +1864,30 @@ export function OnboardingStage({
                       key={msg.id}
                       data-slot={isLatest ? "infie-message" : "infie-message-history"}
                       data-message-id={msg.id}
+                      data-name={isHotkeyExplain ? "HotkeyTryExplanation" : undefined}
+                      data-hotkey-try-target={isHotkeyTarget ? "true" : undefined}
+                      onClick={(e) => {
+                        if (isHotkeyTarget && e.altKey) {
+                          e.preventDefault();
+                          triggerHotkeyTry();
+                        }
+                      }}
                       initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{
                         opacity: { duration: greetingDuration, delay: greetingDelay, ease: "easeOut" },
                         y: { duration: greetingDuration, delay: greetingDelay, ease: "easeOut" },
                       }}
-                      className="px-3.5 py-2 rounded-[12px] w-full break-words shrink-0"
+                      className={`px-3.5 py-2 rounded-[12px] w-full break-words shrink-0 ${
+                        isHotkeyTarget ? "cursor-pointer hover:border-[#2dd4bf]/80 transition-colors" : ""
+                      }`}
                       style={{
-                        background: "transparent",
-                        border: isLatest
+                        background: isHotkeyExplain ? "rgba(45, 212, 191, 0.1)" : "transparent",
+                        border: isLatest || isHotkeyExplain
                           ? "1px solid rgba(45, 212, 191, 0.45)"
                           : "1px solid rgba(45, 212, 191, 0.2)",
                         backdropFilter: "blur(6px)",
-                        color: isLatest
+                        color: isLatest || isHotkeyExplain
                           ? "rgba(255, 255, 255, 0.95)"
                           : "rgba(255, 255, 255, 0.7)",
                         fontFamily: "'Rounded Mplus 1c', sans-serif",
@@ -1814,7 +1895,7 @@ export function OnboardingStage({
                         lineHeight: 1.48,
                       }}
                     >
-                      {isLatest ? (
+                      {isLatest && !isHotkeyExplain ? (
                         <RevealingInfieText
                           text={msg.text}
                           live
@@ -1836,7 +1917,7 @@ export function OnboardingStage({
               initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: reducedMotion ? 0.25 : 0.45, ease: "easeOut" }}
-              className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-[460px] mt-1"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-[460px] mt-1 pointer-events-auto"
             >
               <FloatingField
                 ref={nameInputRef}
@@ -2076,14 +2157,14 @@ export function OnboardingStage({
               </motion.div>
             )}
 
-          {/* B10 Turn 1: Faux Model Provider Sign-In Buttons (Claude, ChatGPT, Grok, Gemini, Cline, Use local models) */}
-          {currentBeat === "B10" && turnIndex === 1 && isRevealed("model_signin_buttons") && (
+          {/* B10: Faux Model Provider Sign-In Buttons (Claude, ChatGPT, Grok, Gemini, Cline, Use local models) */}
+          {currentBeat === "B10" && isRevealed("model_signin_buttons") && (
             <motion.div
               data-name="ModelSignInButtons"
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.3 }}
-              className="flex flex-col items-center gap-3 pt-1 max-w-xl w-full"
+              className="flex flex-col items-center gap-3 pt-1 max-w-xl w-full pointer-events-auto"
               style={{ background: "transparent", border: "none" }}
             >
               <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -2122,7 +2203,7 @@ export function OnboardingStage({
                   );
                 })}
               </div>
-              {turnIndex === 1 && connectedModels.length === 0 && (
+              {connectedModels.length === 0 && (
                 <span
                   style={{
                     fontFamily: "'Rounded Mplus 1c', sans-serif",
@@ -2243,6 +2324,7 @@ export function OnboardingStage({
                   type="button"
                   variant="primary"
                   onClick={() => {
+                    setConsecutiveAutos(0);
                     connectModel(activeModelModal.id);
                     setActiveModelModal(null);
                   }}
@@ -2319,6 +2401,33 @@ export function OnboardingStage({
                 <MicOff size={14} />
                 <span>Not now</span>
               </FloatingButton>
+            </motion.div>
+          ) : currentBeat === "B07" && turnIndex === 1 && textComplete ? (
+            // B07 Turn 1: Technical Level chips (writes technicalLevelStopIndex and advances)
+            <motion.div
+              key="b07-tech-level-chips"
+              data-name="TechnicalLevelChips"
+              initial={{ opacity: 0, y: reducedMotion ? 0 : 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: reducedMotion ? 0.15 : 0.25 }}
+              className="flex flex-wrap items-center justify-center gap-2 pointer-events-auto"
+            >
+              {TECHNICAL_LEVEL_STOPS.map((stop) => (
+                <FloatingButton
+                  key={stop.index}
+                  type="button"
+                  data-testid={`b07-tech-level-${stop.index}`}
+                  variant={infiePreferences.technicalLevelStopIndex === stop.index ? "primary" : "secondary"}
+                  title={stop.description}
+                  onClick={() => {
+                    setConsecutiveAutos(0);
+                    syncProfileTechnicalLevel(stop.index);
+                    setTurnIndex(2);
+                  }}
+                >
+                  {stop.label}
+                </FloatingButton>
+              ))}
             </motion.div>
           ) : showContinueNow ? (
             <motion.div

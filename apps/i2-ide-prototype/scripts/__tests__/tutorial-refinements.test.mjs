@@ -58,54 +58,98 @@ test('96 characters is short enough to auto-advance, and the cutoff is inclusive
   assert.equal(qualifies('Short line.', { readingTurn: false }), false)
 })
 
-test('reading dwell is halved from the previous floor and per-word rate while keeping still floor', () => {
-  assert.equal(mod.readingDwellMs('What a noob.'), 600)
-  assert.equal(mod.readingDwellMs('one two three four five six'), 660)
-  assert.equal(mod.readingDwellMs(ACTION_BUTTONS), 1870)
-  assert.equal(mod.readingDwellMs('hi', 2600), 2600)
+test('reading dwell is halved while B06 transform video device dwell and still floor stay unchanged', () => {
+  const ORCHESTRATOR = "I'm your agent orchestrator, worktree coordinator, and take the boring stuff out of building by showing you what you need when you need it."
+  assert.equal(mod.readingDwellMs('What a noob.'), 300)
+  assert.equal(mod.readingDwellMs('one two three four five six'), 330)
+  assert.equal(mod.readingDwellMs(ACTION_BUTTONS), 935)
+  assert.equal(mod.readingDwellMs(ORCHESTRATOR), 1320)
+  assert.equal(mod.b06DeviceDwellMs('What a noob.'), 400)
+  assert.equal(mod.b06DeviceDwellMs(KEYBOARD), 1330)
+  assert.equal(mod.b06DeviceDwellMs('hi', 1600), 1600)
 })
 
-test('Meet Infie auto-advances B06 joystick and B07 orchestrator while preserving the two-auto cap elsewhere', () => {
-  const ORCHESTRATOR = "I'm your orchestrator, coordinator, question-answerer, and maybe friend. I take the boring stuff out of building and show you what you need when you need it."
-  const B07_TURN1 = "I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as your partner-in-crime, your right hand."
+test('Meet Infie auto-advances B06 joystick and B07 orchestrator while treating interactive gates as resets', () => {
+  const ORCHESTRATOR = "I'm your agent orchestrator, worktree coordinator, and take the boring stuff out of building by showing you what you need when you need it."
+  const B07_TECH = "How technical should I be with you?"
+  const B07_PARTNER = "I help manage your tasks and projects, even after weeks away. I know version control like Git, Perforce and Diversion, but you don't need it to use i². Think of me as an extension of yourself."
+  const B07_HOTKEY = "Hold Alt and click this sentence. I'll explain it the way you just picked."
+  const B08_NAV = "These three move you around. Click Project."
+  const B10_MODELS = "Session Agents do the coding. Pick who you want on the team. I'm already included."
+  const B11_BELL = "Your alerts, notifications and settings live here. I'll also help you manage the Global To-Do list which is for chores that aren't tied to a project — like updating SSL certificates on MyWebsite.com and has your tasks grouped by project and session. Click the bell to check it out."
+  const B12_ORIGIN = "Are you starting something new, or bringing a project with you?"
+  const B12_ACTION = "When something needs you next, I'll put a button for it right here."
+
+  // Every new interactive gate refuses auto-advance even if readingTurn were passed true.
+  for (const [beat, turnIndex, line] of [
+    ['B07', 1, B07_TECH],
+    ['B07', 3, B07_HOTKEY],
+    ['B08', 0, B08_NAV],
+    ['B10', 0, B10_MODELS],
+    ['B11', 1, B11_BELL],
+    ['B12', 2, B12_ORIGIN],
+  ]) {
+    assert.equal(mod.isMeetInfieInteractiveGate({ activeTutorial: 'meet-infie', beat, turnIndex }), true)
+    assert.equal(mod.meetInfieAutoAdvance({
+      activeTutorial: 'meet-infie',
+      beat,
+      turnIndex,
+      readingTurn: true,
+      consecutiveAutos: 0,
+      line,
+    }), false)
+  }
+
   const lines = [
     ['B12', 0, 'Let me scoot over and make some room.'],
     ['B12', 1, 'This is i² Home.'],
-    ['B12', 2, 'You can resume projects that are already onboarded to iSquared.'],
-    ['B12', 3, 'You can also start new projects or onboard existing ones to iSquared.'],
-    ['B12', 4, "Here you can talk with me about whatever you want, or use our conversation in a project. I can also help you manage our Global To-Do list: it includes open project tasks and reminders like ‘Update SSL certificates on MyWebsite.com.’"],
-    ['B12', 5, ACTION_BUTTONS],
-    ['B20', 0, 'Learn has the other tutorials whenever you\'re ready. Send feedback any time. Now go build cool stuff.'],
+    ['B12', 2, B12_ORIGIN],
+    ['B12', 3, B12_ACTION],
+    ['B20', 0, "Learn has the other tutorials whenever you're ready. Now go build cool stuff."],
     ['B06', 1, KEYBOARD],
     ['B06', 2, GAMEPAD],
     ['B06', 3, JOYSTICK],
     ['B07', 0, ORCHESTRATOR],
-    ['B07', 1, B07_TURN1],
+    ['B07', 1, B07_TECH],
+    ['B07', 2, B07_PARTNER],
+    ['B07', 3, B07_HOTKEY],
   ]
   let consecutive = 0
   const autos = []
   for (const [beat, turnIndex, line] of lines) {
     if (beat === 'B06' && line === KEYBOARD) consecutive = 0
     if (beat === 'B07' && turnIndex === 0) consecutive = 0
-    if (beat === 'B12' && line.startsWith('You can also start')) consecutive = 0
-    if (beat === 'B12' && line === ACTION_BUTTONS) consecutive = 0
+    const interactive = mod.isMeetInfieInteractiveGate({ activeTutorial: 'meet-infie', beat, turnIndex })
     const auto = mod.meetInfieAutoAdvance({
       activeTutorial: 'meet-infie',
       beat,
       turnIndex,
-      readingTurn: true,
+      readingTurn: !interactive,
       consecutiveAutos: consecutive,
       line,
     })
     autos.push(auto)
-    consecutive = auto ? consecutive + 1 : consecutive
+    consecutive = interactive ? 0 : auto ? consecutive + 1 : consecutive
   }
   assert.deepEqual(autos, [
-    true, true, false,
-    true, false, true, false,
+    true, true, false, true, false,
     true, true, true,
-    true, false,
+    true, false, false, false,
   ])
+})
+
+test('hotkey try explanations adapt to Technical Level (plain language vs experienced/above jargon)', () => {
+  const plain = mod.hotkeyExplanationForTechnicalLevel(0)
+  assert.match(plain, /plain everyday words/i)
+  assert.doesNotMatch(plain, /modifier|symbol|import/i)
+  assert.ok(mod.hotkeyExplanationDwellMs(plain) >= 3500)
+  assert.ok(mod.hotkeyExplanationDwellMs(plain) >= mod.readingDwellMs(plain) * 3)
+  for (const idx of [2, 3, 4]) {
+    const technical = mod.hotkeyExplanationForTechnicalLevel(idx)
+    assert.match(technical, /modifier/i)
+    assert.match(technical, /symbol/i)
+    assert.match(technical, /import/i)
+  }
 })
 
 test('Learn completion helpers: Meet Infie always Replay, others Replay only after completion with storage persistence', () => {
