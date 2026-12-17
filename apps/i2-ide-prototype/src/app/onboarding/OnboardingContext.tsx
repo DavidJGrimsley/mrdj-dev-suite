@@ -24,12 +24,15 @@ import {
   OnboardingContextValue,
   TutorialOwnedRecord,
   UserProfile,
+  ProjectOriginChoice,
+  GlobalTodoChoice,
   LevelUpAnimationStage,
   DockedTutorialChatState,
   StartOnboardingOptions,
   StartTrackOptions,
   TutorialFinishReason,
 } from "./onboardingContextDef";
+import { useInfiePreferences } from "../widgets/infiePreferencesContext";
 
 const DEFAULT_MAX_ENABLED_BEAT: OnboardingBeat = "COMPLETE";
 
@@ -38,8 +41,13 @@ const DEFAULT_MAX_ENABLED_BEAT: OnboardingBeat = "COMPLETE";
 const LS_PROFILE = "i2.onboarding.profile";
 const LS_INTEREST = "i2.onboarding.interest";
 const LS_MODELS = "i2.onboarding.models";
+const LS_PROJECT_ORIGIN = "i2.onboarding.projectOrigin";
+const LS_GLOBAL_TODO = "i2.onboarding.globalTodo";
 function lsSet(key: string, value: string) {
   try { window.localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+function lsRemove(key: string) {
+  try { window.localStorage.removeItem(key); } catch { /* storage unavailable */ }
 }
 
 const EMPTY_DOCKED_CHAT: DockedTutorialChatState = {
@@ -47,6 +55,7 @@ const EMPTY_DOCKED_CHAT: DockedTutorialChatState = {
   history: [],
   showContinue: false,
   onContinue: undefined,
+  choices: undefined,
 };
 
 const DEMO_RECORDS: TutorialOwnedRecord[] = [
@@ -66,6 +75,9 @@ interface ReplaySnapshot {
   projectInterestReply: string;
   connectedModels: string[];
   micPermissionChoice: "allow" | "not_now" | null;
+  technicalLevelStopIndex: number;
+  projectOriginChoice: ProjectOriginChoice | null;
+  globalTodoChoice: GlobalTodoChoice | null;
 }
 
 export function OnboardingProvider({
@@ -79,6 +91,7 @@ export function OnboardingProvider({
   maxEnabledBeat?: OnboardingBeat;
   initialB00GateHeld?: boolean;
 }) {
+  const { preferences: infiePrefs, setTechnicalLevelStopIndex } = useInfiePreferences();
   const [onboardingRunId, setOnboardingRunId] = useState<number>(0);
   const [activeTutorial, setActiveTutorial] = useState<TutorialTrackId | null>(() => trackForBeat(initialBeat));
   const [projectSessionPortion, setProjectSessionPortion] = useState<ProjectSessionPortion>("full");
@@ -100,6 +113,8 @@ export function OnboardingProvider({
   const [projectInterestReply, setProjectInterestReplyState] = useState<string>("");
   const [connectedModels, setConnectedModels] = useState<string[]>([]);
   const [micPermissionChoice, setMicPermissionChoiceState] = useState<"allow" | "not_now" | null>(null);
+  const [projectOriginChoice, setProjectOriginChoiceState] = useState<ProjectOriginChoice | null>(null);
+  const [globalTodoChoice, setGlobalTodoChoiceState] = useState<GlobalTodoChoice | null>(null);
   const [agentQuestionReplied, setAgentQuestionReplied] = useState<boolean>(false);
   const [agentQuestionReplyText, setAgentQuestionReplyText] = useState<string>("");
   const [demoSessionCompleted, setDemoSessionCompleted] = useState<boolean>(false);
@@ -207,7 +222,7 @@ export function OnboardingProvider({
         retireGroup("controls_mic_prompt");
       }
     } else if (currentBeat === "B07") {
-      // B07 Working with Infie (3 turns)
+      // B07 Working with Infie (4 turns: orchestrator, technical level, partner, hotkey try)
       retireGroup(["controls_mic_prompt", "controls_illustrations"]);
     } else if (currentBeat === "B08") {
       // Meet Infie B08 is the navigation turn alone (its nav group is cued by OnboardingStage).
@@ -227,12 +242,8 @@ export function OnboardingProvider({
         retireGroup("stylist_preview");
       }
     } else if (currentBeat === "B10") {
-      // B10 Models configuration: provider buttons on turn 1 only
-      if (turnIndex === 1) {
-        revealGroup("model_signin_buttons");
-      } else {
-        retireGroup("model_signin_buttons");
-      }
+      // B10 Models configuration: provider buttons appear immediately on turn 0
+      revealGroup("model_signin_buttons");
     } else if (currentBeat === "B11") {
       // B11 Header bar groups
       retireGroup("model_signin_buttons");
@@ -365,6 +376,38 @@ export function OnboardingProvider({
     setMicPermissionChoiceState(choice);
   }, []);
 
+  const syncProfileTechnicalLevel = useCallback((stopIndex: number) => {
+    setTechnicalLevelStopIndex(stopIndex);
+    setUserProfileState((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, technicalLevelStopIndex: stopIndex };
+      lsSet(LS_PROFILE, JSON.stringify(next));
+      return next;
+    });
+  }, [setTechnicalLevelStopIndex]);
+
+  const setProjectOriginChoice = useCallback((choice: ProjectOriginChoice) => {
+    setProjectOriginChoiceState(choice);
+    lsSet(LS_PROJECT_ORIGIN, choice);
+    setUserProfileState((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, projectOrigin: choice };
+      lsSet(LS_PROFILE, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const setGlobalTodoChoice = useCallback((choice: GlobalTodoChoice) => {
+    setGlobalTodoChoiceState(choice);
+    lsSet(LS_GLOBAL_TODO, choice);
+    setUserProfileState((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, globalTodoEnabled: choice === "yes" };
+      lsSet(LS_PROFILE, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
   const submitAgentQuestionReply = useCallback((reply: string) => {
     const trimmed = reply.trim() || B14_AGENT_REPLY_DEFAULT;
     setAgentQuestionReplyText(trimmed);
@@ -383,6 +426,9 @@ export function OnboardingProvider({
             projectInterestReply,
             connectedModels,
             micPermissionChoice,
+            technicalLevelStopIndex: infiePrefs.technicalLevelStopIndex,
+            projectOriginChoice,
+            globalTodoChoice,
           }
         : null;
       setOnboardingRunId((id) => id + 1);
@@ -395,6 +441,8 @@ export function OnboardingProvider({
       setB00GateCompleted(false);
       setConnectedModels([]);
       setMicPermissionChoiceState(null);
+      setProjectOriginChoiceState(null);
+      setGlobalTodoChoiceState(null);
       setAgentQuestionReplied(false);
       setAgentQuestionReplyText("");
       setDemoSessionCompleted(false);
@@ -403,7 +451,16 @@ export function OnboardingProvider({
       setTutorialRecords(DEMO_RECORDS);
       setCurrentBeat("B00");
     },
-    [level, userProfile, projectInterestReply, connectedModels, micPermissionChoice]
+    [
+      level,
+      userProfile,
+      projectInterestReply,
+      connectedModels,
+      micPermissionChoice,
+      infiePrefs.technicalLevelStopIndex,
+      projectOriginChoice,
+      globalTodoChoice,
+    ]
   );
 
   // Start Project & Session Flow or Widgets & Whatnot over the finished shell.
@@ -452,6 +509,13 @@ export function OnboardingProvider({
           setConnectedModels(snapshot.connectedModels);
           lsSet(LS_MODELS, JSON.stringify(snapshot.connectedModels));
           setMicPermissionChoiceState(snapshot.micPermissionChoice);
+          setTechnicalLevelStopIndex(snapshot.technicalLevelStopIndex);
+          setProjectOriginChoiceState(snapshot.projectOriginChoice);
+          if (snapshot.projectOriginChoice) lsSet(LS_PROJECT_ORIGIN, snapshot.projectOriginChoice);
+          else lsRemove(LS_PROJECT_ORIGIN);
+          setGlobalTodoChoiceState(snapshot.globalTodoChoice);
+          if (snapshot.globalTodoChoice) lsSet(LS_GLOBAL_TODO, snapshot.globalTodoChoice);
+          else lsRemove(LS_GLOBAL_TODO);
         } else if (reason === "completed") {
           setFirstRunComplete(true);
           setLevel(1);
@@ -470,7 +534,7 @@ export function OnboardingProvider({
       setTutorialRecords([]);
       setRevealedGroups(new Set(PERSISTENT_RELEASE_GROUPS));
     },
-    [activeTutorial]
+    [activeTutorial, setTechnicalLevelStopIndex]
   );
 
   const completeOnboarding = useCallback(() => finishTutorial("completed"), [finishTutorial]);
@@ -511,6 +575,11 @@ export function OnboardingProvider({
       connectModel,
       micPermissionChoice,
       setMicPermissionChoice,
+      projectOriginChoice,
+      setProjectOriginChoice,
+      globalTodoChoice,
+      setGlobalTodoChoice,
+      syncProfileTechnicalLevel,
       agentQuestionReplied,
       agentQuestionReplyText,
       submitAgentQuestionReply,
@@ -556,6 +625,11 @@ export function OnboardingProvider({
       connectModel,
       micPermissionChoice,
       setMicPermissionChoice,
+      projectOriginChoice,
+      setProjectOriginChoice,
+      globalTodoChoice,
+      setGlobalTodoChoice,
+      syncProfileTechnicalLevel,
       agentQuestionReplied,
       agentQuestionReplyText,
       submitAgentQuestionReply,

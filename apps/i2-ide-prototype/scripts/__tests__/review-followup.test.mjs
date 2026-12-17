@@ -40,7 +40,7 @@ test('review follow-up source contracts for R01-R15', () => {
   assert.match(stage, /data-name="OnboardingMessageScroller"/)
   assert.match(stage, /data-name="OnboardingRightMargin"/)
   assert.match(stage, /Alt = question · Shift = problem\./)
-  assert.match(stage, /open-weight LLM plus a decision model, like Jev/)
+  assert.match(stage, /Session Agents do the coding\. Pick who you want on the team\. I'm already included\./)
   assert.equal(stage.includes('overflow-y-auto w-full max-w-[540px]'), true)
 
   assert.match(app, /function LiveSimulatorBody/)

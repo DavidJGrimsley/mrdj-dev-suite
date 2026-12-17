@@ -7,10 +7,16 @@ import {
   ProjectSessionPortion,
 } from "./revealLedger";
 
+export type ProjectOriginChoice = "new" | "existing";
+export type GlobalTodoChoice = "yes" | "not_now";
+
 export interface UserProfile {
   name: string;
   email: string;
   authMethod: "form" | "github";
+  technicalLevelStopIndex?: number;
+  projectOrigin?: ProjectOriginChoice;
+  globalTodoEnabled?: boolean;
 }
 
 export interface TutorialOwnedRecord {
@@ -35,6 +41,13 @@ export interface DockedTutorialChatEntry {
   kind?: "message" | "agent_question";
 }
 
+export interface DockedTutorialChatChoice {
+  id: string;
+  label: string;
+  variant?: "primary" | "secondary";
+  onSelect: () => void;
+}
+
 export interface DockedTutorialChatState {
   currentMessageId?: string;
   currentLine: string;
@@ -42,6 +55,7 @@ export interface DockedTutorialChatState {
   showContinue: boolean;
   onContinue?: () => void;
   onTextComplete?: (messageId: string) => void;
+  choices?: ReadonlyArray<DockedTutorialChatChoice>;
 }
 
 export type TutorialFinishReason = "completed" | "dismissed";
@@ -85,6 +99,11 @@ export interface OnboardingContextValue {
   connectModel: (providerId: string) => void;
   micPermissionChoice: "allow" | "not_now" | null;
   setMicPermissionChoice: (choice: "allow" | "not_now") => void;
+  projectOriginChoice: ProjectOriginChoice | null;
+  setProjectOriginChoice: (choice: ProjectOriginChoice) => void;
+  globalTodoChoice: GlobalTodoChoice | null;
+  setGlobalTodoChoice: (choice: GlobalTodoChoice) => void;
+  syncProfileTechnicalLevel: (stopIndex: number) => void;
   agentQuestionReplied: boolean;
   agentQuestionReplyText: string;
   submitAgentQuestionReply: (reply: string) => void;

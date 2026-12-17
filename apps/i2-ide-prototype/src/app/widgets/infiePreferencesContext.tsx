@@ -259,9 +259,9 @@ export function InfiePreferencesProvider({ children }: { children: React.ReactNo
     setPreferences((prev) => ({ ...prev, verbosityStopIndex: Math.max(0, Math.min(VERBOSITY_STOPS.length - 1, index)) }));
   };
 
-  const setTechnicalLevelStopIndex = (index: number) => {
+  const setTechnicalLevelStopIndex = useCallback((index: number) => {
     setPreferences((prev) => ({ ...prev, technicalLevelStopIndex: Math.max(0, Math.min(TECHNICAL_LEVEL_STOPS.length - 1, index)) }));
-  };
+  }, []);
 
   const setTextSpeedStopIndex = (index: number) => {
     setPreferences((prev) => ({ ...prev, textSpeedStopIndex: Math.max(0, Math.min(TEXT_SPEED_STOPS.length - 1, index)) }));
@@ -460,10 +460,14 @@ export function useRevealedText(fullText: string, options?: { enabled?: boolean;
     // Pace is wall-clock time, not one character per timer tick. While the B06
     // video plays, the browser delivers timers on the video frame (~30ms) instead
     // of every 18ms, and a one-step interval falls behind for the rest of the line.
+    // Hidden tabs pause the clock so a long background stay cannot dump the rest
+    // of the line when the user returns (B06 also pauses its video while hidden).
     const speedMs = textRevealSpeedMs(textSpeedStop.index);
-    const startedAt = performance.now();
+    let startedAt = performance.now();
+    let hiddenAt: number | null = document.hidden ? startedAt : null;
     let timer = 0;
     const tick = () => {
+      if (document.hidden) return;
       const next = revealedLengthAfter(
         startLength,
         fullTextRef.current.length,
@@ -480,9 +484,23 @@ export function useRevealedText(fullText: string, options?: { enabled?: boolean;
       }
       timer = window.setTimeout(tick, speedMs);
     };
-    timer = window.setTimeout(tick, speedMs);
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenAt = performance.now();
+        window.clearTimeout(timer);
+      } else if (hiddenAt !== null) {
+        startedAt += performance.now() - hiddenAt;
+        hiddenAt = null;
+        timer = window.setTimeout(tick, speedMs);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    if (!document.hidden) timer = window.setTimeout(tick, speedMs);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [fullText, textSpeedStop.index, enabled, reducedMotion]);
 
   return fullText.slice(0, currentLength);

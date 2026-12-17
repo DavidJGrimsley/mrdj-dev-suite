@@ -31,3 +31,12 @@ test('B06 video frames do not dispatch a React update unless the caption turn ad
   assert.match(reveal, /revealedLengthAfter\(/)
   assert.doesNotMatch(reveal, /window\.setInterval\(/)
 })
+
+test('text reveal pauses its clock while the document is hidden', () => {
+  const reveal = fs.readFileSync(path.join(appRoot, 'src/app/widgets/infiePreferencesContext.tsx'), 'utf8')
+  assert.match(reveal, /document\.addEventListener\("visibilitychange", onVisibilityChange\)/)
+  assert.match(reveal, /startedAt \+= performance\.now\(\) - hiddenAt/)
+  assert.match(reveal, /if \(document\.hidden\) return/)
+  // Visible late ticks still catch up via revealedLengthAfter; only hidden time is skipped.
+  assert.match(reveal, /revealedLengthAfter\(/)
+})
