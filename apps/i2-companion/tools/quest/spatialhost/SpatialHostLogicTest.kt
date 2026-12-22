@@ -1418,6 +1418,35 @@ class SpatialHostLogicTest {
   }
 
   @Test
+  fun homeSettlesOnItsOwnFormFromEveryReplayStepAndKeepsItWhileChatting() {
+    for (exitStep in MeetInfieSteps.IDS) {
+      val lesson = MeetInfieState(PersistedOnboarding()) {}
+      while (lesson.stepId != MeetInfieSteps.LAST) {
+        lesson.target()
+        assertTrue(lesson.next())
+      }
+      assertTrue(lesson.complete())
+      assertTrue(lesson.startReplay())
+      while (lesson.stepId != exitStep) {
+        lesson.target()
+        assertTrue(lesson.next())
+      }
+      lesson.forms.advance(0.46f, false)
+      assertEquals(1f, lesson.forms.weight(MeetInfieSteps.FORMS.getValue(exitStep)), 0f)
+      assertTrue(lesson.skip())
+      assertEquals(ExperienceMode.HOME, lesson.mode)
+      assertEquals(MeetInfieSteps.HOME_FORM, lesson.forms.requested)
+      lesson.forms.advance(0.46f, false)
+      assertEquals(1f, lesson.forms.weight(MeetInfieSteps.HOME_FORM), 0f)
+      assertTrue(lesson.acceptsChat())
+      lesson.noteChatSent()
+      assertFalse(lesson.next())
+      assertEquals(MeetInfieSteps.HOME_FORM, lesson.forms.requested)
+      assertFalse(lesson.forms.needsUpdate(false))
+    }
+  }
+
+  @Test
   fun everyDirectPairBlendsWithoutAThirdForm() {
     for (source in InfieForm.entries) for (target in InfieForm.entries) {
       if (source == target) continue

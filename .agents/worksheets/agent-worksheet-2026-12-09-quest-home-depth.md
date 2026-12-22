@@ -391,3 +391,12 @@ The owner requested one JamSession ping-pong round with Gemini Neon and Claude O
 - This supersedes the old flat reference, intent calibration modes, separate visual bend and baked glow textures. The bar has an 80 cm arc on a 72 cm radius. The new center is 35 cm below eye level to maintain the three-degree clearance at the tips. No collision priority changes. The sky uses eight slow gradients, pitch-black outside their support, with screen-space dithering and a Calm hold.
 - Build and install passed on Quest 3S. The APK and installed base.apk SHA256 both measured `aadf89eabc09ff9896758b43aeff6d3b531fecabc203c6f9436b91f49c346495`. Native 53/53, companion 39/39, typecheck, lint, repo tests and build passed. MDS CI flagged animation performance and React Doctor.
 - Startup reported a 0.80 x 0.148 m controls surface and 63.661972 degrees for both requested and actual ISDK curvature. The eight-glow sky initialized. Sensor lock paused the activity and an XR runtime error was logged during the wake attempt. Check actual button UVs and radialErrorMm with controller and both hands, including the edges, then verify gradient smoothness and Calm in headset.
+
+## Infie forms in Home, 2026-12-21
+
+Anthropic Claude Opus 5.6, session `9e7be2df-52c0-4c82-b130-e03a140f2f99`, assigned by the owner through JamSession.
+
+- PR #101 merged into `feat/quest-home-depth` at `f4067a9`. The local branch fast-forwarded to it. `origin/i2-companion` (`35bd369`) was already an ancestor, so the rebase had nothing to replay and no history changed.
+- Desktop Home shows the current tutorial beat's form and Mist once no tutorial is running. PR #101 already mapped the lesson steps. Home now requests `MeetInfieSteps.HOME_FORM` itself instead of inheriting the form of the reset `intro` step. A companion test compares the Quest forms with the desktop `BEAT_FORM_MAP`.
+- Passed: companion 41/41, JVM 61/61, spatial panel 6/6, typecheck, lint with 10 existing warnings, Expo Doctor 21/21. Quest prebuild and `:app:assembleSpatialhost` succeeded.
+- APK SHA-256 `4d1589ed1a3bbb5a7ea82192489b347186a324eba1935eaee2fbe669bd73460c`. It is the first build here to combine the curved bar, the sky glows and the forms. It has not been installed. Form changes on the way into Home, the bar, the glows and frame timing still need a worn check.

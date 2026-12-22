@@ -1137,6 +1137,45 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(shortCmake, /\.nrq-nm-managed/);
 });
 
+test('Quest Infie forms match the desktop beat map for the shared beats and Home', () => {
+  const logic = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostLogic.kt'),
+    'utf8'
+  );
+  const ledger = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/app/onboarding/revealLedger.ts'),
+    'utf8'
+  );
+  const desktopMap = ledger.match(/BEAT_FORM_MAP[^{]*\{([^}]*)\}/)?.[1] ?? '';
+  const desktop = Object.fromEntries(
+    [...desktopMap.matchAll(/(\w+): "(\w+)"/g)].map(([, beat, form]) => [beat, form])
+  );
+  const questMap = logic.match(/val FORMS = mapOf\(([\s\S]*?)\n\s+\)/)?.[1] ?? '';
+  const quest = Object.fromEntries(
+    [...questMap.matchAll(/"([\w-]+)" to InfieForm\.(\w+)/g)].map(([, step, form]) => [
+      step,
+      form.toLowerCase(),
+    ])
+  );
+  // Teach and targeting are VR-only. They continue the desktop cycle through B02 and B03.
+  assert.deepEqual(quest, {
+    intro: desktop.B01,
+    teach: desktop.B02,
+    targeting: desktop.B03,
+    chat: desktop.B12,
+    'enter-home': desktop.B21,
+  });
+  assert.ok(Object.values(quest).every(Boolean));
+  const home = logic.match(/val HOME_FORM = InfieForm\.(\w+)/)?.[1]?.toLowerCase();
+  assert.ok(home);
+  assert.equal(home, desktop.COMPLETE);
+  const goHome = logic.match(/private fun goHome\(\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? '';
+  assert.match(
+    goHome,
+    /stepId = MeetInfieSteps\.FIRST[\s\S]*forms\.requestForm\(MeetInfieSteps\.HOME_FORM\)/
+  );
+});
+
 test('Home controls use one native cylinder and route presses through the shared bridge', () => {
   const activity = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),

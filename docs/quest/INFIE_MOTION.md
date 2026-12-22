@@ -22,11 +22,18 @@ form in memory and reveals it when Motion returns.
 | Teach | Glyph |
 | Targeting | Surge |
 | Chat (desktop B12) | Compile |
-| Enter Home (desktop B21), Home and replay entrance | Mist |
+| Enter Home (desktop B21) and replay entrance | Mist |
+| Home outside the lesson (desktop `COMPLETE`) | Mist |
 
 The host requests forms when an accepted lesson change sets the step, including
 Back and early exit. Panel snapshots, targeting attempts and chat messages leave
 the request alone. No panel command or controller transformation is involved.
+
+Home follows the desktop prototype. Its floating Infie shows the current tutorial
+beat's form and rests in Mist once no tutorial is running. Finishing the lesson or
+exiting a replay requests `MeetInfieSteps.HOME_FORM`, so an exit during Compile
+blends straight to Mist while Home appears. A companion test compares the Quest
+forms with `BEAT_FORM_MAP` in the prototype's `revealLedger.ts`.
 
 ## Model assembly
 
@@ -145,5 +152,5 @@ Calm/Motion transitions and Home controls with controller ray and direct hand po
 An offline GLB render, JVM result or successful matrix write does not establish
 headset visibility, frame ordering or comfort. Those require a running worn scene.
 
-The controls bar stays flat. The requested curved-panel investigation is a separate
-generated report at `../generated/curvedControlPanelReport.md`, outside source.
+The controls bar is a native Spatial SDK cylinder. Changing Infie's form does not
+touch the bar, its input or the sky glows.

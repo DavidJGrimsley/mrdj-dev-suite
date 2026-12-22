@@ -920,6 +920,8 @@ internal object MeetInfieSteps {
     "chat" to InfieForm.COMPILE,
     "enter-home" to InfieForm.MIST,
   )
+  /** Home outside the lesson, like COMPLETE in desktop's BEAT_FORM_MAP. */
+  val HOME_FORM = InfieForm.MIST
   val GATES = linkedMapOf(
     "intro" to StepGate.NONE,
     "teach" to StepGate.NONE,
@@ -1127,6 +1129,8 @@ internal class MeetInfieState(
     mode = ExperienceMode.HOME
     replay = false
     stepId = MeetInfieSteps.FIRST
+    // The reset step is bookkeeping. Home sets its own form after it.
+    forms.requestForm(MeetInfieSteps.HOME_FORM)
     clearGates()
   }
 
