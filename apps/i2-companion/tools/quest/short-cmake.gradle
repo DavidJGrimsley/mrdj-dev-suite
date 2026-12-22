@@ -10,6 +10,7 @@ def explicitCxxRoot = System.getenv('QUEST_CXX_ROOT')
 def cxxRootHolder = [file: explicitCxxRoot ? new File(explicitCxxRoot) : null]
 def codegenSuffix = 'async-storage/android/build/generated/source/codegen/jni/react/renderer/components/rnasyncstorage/ComponentDescriptors.cpp'
 def asyncStoragePaths = [:]
+def ninjaCodegenPaths = [:]
 def managedMarkerName = '.nrq-nm-managed'
 
 def sha256Prefix = { String value ->
@@ -41,6 +42,11 @@ def rewriteAsyncStoragePaths = { File dir ->
         def text = file.getText('UTF-8')
         def updated = text
         replacements.each { from, to -> updated = updated.replace(from, to) }
+        // Change only Ninja's generated inputs. Touching a CMake glob file here
+        // would force Ninja to regenerate the manifest, erasing these aliases.
+        if (name.endsWith('.ninja')) {
+            ninjaCodegenPaths.each { from, to -> updated = updated.replace(from, to) }
+        }
         if (updated != text) file.write(updated, 'UTF-8')
     }
 }
@@ -112,6 +118,29 @@ gradle.beforeSettings { settings ->
     if (packageDir.exists()) {
         asyncStoragePaths.longPrefix = packageDir.absolutePath
         asyncStoragePaths.shortPrefix = packageDir.toPath().toRealPath().toString()
+    }
+
+    // Longer worktree names can push additional generated C++ paths over MAX_PATH.
+    // Alias the existing node_modules directory without moving installed packages.
+    if (File.separator == '\\' && new File(companionRoot, 'tools/quest/short-cmake.gradle').isFile()) {
+        def modules = packageDir.parentFile
+        def alias = new File(cxxRootHolder.file, 'nm')
+        ['react-native-gesture-handler': 'rngesturehandler_codegen',
+         'react-native-safe-area-context': 'safeareacontext'].each { pkg, component ->
+            def relative = "${pkg}/android/build/generated/source/codegen/jni/react/"
+            def source = new File(modules, relative)
+            if (new File(source, "renderer/components/${component}/ComponentDescriptors.cpp").path.length() < 260) return
+            if (!alias.exists()) {
+                alias.parentFile.mkdirs()
+                def link = ['cmd', '/c', 'mklink', '/J', alias.absolutePath, modules.absolutePath].execute()
+                if (link.waitFor() != 0) throw new GradleException("Could not create codegen junction: ${link.err.text}")
+            }
+            if (!java.nio.file.Files.isSameFile(modules.toPath(), alias.toPath())) {
+                throw new GradleException("Unexpected node_modules alias: ${alias}")
+            }
+            ninjaCodegenPaths[withCmakeDollar(source.absolutePath)] =
+                withCmakeDollar(new File(alias, relative).absolutePath)
+        }
     }
 }
 
