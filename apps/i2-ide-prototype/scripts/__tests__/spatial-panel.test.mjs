@@ -92,6 +92,8 @@ function installMockHost({
     gates: { target: false, chat: false },
   }
   const session = { stage, rejected: false }
+  const context = { depth: 'home' }
+  const transition = { active: false, from: 'home', to: 'home', calm: false }
   const stepLine = (stepId) => {
     if (stepId === 'enter-home') return host.status === 'completed' ? copy.repeatClosing : copy.firstLevel
     return copy[stepId] || copy.intro
@@ -112,7 +114,8 @@ function installMockHost({
   const snapshot = () => JSON.stringify({
     version: 1,
     type: 'state.snapshot',
-    context: { depth: 'home' },
+    context: { ...context },
+    transition: { ...transition },
     session: { ...session },
     experience: { ...host, gates: { ...host.gates } },
     messages: messages.map(({ id, role, text }) => ({ id, role, text })),
@@ -273,6 +276,9 @@ function createSharedMockHost({
     gates: { target: false, chat: false },
   }
   const session = { stage, rejected: false }
+  const context = { depth: 'home' }
+  const transition = { active: false, from: 'home', to: 'home', calm: false }
+  const validProjectIds = new Set(['pet', 'nothotdog'])
   const stepLine = (stepId) => {
     if (stepId === 'enter-home') return host.status === 'completed' ? copy.repeatClosing : copy.firstLevel
     return copy[stepId] || copy.intro
@@ -294,7 +300,8 @@ function createSharedMockHost({
   const snapshotJson = () => JSON.stringify({
     version: 1,
     type: 'state.snapshot',
-    context: { depth: 'home' },
+    context: { ...context },
+    transition: { ...transition },
     session: { ...session },
     experience: { ...host, gates: { ...host.gates } },
     messages: messages.map(({ id, role, text }) => ({ id, role, text })),
@@ -400,7 +407,7 @@ function createSharedMockHost({
         }
         break
       case 'onboarding.replay':
-        if (!lesson) {
+        if (!lesson && !transition.active && context.depth === 'home') {
           host.mode = 'meet-infie'; host.replay = true; host.stepId = 'intro'; clearGates()
           startTutorialStream()
           session.stage = 'entrance'
@@ -409,6 +416,39 @@ function createSharedMockHost({
         break
       case 'prefs.reducedMotion':
         host.reducedMotion = cmd.value === 'reduce'
+        if (transition.active && host.reducedMotion) transition.calm = true
+        break
+      case 'depth.openProject':
+        if (!lesson && validProjectIds.has(cmd.projectId) && !transition.active && context.depth === 'home') {
+          transition.from = context.depth
+          transition.to = 'project'
+          transition.active = true
+          transition.calm = host.reducedMotion
+          context.depth = 'project'
+          context.projectId = cmd.projectId
+          setTimeout(() => {
+            transition.active = false
+            transition.from = 'project'
+            transition.to = 'project'
+            void track(publishAll)
+          }, host.reducedMotion ? 80 : 140)
+        }
+        break
+      case 'depth.home':
+        if (!lesson && !transition.active && context.depth === 'project') {
+          transition.from = 'project'
+          transition.to = 'home'
+          transition.active = true
+          transition.calm = host.reducedMotion
+          delete context.projectId
+          context.depth = 'home'
+          setTimeout(() => {
+            transition.active = false
+            transition.from = 'home'
+            transition.to = 'home'
+            void track(publishAll)
+          }, host.reducedMotion ? 80 : 140)
+        }
         break
     }
     await publishAll()
@@ -433,6 +473,8 @@ function createSharedMockHost({
   return {
     host,
     session,
+    context,
+    transition,
     posted,
     attachPage,
     /** Resolves once every queued command and delivery has reached the pages and painted. */
@@ -451,6 +493,91 @@ function createSharedMockHost({
  * Checks that every visible drawn element on .floating-surface uses opaque fills
  * (no translucent backgrounds/box-shadows on cut-out transparent space).
  */
+/**
+ * Motion/Calm lives in the Home bar's Settings tray (it is no longer a bar button).
+ * Opens Settings when needed, then presses the Calm mode toggle with [press].
+ */
+/** True when the controls dock fits its viewport with no horizontal overflow. */
+async function dockFits(page) {
+  return page.evaluate(() => {
+    const dock = document.querySelector('.controls-dock')
+    if (!dock) return false
+    const r = dock.getBoundingClientRect()
+    return r.left >= -0.5 && r.right <= window.innerWidth + 0.5 && dock.scrollWidth <= dock.clientWidth + 1
+  })
+}
+
+/**
+ * Measures the Home dock as laid out and asserts: depth tiles on the left, Learn / Widgets /
+ * Games hugging the fixed right cluster (one 18 px dock gap), no overlap or clipping inside the
+ * dock, the Project tile's name shown in full, and >= 54 px tall hand-poke targets. Returns the
+ * header-link and right-cluster x positions so callers can prove they never move between states.
+ */
+async function assertHomeDockLayout(page, label) {
+  const m = await page.evaluate(() => {
+    const rect = (el) => {
+      const r = el.getBoundingClientRect()
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
+    }
+    const dock = document.querySelector('.controls-dock')
+    const left = dock.querySelector('.controls-dock-left')
+    const center = dock.querySelector('.controls-dock-center')
+    const right = dock.querySelector('.controls-dock-right')
+    const style = getComputedStyle(dock)
+    const targets = [...dock.querySelectorAll('[data-depth-tile], .controls-dock-center button, .controls-dock-right button')]
+    const labels = [...dock.querySelectorAll('.controls-depth-label, .controls-header-link span')]
+    return {
+      dock: rect(dock),
+      padLeft: parseFloat(style.paddingLeft),
+      padRight: parseFloat(style.paddingRight),
+      left: rect(left),
+      center: rect(center),
+      right: rect(right),
+      targets: targets.map((el) => ({ name: el.dataset.depthTile ?? el.dataset.headerAction, ...rect(el) })),
+      clippedLabels: labels.filter((el) => el.scrollWidth > el.clientWidth + 0.5).map((el) => el.textContent),
+      fixed: Object.fromEntries(
+        [...dock.querySelectorAll('[data-header-action="learn"], [data-header-action="widgets"], [data-header-action="games"], [data-header-action="notifications"], [data-header-action="settings"]')]
+          .map((el) => [el.dataset.headerAction, Math.round(el.getBoundingClientRect().left * 10) / 10]),
+      ),
+    }
+  })
+  const where = `${label}: ${JSON.stringify(m)}`
+  assert.ok(m.left.left >= m.dock.left + m.padLeft - 0.5, `depth tiles start inside the dock (${where})`)
+  assert.ok(m.left.right + 18 <= m.center.left + 0.5, `depth tiles keep >= 18 px clear of Learn (${where})`)
+  assert.ok(Math.abs(m.right.left - m.center.right - 18) <= 0.5, `Learn/Widgets/Games hug the right cluster (${where})`)
+  assert.ok(m.right.right <= m.dock.right - m.padRight + 0.5, `right cluster stays inside the dock (${where})`)
+  for (const t of m.targets) {
+    assert.ok(t.left >= m.dock.left - 0.5 && t.right <= m.dock.right + 0.5, `${t.name} is not clipped (${where})`)
+    assert.ok(t.height >= 54, `${t.name} keeps a >= 54 px tall poke target (${where})`)
+  }
+  const sorted = [...m.targets].sort((a, b) => a.left - b.left)
+  for (let i = 1; i < sorted.length; i += 1) {
+    assert.ok(sorted[i].left >= sorted[i - 1].right - 0.5, `${sorted[i - 1].name} and ${sorted[i].name} overlap (${where})`)
+  }
+  assert.deepEqual(m.clippedLabels, [], `no truncated dock labels (${where})`)
+  return m.fixed
+}
+
+/** The i² / Project / Session tiles as rendered: depth flag, visible text, and icon presence. */
+async function depthTileState(page) {
+  return page.locator('[data-depth-tile]').evaluateAll((tiles) =>
+    tiles.map((tile) => ({
+      id: tile.dataset.depthTile,
+      active: tile.dataset.depthActive === 'true',
+      text: tile.textContent.trim(),
+      icon: tile.querySelector('svg.controls-depth-icon') !== null,
+    })),
+  )
+}
+
+async function setCalmViaSettings(page, calm, press = (locator) => locator.click()) {
+  assert.equal(await page.locator('.controls-dock .controls-motion').count(), 0, 'Home bar must not show Motion')
+  const tray = page.locator('.controls-tray[data-tray="settings"]')
+  if ((await tray.count()) === 0) await press(page.getByRole('button', { name: 'Settings' }))
+  await tray.waitFor({ state: 'visible' })
+  await press(tray.getByRole('button', { name: calm ? 'Calm mode: Off' : 'Calm mode: On' }))
+}
+
 async function maskedAlphaOffenders(page) {
   return page.evaluate(() => {
     const alpha = (color) => {
@@ -514,10 +641,12 @@ test('spatial contracts enforce bounds, assistant+user roles, new teach step, an
     gates: { target: false, chat: false },
   }
   const session = { stage: 'ready', rejected: false }
+  const transition = { active: false, from: 'home', to: 'home', calm: false }
   const parsed = parseHostSnapshot(JSON.stringify({
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    transition,
     session,
     experience,
     messages: [
@@ -529,10 +658,39 @@ test('spatial contracts enforce bounds, assistant+user roles, new teach step, an
   assert.equal(parsed?.messages[0].role, 'assistant')
   assert.equal(parsed?.messages[1].role, 'user')
 
-  const base = { version: 1, type: 'state.snapshot', context: { depth: 'home' }, session, experience, messages: [] }
+  const parsedProject = parseHostSnapshot(JSON.stringify({
+    version: 1,
+    type: 'state.snapshot',
+    context: { depth: 'project', projectId: 'pet' },
+    transition: { active: true, from: 'home', to: 'project', calm: false },
+    session,
+    experience,
+    messages: [],
+  }))
+  assert.deepEqual(parsedProject?.context, { depth: 'project', projectId: 'pet' })
+  assert.deepEqual(parsedProject?.transition, { active: true, from: 'home', to: 'project', calm: false })
+
+  assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'pet' })), {
+    version: 1,
+    type: 'depth.openProject',
+    projectId: 'pet',
+  })
+  assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'nothotdog' })), {
+    version: 1,
+    type: 'depth.openProject',
+    projectId: 'nothotdog',
+  })
+  assert.equal(parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'other' })), null)
+  assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.home' })), { version: 1, type: 'depth.home' })
+
+  const base = { version: 1, type: 'state.snapshot', context: { depth: 'home' }, transition, session, experience, messages: [] }
   for (const bad of [
     { version: 1, type: 'state.snapshot', context: { depth: 'home' }, messages: [] },
-    { version: 1, type: 'state.snapshot', context: { depth: 'meet-infie' }, session, experience, messages: [] },
+    { version: 1, type: 'state.snapshot', context: { depth: 'meet-infie' }, transition, session, experience, messages: [] },
+    { ...base, context: { depth: 'project', projectId: 'unknown' } },
+    { ...base, context: { depth: 'session', projectId: 'pet', sessionId: 's1' } },
+    { ...base, transition: undefined },
+    { ...base, transition: { active: true, from: 'home', to: 'session', calm: false } },
     { ...base, session: undefined },
     { ...base, session: { stage: 'signed-in', rejected: false } },
     { ...base, experience: { ...experience, stepId: 'windows' } },
@@ -767,8 +925,8 @@ test('browser: separated messages and centered controls surfaces synchronize tut
     settle = host.settle
     // Messages surface: 0.58 x 0.46 m at 760 dp/m -> 441 x 350 px.
     const msgContext = await browser.newContext({ viewport: { width: 441, height: 350 } })
-    // Controls surface: 0.56 x 0.094 m at 1000 dp/m (1 px = 1 mm) -> 560 x 94 px.
-    const ctrlContext = await browser.newContext({ viewport: { width: 560, height: 94 } })
+    // Controls surface: 0.80 x 0.148 m at 1280 dp/m -> 1024 x 189 px.
+    const ctrlContext = await browser.newContext({ viewport: { width: 1024, height: 189 } })
     const msgPage = await msgContext.newPage()
     const ctrlPage = await ctrlContext.newPage()
     msgPage.on('pageerror', (err) => pageErrors.push(`messages: ${err.message}`))
@@ -869,7 +1027,7 @@ test('browser: separated messages and centered controls surfaces synchronize tut
     assert.equal(await ctrlPage.getByRole('button', { name: 'Back' }).count(), 0)
     const input = msgPage.getByLabel('Talk to Infie')
     await input.waitFor({ state: 'visible' })
-    assert.equal((await msgPage.locator('.notice').textContent()).trim(), 'Messages are kept for this session only.')
+    assert.equal(await msgPage.getByText('Messages are kept for this session only.').count(), 0, 'session-only notice was removed')
     await new Promise((r) => setTimeout(r, 420))
     await host.pressA() // finish reveal on chat
     await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue')?.disabled)
@@ -948,19 +1106,20 @@ test('browser: separated messages and centered controls surfaces synchronize tut
     await shot(msgPage, '07-messages-home.png')
     await shot(ctrlPage, '07-controls-home.png')
 
-    // Motion/Calm button on controls toggles reducedMotion cleanly.
-    const motionBtn = ctrlPage.getByRole('button', { name: 'Reduce motion' })
-    await motionBtn.click()
+    // Motion/Calm is no longer a bar button; the Settings tray toggles reducedMotion cleanly.
+    await setCalmViaSettings(ctrlPage, true)
     await waitUntil(() => host.host.reducedMotion === true, 'reducedMotion on')
-    assert.equal(await ctrlPage.getByRole('button', { name: 'Enable motion' }).getAttribute('aria-pressed'), 'true')
-    await ctrlPage.getByRole('button', { name: 'Enable motion' }).click()
+    assert.equal(await ctrlPage.getByRole('button', { name: 'Calm mode: On' }).getAttribute('aria-pressed'), 'true')
+    await setCalmViaSettings(ctrlPage, false)
     await waitUntil(() => host.host.reducedMotion === false, 'reducedMotion off')
+    await ctrlPage.getByRole('button', { name: 'Close panel' }).click()
 
     // Sending the preserved draft works right away in Home!
     await sendBtn.click()
     await msgPage.locator('[data-slot="user-message"]', { hasText: 'Draft kept across Home' }).waitFor()
 
-    // Explicit Replay from Home sets replay=true and SHOWS Exit tutorial on controls (even alongside Back on teach!).
+    // Explicit Replay from Home (via Learn header action) sets replay=true and SHOWS Exit tutorial on controls!
+    await ctrlPage.getByRole('button', { name: 'Learn' }).click()
     await ctrlPage.getByRole('button', { name: 'Replay Meet Infie' }).click()
     await waitUntil(() => host.session.stage === 'entrance', 'replay entrance')
     assert.equal(await msgPage.evaluate(() => document.querySelector('.floating-surface').children.length), 0)
@@ -1049,7 +1208,7 @@ test('browser: every Home control bar button and the Select me target take physi
     const host = createSharedMockHost({ status: 'none' })
     settle = host.settle
     const msgContext = await browser.newContext({ viewport: { width: 441, height: 350 }, hasTouch: true })
-    const ctrlContext = await browser.newContext({ viewport: { width: 560, height: 94 }, hasTouch: true })
+    const ctrlContext = await browser.newContext({ viewport: { width: 1024, height: 189 }, hasTouch: true })
     const msgPage = await msgContext.newPage()
     const ctrlPage = await ctrlContext.newPage()
     msgPage.on('pageerror', (err) => pageErrors.push(`messages: ${err.message}`))
@@ -1116,17 +1275,15 @@ test('browser: every Home control bar button and the Select me target take physi
     assert.equal(await input.inputValue(), 'Draft through Home')
 
     // Home: the bar's controls are live (cross-surface state reached the separate panel).
-    const replay = ctrlPage.getByRole('button', { name: 'Replay Meet Infie' })
-    await replay.waitFor()
+    await ctrlPage.getByRole('button', { name: 'Learn' }).waitFor()
     await ctrlPage.waitForFunction(() => document.querySelector('.controls-dock')?.dataset.mode === 'home')
     await ctrlPage.waitForFunction(() => !document.querySelector('.floating-button--continue'))
 
-    // Motion / Calm via hand tap, then back via ray press, while the composer is being edited again.
+    // Settings > Calm via hand taps, then back via ray press, while the composer is being edited again.
     await physicalPress(msgPage, input, 'hand')
-    await physicalPress(ctrlPage, ctrlPage.getByRole('button', { name: 'Reduce motion' }), 'hand')
+    await setCalmViaSettings(ctrlPage, true, (loc) => physicalPress(ctrlPage, loc, 'hand'))
     await waitUntil(() => host.host.reducedMotion === true, 'Calm via hand tap in Home')
-    await ctrlPage.getByRole('button', { name: 'Enable motion' }).waitFor()
-    await physicalPress(ctrlPage, ctrlPage.getByRole('button', { name: 'Enable motion' }), 'ray')
+    await setCalmViaSettings(ctrlPage, false, (loc) => physicalPress(ctrlPage, loc, 'ray'))
     await waitUntil(() => host.host.reducedMotion === false, 'Motion via ray press in Home')
     assert.equal(await input.inputValue(), 'Draft through Home')
 
@@ -1137,7 +1294,7 @@ test('browser: every Home control bar button and the Select me target take physi
     // Bridge initialization after the transition: a controls page that (re)loads in Home starts
     // from panel.ready, receives Home state, and its buttons work immediately.
     await ctrlContext.close()
-    const lateContext = await browser.newContext({ viewport: { width: 560, height: 94 }, hasTouch: true })
+    const lateContext = await browser.newContext({ viewport: { width: 1024, height: 189 }, hasTouch: true })
     const latePage = await lateContext.newPage()
     latePage.on('pageerror', (err) => pageErrors.push(`late controls: ${err.message}`))
     const readyBefore = postedFrom(host, 'controls').filter((m) => m.type === 'panel.ready').length
@@ -1148,20 +1305,21 @@ test('browser: every Home control bar button and the Select me target take physi
       'late controls page sends panel.ready',
     )
     await latePage.waitForFunction(() => document.querySelector('.controls-dock')?.dataset.mode === 'home')
-    const lateReplay = latePage.getByRole('button', { name: 'Replay Meet Infie' })
-    await lateReplay.waitFor()
-    await physicalPress(latePage, latePage.getByRole('button', { name: 'Reduce motion' }), 'ray')
+    const lateLearn = latePage.getByRole('button', { name: 'Learn' })
+    await lateLearn.waitFor()
+    await setCalmViaSettings(latePage, true, (loc) => physicalPress(latePage, loc, 'ray'))
     await waitUntil(() => host.host.reducedMotion === true, 'Calm from late controls page')
-    await physicalPress(latePage, latePage.getByRole('button', { name: 'Enable motion' }), 'hand')
+    await setCalmViaSettings(latePage, false, (loc) => physicalPress(latePage, loc, 'hand'))
     await waitUntil(() => host.host.reducedMotion === false, 'Motion from late controls page')
 
-    // Replay Meet Infie via hand tap starts the explicit replay; Exit tutorial (ray) returns Home.
-    await physicalPress(latePage, lateReplay, 'hand')
+    // Replay Meet Infie via Learn hand tap starts the explicit replay; Exit tutorial (ray) returns Home.
+    await physicalPress(latePage, lateLearn, 'hand')
+    await physicalPress(latePage, latePage.getByRole('button', { name: 'Replay Meet Infie' }), 'hand')
     await waitUntil(() => host.host.mode === 'meet-infie' && host.host.replay === true, 'replay via hand tap in Home')
     await waitUntil(() => host.session.stage === 'ready', 'replay landed')
     await physicalPress(latePage, latePage.getByRole('button', { name: 'Exit tutorial' }), 'ray')
     await waitUntil(() => host.host.mode === 'home', 'Exit tutorial via ray press')
-    await latePage.getByRole('button', { name: 'Replay Meet Infie' }).waitFor()
+    await latePage.getByRole('button', { name: 'Learn' }).waitFor()
 
     const controlsTypes = postedFrom(host, 'controls').map((m) => m.type)
     for (const type of ['onboarding.continue', 'prefs.reducedMotion', 'onboarding.replay', 'onboarding.skip']) {
@@ -1201,7 +1359,7 @@ test('browser: every sign-in runs normal tutorial flow (Exit hidden even after s
     for (const status of ['completed', 'skipped']) {
       const host = createSharedMockHost({ status, stage: 'sign-in', reducedMotion: true, revealDelayMs: 80 })
       const msgCtx = await browser.newContext({ viewport: { width: 441, height: 350 } })
-      const ctrlCtx = await browser.newContext({ viewport: { width: 560, height: 94 } })
+      const ctrlCtx = await browser.newContext({ viewport: { width: 1024, height: 189 } })
       const msgPage = await msgCtx.newPage()
       const ctrlPage = await ctrlCtx.newPage()
       msgPage.on('pageerror', (err) => pageErrors.push(err.message))
@@ -1269,6 +1427,299 @@ test('browser: every sign-in runs normal tutorial flow (Exit hidden even after s
     await ctx.close()
 
     assert.deepEqual(pageErrors, [])
+  } finally {
+    await browser.close()
+    await close(server)
+  }
+})
+
+test('browser: Quest Home Depth shows Active Projects, New Project availability, all 7 Header actions, and Motion/Calm Home-to-Project transitions with stable IDs', async () => {
+  const chromePath = process.env.CHROME_PATH || path.join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe')
+  const pwPath = path.join(workspaceRoot, 'temp', 'exact-upstream', 'node_modules', 'playwright-core')
+  const { chromium } = await import(pathToFileURL(path.join(pwPath, 'index.mjs')).href)
+  const server = createStaticServer(spatialBuild)
+  const port = await listen(server)
+  const browser = await chromium.launch({ executablePath: chromePath, headless: true })
+  const pageErrors = []
+  const shotDir = process.env.SPATIAL_SHOT_DIR
+  const shot = async (page, name) => {
+    if (shotDir) await page.screenshot({ path: path.join(shotDir, name), omitBackground: true })
+  }
+  const urlFor = (surface) => `http://127.0.0.1:${port}/index.html?surface=${surface}&blend=premultiplied`
+  const waitUntil = async (fn, settle, label, timeoutMs = 4000) => {
+    const start = Date.now()
+    while (Date.now() - start < timeoutMs) {
+      if (await fn()) {
+        await settle()
+        return
+      }
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  try {
+    const host = createSharedMockHost({ status: 'completed', stage: 'ready', mode: 'home', reducedMotion: false })
+    const msgCtx = await browser.newContext({ viewport: { width: 441, height: 350 } })
+    const projectsCtx = await browser.newContext({ viewport: { width: 576, height: 414 } })
+    const ctrlCtx = await browser.newContext({ viewport: { width: 1024, height: 189 } })
+    const projectCtx = await browser.newContext({ viewport: { width: 486, height: 319 } })
+
+    const msgPage = await msgCtx.newPage()
+    const projectsPage = await projectsCtx.newPage()
+    const ctrlPage = await ctrlCtx.newPage()
+    const projectPage = await projectCtx.newPage()
+    for (const [name, p] of [['messages', msgPage], ['projects', projectsPage], ['controls', ctrlPage], ['project', projectPage]]) {
+      p.on('pageerror', (err) => pageErrors.push(`${name}: ${err.message}`))
+      await host.attachPage(name, p)
+    }
+
+    await Promise.all([
+      msgPage.goto(urlFor('messages'), { waitUntil: 'networkidle' }),
+      projectsPage.goto(urlFor('projects'), { waitUntil: 'networkidle' }),
+      ctrlPage.goto(urlFor('controls'), { waitUntil: 'networkidle' }),
+      projectPage.goto(urlFor('project'), { waitUntil: 'networkidle' }),
+    ])
+    await host.settle()
+
+    // 1. Active Projects cards on projects surface match desktop Pet Show and Tell (pet) & Not Hotdog (nothotdog).
+    await projectsPage.getByRole('region', { name: 'Active Projects' }).waitFor()
+    const petCard = projectsPage.locator('.project-card[data-project-id="pet"]')
+    const hotdogCard = projectsPage.locator('.project-card[data-project-id="nothotdog"]')
+    assert.match(await petCard.textContent(), /Pet Show and Tell.*Pet photo sharing social app.*Expo.*1 session.*Now/)
+    assert.match(await hotdogCard.textContent(), /Not Hotdog.*Image classification app.*Expo.*0 sessions.*1w ago/)
+    assert.deepEqual(await maskedAlphaOffenders(projectsPage), [], 'projects surface must stay opaque for premultiplied blend')
+    assert.deepEqual(await maskedAlphaOffenders(ctrlPage), [], 'controls surface must stay opaque for premultiplied blend')
+    await shot(projectsPage, '09-home-projects.png')
+    await shot(ctrlPage, '09-home-controls.png')
+
+    // 2. Generate New Project + framework picker + Import Project explain Quest availability without mutating Active Projects.
+    await projectsPage.getByRole('button', { name: 'Choose project framework' }).click()
+    await shot(projectsPage, '10-home-projects-picker.png')
+    await projectsPage.getByRole('menuitemradio', { name: /Expo/ }).click()
+    assert.match(await projectsPage.locator('.generate-primary').textContent(), /Generate new Expo Project/)
+    await projectsPage.locator('.generate-primary').click()
+    assert.match(await projectsPage.locator('.projects-availability').textContent(), /not available on Quest yet/)
+    assert.equal(await projectsPage.locator('.project-card').count(), 2)
+    await projectsPage.getByRole('button', { name: 'Import Project' }).click()
+    assert.match(await projectsPage.locator('.projects-availability').textContent(), /Importing existing projects is not available on Quest yet/)
+    assert.equal(await projectsPage.locator('.project-card').count(), 2)
+    await projectsPage.getByRole('button', { name: 'Dismiss notice' }).click()
+    assert.equal(await projectsPage.locator('.projects-availability').count(), 0)
+
+    // 3. All seven desktop Header actions exist on Control Panel with available action or clear status (no SCREEN 1 / SCREEN 2).
+    const dockText = await ctrlPage.locator('.controls-dock').textContent()
+    assert.doesNotMatch(dockText, /SCREEN 1|SCREEN 2|Emulators/i)
+    for (const [action, expected] of [
+      ['session', /Session depth is not available on Quest yet/],
+      ['widgets', /Widgets gallery is not available on Quest yet/],
+      ['games', /Games unlock at Level 5!/],
+      ['notifications', /Notifications are not available on Quest yet.*Global To-Do in the i2 desktop app/],
+      ['settings', /Calm mode:/],
+      ['learn', /Replay Meet Infie/],
+    ]) {
+      await ctrlPage.locator(`[data-header-action="${action}"]`).click()
+      const tray = ctrlPage.locator(`.controls-tray[data-tray="${action}"]`)
+      await tray.waitFor({ state: 'visible' })
+      assert.match(await tray.textContent(), expected)
+      assert.deepEqual(await maskedAlphaOffenders(ctrlPage), [], `controls tray ${action} must stay opaque`)
+    }
+
+    // 3b. Home: only the i² tile is mint even while the Session tray is open; tiles share i²'s size and
+    // radius; i² uses a superscript two; Motion is in Settings, not on the bar.
+    await ctrlPage.locator('[data-header-action="session"]').click()
+    await ctrlPage.locator('.controls-tray[data-tray="session"]').waitFor({ state: 'visible' })
+    assert.deepEqual(await depthTileState(ctrlPage), [
+      { id: 'home', active: true, text: 'i2', icon: false },
+      { id: 'project', active: false, text: 'Project', icon: false },
+      { id: 'session', active: false, text: 'Session', icon: false },
+    ])
+    await ctrlPage.mouse.move(1, 1)
+    await new Promise((r) => setTimeout(r, 260)) // let hover transitions settle
+    const tileStyles = await ctrlPage.locator('[data-depth-tile]').evaluateAll((tiles) =>
+      tiles.map((tile) => {
+        const style = getComputedStyle(tile)
+        return { height: tile.getBoundingClientRect().height, radius: style.borderTopLeftRadius, bg: style.backgroundColor }
+      }),
+    )
+    assert.equal(new Set(tileStyles.map((t) => `${t.height}|${t.radius}`)).size, 1, `tiles share size/radius: ${JSON.stringify(tileStyles)}`)
+    assert.equal(tileStyles[0].bg, 'rgb(171, 239, 163)')
+    assert.equal(tileStyles[1].bg, tileStyles[2].bg)
+    assert.notEqual(tileStyles[1].bg, 'rgb(171, 239, 163)')
+    assert.equal(await ctrlPage.locator('[data-depth-tile="home"] sup').textContent(), '2')
+    assert.equal(await ctrlPage.locator('[data-depth-tile="home"]').getAttribute('aria-label'), 'i² Home')
+    assert.equal(await ctrlPage.locator('.controls-dock .controls-motion').count(), 0)
+    assert.doesNotMatch(await ctrlPage.locator('.controls-dock').textContent(), /Motion|Calm/)
+    // Real layout: Learn/Widgets/Games hug the fixed right cluster; record their x positions.
+    const homeNavX = await assertHomeDockLayout(ctrlPage, 'home, Session tray open')
+    assert.deepEqual(Object.keys(homeNavX), ['learn', 'widgets', 'games', 'notifications', 'settings'])
+    await ctrlPage.getByRole('button', { name: 'Close panel' }).click()
+    assert.equal(await dockFits(ctrlPage), true, 'home bar must fit without overflow')
+    assert.deepEqual(await assertHomeDockLayout(ctrlPage, 'home'), homeNavX, 'nav must not move when a tray closes')
+
+    // 3c. New Project row has breathing room above it.
+    const gridBottom = await projectsPage.locator('.home-projects-grid').evaluate((el) => el.getBoundingClientRect().bottom)
+    const rowTop = await projectsPage.locator('.new-project-row').evaluate((el) => el.getBoundingClientRect().top)
+    assert.ok(rowTop - gridBottom >= 28, `Generate/Import row needs >= 28 px above it, got ${rowTop - gridBottom}`)
+
+    // 3d. Infie action previews (What's Next / Approve Plan) explain where the real action lives and send nothing.
+    const previews = msgPage.getByRole('group', { name: 'Infie actions (preview)' })
+    await previews.waitFor({ state: 'visible' })
+    assert.match(await previews.textContent(), /What's Next.*Approve Plan.*Add Comments.*PLAN REVIEW · Pet Show and Tell/)
+    const postedBefore = host.posted.length
+    const messagesBefore = await msgPage.locator('.floating-message').count()
+    await previews.getByRole('button', { name: /What's Next/ }).click()
+    const actionNotice = msgPage.locator('.infie-actions-notice')
+    assert.match(await actionNotice.textContent(), /What's Next is a preview on Quest.*i2 desktop app/)
+    await previews.getByRole('button', { name: /Approve Plan/ }).click()
+    assert.match(await actionNotice.textContent(), /Approve Plan is a preview on Quest.*nothing was approved/)
+    assert.equal(
+      await previews.getByRole('button', { name: /Approve Plan/ }).getAttribute('aria-describedby'),
+      await actionNotice.getAttribute('id'),
+    )
+    assert.equal(host.posted.length, postedBefore, 'previews never message the host')
+    assert.equal(await msgPage.locator('.floating-message').count(), messagesBefore, 'previews never add chat messages')
+    assert.deepEqual(await maskedAlphaOffenders(msgPage), [], 'messages surface with previews must stay opaque')
+    await shot(msgPage, '09-home-messages-previews.png')
+    await msgPage.getByRole('button', { name: 'Dismiss preview notice' }).click()
+    assert.equal(await actionNotice.count(), 0)
+
+    // 4. Selecting Pet Show and Tell from Active Projects carries stable ID "pet" through Motion transition -> single card.
+    // Control bar DOM stays mounted and never fades during the transition.
+    await ctrlPage.evaluate(() => { window.__dockNode = document.querySelector('.controls-dock') })
+    await petCard.click()
+    await waitUntil(() => host.context.depth === 'project' && host.context.projectId === 'pet', host.settle, 'open pet')
+    assert.equal(await ctrlPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'idle')
+    assert.equal(await ctrlPage.locator('.floating-surface').evaluate((el) => getComputedStyle(el).animationName), 'none')
+    assert.equal(await ctrlPage.locator('.controls-dock').count(), 1)
+    assert.equal(await projectsPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'exiting')
+    // Duplicate click during transition is ignored (only 1 depth.openProject sent).
+    await hotdogCard.click({ force: true }).catch(() => {})
+    assert.equal(
+      host.posted.map((p) => JSON.parse(p.raw)).filter((m) => m.type === 'depth.openProject').length,
+      1,
+    )
+    await waitUntil(() => !host.transition.active, host.settle, 'pet transition settled')
+    const landingCard = projectPage.locator('.project-landing-card[data-project-id="pet"]')
+    await landingCard.waitFor({ state: 'visible' })
+    assert.equal((await landingCard.locator('.project-landing-title').textContent()).trim(), 'Project depth for Pet Show and Tell')
+    assert.equal(await landingCard.locator(':scope > *').count(), 2, 'placeholder contains only its title and Back to Home action')
+    assert.deepEqual(await maskedAlphaOffenders(projectPage), [], 'project landing card must stay opaque')
+    await shot(projectPage, '11-project-depth-pet.png')
+    // Home side panels are hidden once settled in Project depth, while the Control Panel stays mounted & interactive!
+    assert.equal(await projectsPage.locator('.home-projects-panel').count(), 0)
+    assert.equal(await msgPage.locator('.floating-lesson').count(), 0)
+    assert.equal(await ctrlPage.locator('.controls-dock').count(), 1)
+    assert.equal(await ctrlPage.evaluate(() => document.querySelector('.controls-dock') === window.__dockNode), true)
+
+    // 4a. Exactly one depth tile is mint: Project, now named for the open project with its folder icon.
+    assert.deepEqual(await depthTileState(ctrlPage), [
+      { id: 'home', active: false, text: 'i2', icon: false },
+      { id: 'project', active: true, text: 'Pet Show and Tell', icon: true },
+      { id: 'session', active: false, text: 'Session', icon: false },
+    ])
+    assert.equal(await ctrlPage.locator('[data-depth-tile="home"]').getAttribute('aria-label'), 'Back to i² Home')
+
+    assert.equal(await dockFits(ctrlPage), true, 'project-named bar must fit without overflow')
+    await ctrlPage.mouse.move(1, 1)
+    assert.deepEqual(
+      await assertHomeDockLayout(ctrlPage, 'Pet Show and Tell active'),
+      homeNavX,
+      'Learn/Widgets/Games and the right controls must not move when the Project tile shows a name',
+    )
+    await shot(ctrlPage, '11-project-depth-controls.png')
+
+    // 4b. In Project depth: Settings (with Motion/Calm) and status controls remain active; Project & Learn/Replay act safely (no Project-to-Project or Replay).
+    await setCalmViaSettings(ctrlPage, true)
+    await waitUntil(() => host.host.reducedMotion === true, host.settle, 'calm mode enabled in project depth')
+    await setCalmViaSettings(ctrlPage, false)
+    await waitUntil(() => host.host.reducedMotion === false, host.settle, 'motion mode restored in project depth')
+    for (const [action, expected] of [
+      ['session', /Session depth is not available on Quest yet/],
+      ['widgets', /Widgets gallery is not available on Quest yet/],
+      ['games', /Games unlock at Level 5!/],
+      ['notifications', /Notifications are not available on Quest yet/],
+      ['settings', /Calm mode:/],
+    ]) {
+      await ctrlPage.locator(`[data-header-action="${action}"]`).click()
+      const tray = ctrlPage.locator(`.controls-tray[data-tray="${action}"]`)
+      await tray.waitFor({ state: 'visible' })
+      assert.match(await tray.textContent(), expected)
+    }
+    await ctrlPage.locator('[data-header-action="learn"]').click()
+    const projectLearnTray = ctrlPage.locator('.controls-tray[data-tray="learn"]')
+    await projectLearnTray.waitFor({ state: 'visible' })
+    assert.equal(await projectLearnTray.getByRole('button', { name: /Replay Meet Infie/ }).isDisabled(), true)
+    assert.match(await projectLearnTray.textContent(), /Return to Home to replay Meet Infie/)
+    await ctrlPage.locator('[data-header-action="project"]').click()
+    const projectDepthTray = ctrlPage.locator('.controls-tray[data-tray="project"]')
+    await projectDepthTray.waitFor({ state: 'visible' })
+    assert.equal(await projectDepthTray.locator('[data-project-id]').count(), 0)
+    assert.match(await projectDepthTray.textContent(), /Viewing Pet Show and Tell\. Return Home to open another project/)
+    await projectDepthTray.getByRole('button', { name: 'Back to Home' }).click()
+    await waitUntil(() => host.context.depth === 'home', host.settle, 'return Home from controls Project tray')
+    assert.equal(await ctrlPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'idle')
+    await waitUntil(() => !host.transition.active, host.settle, 'return Home settled')
+
+    // 5. Switch to Calm mode, and select Not Hotdog via Header Project action -> same landing via calm fade with controls kept visible.
+    await setCalmViaSettings(ctrlPage, true)
+    await waitUntil(() => host.host.reducedMotion === true, host.settle, 'calm mode enabled')
+    await ctrlPage.locator('[data-header-action="project"]').click()
+    const projectTray = ctrlPage.locator('.controls-tray[data-tray="project"]')
+    await projectTray.waitFor({ state: 'visible' })
+    await shot(ctrlPage, '12-home-controls-project-tray.png')
+    assert.equal(await projectTray.locator('[data-project-id="pet"]').count(), 1)
+    assert.equal(await projectTray.locator('[data-project-id="nothotdog"]').count(), 1)
+    await projectTray.locator('[data-project-id="nothotdog"]').click()
+    await waitUntil(() => host.context.depth === 'project' && host.context.projectId === 'nothotdog', host.settle, 'open nothotdog via header Project')
+    assert.equal(host.transition.calm, true)
+    assert.equal(await ctrlPage.locator('.floating-surface').getAttribute('data-depth-transition'), 'idle')
+    await waitUntil(() => !host.transition.active, host.settle, 'nothotdog calm transition settled')
+    assert.equal(await ctrlPage.locator('.controls-dock').count(), 1)
+    const hotdogLanding = projectPage.locator('.project-landing-card[data-project-id="nothotdog"]')
+    await hotdogLanding.waitFor({ state: 'visible' })
+    assert.equal((await hotdogLanding.locator('.project-landing-title').textContent()).trim(), 'Project depth for Not Hotdog')
+    assert.equal(await hotdogLanding.locator(':scope > *').count(), 2, 'placeholder contains only its title and Back to Home action')
+    assert.equal((await depthTileState(ctrlPage))[1].text, 'Not Hotdog')
+    await ctrlPage.mouse.move(1, 1)
+    assert.deepEqual(await assertHomeDockLayout(ctrlPage, 'Not Hotdog active'), homeNavX, 'nav stays put for Not Hotdog')
+
+    // 5b. The i² tile returns Home from another depth (one depth.home) and becomes the only mint tile.
+    const homeMessagesBefore = host.posted.map((p) => JSON.parse(p.raw)).filter((m) => m.type === 'depth.home').length
+    await ctrlPage.locator('[data-depth-tile="home"]').click()
+    await waitUntil(() => host.context.depth === 'home' && !host.transition.active, host.settle, 'i² tile returns Home')
+    assert.equal(
+      host.posted.map((p) => JSON.parse(p.raw)).filter((m) => m.type === 'depth.home').length,
+      homeMessagesBefore + 1,
+    )
+    await ctrlPage.waitForFunction(() => document.querySelector('[data-depth-tile="home"]')?.dataset.depthActive === 'true')
+    assert.deepEqual(await depthTileState(ctrlPage), [
+      { id: 'home', active: true, text: 'i2', icon: false },
+      { id: 'project', active: false, text: 'Project', icon: false },
+      { id: 'session', active: false, text: 'Session', icon: false },
+    ])
+    assert.deepEqual(await assertHomeDockLayout(ctrlPage, 'back Home via i²'), homeNavX, 'nav returns to the same place at Home')
+    // Pressing the active i² tile at Home never sends another navigation.
+    await ctrlPage.locator('[data-depth-tile="home"]').click()
+    await host.settle()
+    assert.equal(
+      host.posted.map((p) => JSON.parse(p.raw)).filter((m) => m.type === 'depth.home').length,
+      homeMessagesBefore + 1,
+    )
+
+    // 6. Debug-only curve calibration strip only renders under debugMode=1&curveCal=... and stays opaque.
+    assert.equal(await ctrlPage.locator('.controls-cal-bar').count(), 0)
+    const calPage = await ctrlCtx.newPage()
+    calPage.on('pageerror', (err) => pageErrors.push(`cal: ${err.message}`))
+    await host.attachPage('controls', calPage)
+    await calPage.goto(`http://127.0.0.1:${port}/index.html?surface=controls&blend=premultiplied&debugMode=1&curveCal=cylinder-axis`, { waitUntil: 'networkidle' })
+    await host.settle()
+    await calPage.locator('.controls-cal-bar[data-curve-cal="cylinder-axis"]').waitFor({ state: 'visible' })
+    assert.deepEqual(await maskedAlphaOffenders(calPage), [], 'calibration bar must stay opaque')
+    await calPage.close()
+
+    assert.deepEqual(pageErrors, [])
+    await Promise.all([msgCtx.close(), projectsCtx.close(), ctrlCtx.close(), projectCtx.close()])
   } finally {
     await browser.close()
     await close(server)

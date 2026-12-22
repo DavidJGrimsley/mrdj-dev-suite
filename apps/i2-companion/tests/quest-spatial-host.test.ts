@@ -121,10 +121,11 @@ test('spatial host gradle patch is idempotent across LF and CRLF and keeps the h
   // Meet Infie's model ships beside, never inside, the WebView-served spatial-panel folder.
   const syncStart = patched.indexOf("tasks.register('syncSpatialHostAssets')");
   const syncTask = patched.slice(syncStart, patched.indexOf('tasks.configureEach', syncStart));
-  assert.match(syncTask, /def infieDir = file\("\$projectRoot\/assets\/infie"\)/);
+  assert.match(patched, /tasks.register\('buildSpatialInfie', Exec\)/);
+  assert.match(syncTask, /inputs.files\(forms\)/);
   assert.match(syncTask, /def infieOut = new File\(spatialPanelOutRoot, "infie"\)/);
-  assert.match(syncTask, /include\("infie-mist\.glb"\)/);
-  assert.match(syncTask, /infie-mist\.glb'\)\.isFile\(\)/);
+  assert.match(syncTask, /from\(forms\)/);
+  assert.match(syncTask, /include\("infie-forms\.glb"\)/);
   assert.doesNotMatch(syncTask, /spatialPanelOut, "infie"/);
   assert.doesNotMatch(syncTask, /homeproof\/index\.html|fontsDir/);
   assert.equal(patched.split("tasks.register('syncSpatialHostAssets')").length, 2);
@@ -287,9 +288,12 @@ test('spatial host and home proof installFiles are idempotent and isolate varian
       'utf8'
     );
     assert.equal(idsXml.split('name="spatial_host_panel"').length, 2);
-    // The lesson's floating messages are a second panel and the curved control bar is a third.
+    // Floating messages, Home projects, centered controls, and Project depth landing card.
     assert.equal(idsXml.split('name="spatial_host_messages"').length, 2);
+    assert.equal(idsXml.split('name="spatial_host_projects"').length, 2);
     assert.equal(idsXml.split('name="spatial_host_controls"').length, 2);
+    assert.doesNotMatch(idsXml, /spatial_host_controls_flat_ref/);
+    assert.equal(idsXml.split('name="spatial_host_project"').length, 2);
     assert.equal(idsXml.split('name="home_proof_webview_panel"').length, 2);
 
     const mainApp = fs.readFileSync(path.join(mainJava, 'MainApplication.kt'), 'utf8');
@@ -351,7 +355,126 @@ test('mist secondary motion preserves supplied assets, authored Idle and phone/l
   assert.match(phoneAssets, /assets\/infie\/infie-mist\.glb/);
 });
 
-test('native mist writes the real five GLB nodes after animation using synchronized placement and explicit lifecycle rebasing', () => {
+test('Quest composite retains one live core, synced rim and unanimated detail pivots', async () => {
+  const { buildInfie } = await import('../tools/quest/build-infie.cjs');
+  const bytes = buildInfie();
+  assert.equal(bytes.readUInt32LE(8), bytes.length);
+  const end = 20 + bytes.readUInt32LE(12);
+  const g = JSON.parse(bytes.toString('utf8', 20, end));
+  const names: string[] = g.nodes.map((node: { name: string }) => node.name);
+  assert.equal(new Set(names).size, names.length);
+  assert.equal(g.animations.length, 1);
+  const [clip] = g.animations;
+  assert.equal(clip.name, 'Idle');
+  const animated = new Map<string, number>();
+  for (const { target, sampler } of clip.channels) {
+    assert.equal(g.accessors[clip.samplers[sampler].input].max[0], 6);
+    const key = names[target.node] + '/' + target.path;
+    assert(!animated.has(key));
+    animated.set(key, sampler);
+    assert(!names[target.node].startsWith('Reveal_'));
+  }
+  for (const [form, count] of Object.entries({ glyph: 89, compile: 64, surge: 1 })) {
+    for (let i = 0; i < count; i++) {
+      const gate = g.nodes[names.indexOf('Reveal_' + form + '_' + i)];
+      assert.deepEqual(gate.scale, [1e-5, 1e-5, 1e-5]);
+    }
+  }
+  assert(animated.has('Compile_Cube_00/translation'));
+  assert(animated.has('RT_Glyph_000/translation'));
+  assert(animated.has('Surge_Arc_01/weights'));
+  assert(animated.has('Infinity_Core/weights'));
+  assert.equal(animated.get('LowerMist/weights'), animated.get('Infinity_Core/weights'));
+  for (let i = 1; i <= 5; i++) {
+    const name = 'Tail_Wisp_' + i;
+    assert(animated.has(name + '/weights'));
+    const p = g.meshes[g.nodes[names.indexOf(name)].mesh].primitives[0];
+    const positions = g.accessors[p.attributes.POSITION];
+    assert(positions.max[1] < 0 && positions.min[1] < -2.6);
+    assert.equal(g.materials[p.material].name, 'GLB_Tail');
+  }
+  assert.equal(g.skins.length, 1);
+  const [skin] = g.skins;
+  assert.equal(names[skin.skeleton], 'Tail_Control');
+  assert.deepEqual(skin.joints, g.nodes[skin.skeleton].children);
+  assert.deepEqual(
+    skin.joints.map((id: number) => names[id]),
+    [
+      ...Array.from({ length: 17 }, (_, i) => 'Smoke_' + i),
+      ...Array.from({ length: 15 }, (_, i) => 'Bit_' + i),
+    ]
+  );
+  for (const style of ['Mist', 'Glyph', 'Surge', 'Compile']) {
+    const aura = style + '_Aura';
+    if (style !== 'Mist')
+      assert.equal(animated.get(aura + '/weights'), animated.get('Infinity_Core/weights'));
+    const material = g.meshes[g.nodes[names.indexOf(aura)].mesh].primitives[0].material;
+    assert.equal(g.materials[material].name, 'FX_' + style);
+    assert.equal(
+      g.materials[material].pbrMetallicRoughness.baseColorFactor[3],
+      style === 'Mist' ? 1 : 0
+    );
+    const trail = g.nodes[names.indexOf(style + '_Trail')];
+    // Quest skips the aura and draws broken triangles on the smoke if
+    // a morph-only and a skinned primitive share this material.
+    const trailMaterial = g.meshes[trail.mesh].primitives[0].material;
+    assert.notEqual(trailMaterial, material);
+    assert.equal(g.materials[trailMaterial].name, 'FX_' + style + '_Smoke');
+    assert.equal(
+      g.materials[trailMaterial].pbrMetallicRoughness.baseColorFactor[3],
+      style === 'Mist' ? 1 : 0
+    );
+    assert.equal(trail.skin, 0);
+  }
+  for (const name of ['Mist_Aura', 'Mist_Pearl']) {
+    const sampler = animated.get(name + '/weights');
+    assert(sampler !== undefined && sampler !== animated.get('Infinity_Core/weights'));
+    const mesh = g.meshes[g.nodes[names.indexOf(name)].mesh];
+    const count = mesh.primitives[0].targets.length;
+    const output = g.accessors[clip.samplers[sampler].output];
+    const offset = end + 8 + g.bufferViews[output.bufferView].byteOffset + (output.byteOffset ?? 0);
+    const keys = new Float32Array(bytes.buffer, bytes.byteOffset + offset, output.count);
+    assert.deepEqual(keys.slice(0, count), keys.slice(-count));
+    assert.notDeepEqual(keys.slice(0, count), keys.slice(90 * count, 91 * count));
+    assert(
+      mesh.primitives[0].targets.some(
+        (t: { POSITION: number }) => g.accessors[t.POSITION].max[2] > 0.12
+      )
+    );
+  }
+  const bound = g.nodes.filter((n: { skin?: number }) => n.skin === 0);
+  assert.equal(bound.length, 9);
+  for (const node of bound) {
+    assert(g.scenes[0].nodes.includes(names.indexOf(node.name)));
+    const [{ attributes }] = g.meshes[node.mesh].primitives;
+    const count = g.accessors[attributes.POSITION].count;
+    for (const key of ['JOINTS_0', 'WEIGHTS_0']) {
+      assert.equal(g.accessors[attributes[key]].count, count);
+      assert.equal(g.accessors[attributes[key]].type, 'VEC4');
+    }
+    if (node.name === 'Compile_Trail') {
+      const ids = g.accessors[attributes.JOINTS_0];
+      const offset = end + 8 + g.bufferViews[ids.bufferView].byteOffset + (ids.byteOffset ?? 0);
+      const joints = new Uint8Array(bytes.buffer, bytes.byteOffset + offset, count * 4);
+      const digits = new Set<number>();
+      for (let i = 0; i < joints.length; i += 4) {
+        assert(joints[i] >= 17 && joints[i] < 32);
+        digits.add(joints[i]);
+      }
+      assert.equal(digits.size, 15);
+    }
+    const weights = g.accessors[attributes.WEIGHTS_0];
+    const start =
+      end + 8 + g.bufferViews[weights.bufferView].byteOffset + (weights.byteOffset ?? 0);
+    const values = new Float32Array(bytes.buffer, bytes.byteOffset + start, 4 * count);
+    for (let i = 0; i < values.length; i += 4)
+      assert(Math.abs(values[i] + values[i + 1] - 1) < 1e-6);
+  }
+  const logic = fs.readFileSync('tools/quest/spatialhost/SpatialHostLogic.kt', 'utf8');
+  for (const m of g.materials) assert(logic.includes('Original("' + m.name + '"'));
+});
+
+test('native mist writes the smoke joints after animation using synchronized placement and explicit lifecycle rebasing', () => {
   const activity = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
     'utf8'
@@ -401,21 +524,15 @@ test('native mist writes the real five GLB nodes after animation using synchroni
   assert.match(mist, /frame\.pose\.t \+ frame\.pose\.q \* \(parentPose\.t \* frame\.scale\)/);
   assert.match(mist, /frame\.pose\.q \* parentPose\.q/);
   assert.match(mist, /mistMotion\.step\(/);
-  assert.match(mist, /mistMotion\.rotations\(parent\.inverse\(\)\)/);
-  assert.match(
-    mist,
-    /setLocalNodeTransformsBatch\(rig\.nodes, rotations, SceneObject\.TRANSFORM_ROTATION\)/
-  );
-  assert.match(
-    activity,
-    /setLocalNodeTransformsBatch\(rig\.nodes, mistIdentity, SceneObject\.TRANSFORM_ROTATION\)/
-  );
+  assert.match(mist, /mistMotion\.translations\(parent\.inverse\(\)\)/);
+  assert.match(mist, /setLocalNodeTransformsBatch\(rig\.nodes, offsets, mistComponents\)/);
+  assert.match(activity, /setLocalNodeTransformsBatch\(rig\.nodes, mistIdentity, mistComponents\)/);
   assert.doesNotMatch(activity, /TRANSFORM_RESET_UNSPECIFIED/);
   assert.doesNotMatch(mist, /\.materials|setAlbedoColor|setScale|setPosition|setRotationQuat/);
   assert.match(mist, /restoreMist\(rig\)/);
   assert.match(mist, /matrix == null\) \{[\s\S]*?mistMotion\.reset\(\)\s+restoreMist\(rig\)/);
   assert.match(mist, /infie_mist_unavailable/);
-  assert.match(mist, /readBackErrorDeg=/);
+  assert.match(mist, /tipOffset=/);
   assert.match(logic, /const val TUTORIAL_ENTRANCE_MAX_S = 15f/);
   const css = fs.readFileSync(
     path.join(process.cwd(), '../i2-ide-prototype/src/spatial/panel.css'),
@@ -514,10 +631,12 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     gates: { target: false, chat: false },
   };
   const session = { stage: 'ready', rejected: false };
+  const transition = { active: false, from: 'home', to: 'home', calm: false };
   const snapshot = {
     version: 1,
     type: 'state.snapshot',
     context: { depth: 'home' },
+    transition,
     session,
     experience,
     messages: [
@@ -526,10 +645,39 @@ test('spatial host message contract accepts only allowlisted panel messages and 
     ],
   };
   assert.deepEqual(parseHostSnapshot(JSON.stringify(snapshot)), snapshot);
+  // Quest Home Depth carries valid project IDs ("pet" | "nothotdog") and transition state.
+  const projectSnapshot = {
+    ...snapshot,
+    context: { depth: 'project', projectId: 'pet' },
+    transition: { active: true, from: 'home', to: 'project', calm: false },
+  };
+  assert.deepEqual(parseHostSnapshot(JSON.stringify(projectSnapshot)), projectSnapshot);
+  assert.deepEqual(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'pet' })),
+    { version: 1, type: 'depth.openProject', projectId: 'pet' }
+  );
+  assert.deepEqual(
+    parsePanelMessage(
+      JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'nothotdog' })
+    ),
+    { version: 1, type: 'depth.openProject', projectId: 'nothotdog' }
+  );
+  assert.equal(
+    parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.openProject', projectId: 'bad' })),
+    null
+  );
+  assert.deepEqual(parsePanelMessage(JSON.stringify({ version: 1, type: 'depth.home' })), {
+    version: 1,
+    type: 'depth.home',
+  });
   // Meet Infie is an experience beside the depth, never a depth itself.
   for (const bad of [
     { ...snapshot, context: { depth: 'onboarding' } },
     { ...snapshot, context: { depth: 'meet-infie' } },
+    { ...snapshot, context: { depth: 'project', projectId: 'unknown' } },
+    { ...snapshot, context: { depth: 'session', projectId: 'pet', sessionId: 's1' } },
+    { ...snapshot, transition: undefined },
+    { ...snapshot, transition: { active: true, from: 'home', to: 'session', calm: false } },
     { version: 1, type: 'state.snapshot', context: { depth: 'home' }, messages: [] },
     { ...snapshot, extra: true },
     { ...snapshot, experience: { ...experience, mode: 'project' } },
@@ -552,12 +700,6 @@ test('spatial host message contract accepts only allowlisted panel messages and 
   ]) {
     assert.equal(parseHostSnapshot(JSON.stringify(bad)), null);
   }
-  assert.equal(
-    parseHostSnapshot(
-      JSON.stringify({ ...snapshot, context: { depth: 'project', projectId: 'pet' } })
-    ),
-    null
-  );
   assert.equal(
     parseHostSnapshot(
       JSON.stringify({
@@ -662,7 +804,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     activity,
     /InfieEntrance\.stand\(session\.entranceSeconds, reduced, anchor, live, session\.entranceKind\)/
   );
-  assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode\)/);
+  assert.match(activity, /HostLayout\.of\(session\.stage, lessonMode, depthNav\.depth\)/);
   assert.doesNotMatch(activity, /enum class Layout\b/);
   assert.match(logic, /fun flies\(reducedMotion: Boolean\): Boolean = !reducedMotion/);
   // Tutorial: one long continuous corkscrew spiral from a tiny distant glint into a full turn
@@ -701,14 +843,24 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // Floating messages panel + independent centered curved control bar: premultiplied blend,
   // no glass/backplate, render order strictly inside Meta SDK -3..+3 and below ISDK cursors (0).
   assert.match(activity, /registrationId = R\.id\.spatial_host_messages/);
+  assert.match(activity, /registrationId = R\.id\.spatial_host_projects/);
   assert.match(activity, /registrationId = R\.id\.spatial_host_controls/);
+  assert.match(activity, /registrationId = R\.id\.spatial_host_project/);
   assert.match(
     activity,
     /MESSAGES\("surface=messages&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
   );
   assert.match(
     activity,
+    /PROJECTS\("surface=projects&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
+  );
+  assert.match(
+    activity,
     /CONTROLS\("surface=controls&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
+  );
+  assert.match(
+    activity,
+    /PROJECT\("surface=project&blend=\$\{SpatialHostConfig\.MESSAGES_BLEND\}", Color\.TRANSPARENT\)/
   );
   assert.match(logic, /const val MESSAGES_BLEND = "premultiplied"/);
   assert.match(logic, /const val PANEL_MESH_RENDER_ORDER = -1\b/);
@@ -716,35 +868,61 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /"premultiplied" -> AlphaMode\.PREMULTIPLIED/);
   assert.match(activity, /includeGlass = false/);
   assert.match(activity, /alphaMode = MESSAGES_ALPHA_MODE/);
-  // The control bar is a flat quad on the device-proven panel input path (see the dedicated
-  // routing test below); the cylinder panel that swallowed Home presses is gone.
-  assert.doesNotMatch(
-    activity,
-    /CylinderShapeOptions|PanelShapeType\.CYLINDER|cylinderSurface|IsdkCurvedPanel/
-  );
+  // Stock cylinder shape is the single source for visualization and ISDK.
+  assert.doesNotMatch(activity, /cylinderSurface|IsdkCurvedPanel\(|controlsBend|controlsFlatRef/);
+  assert.match(activity, /shape = CylinderShapeOptions\(/);
   assert.match(activity, /registerInteractableObserver\(controls\)/);
   assert.match(activity, /unregisterInteractableObserver\(handle\)/);
   assert.match(activity, /PointerEventType\.Select\.id/);
   assert.match(activity, /withPanelRenderOrder\(options\)/);
   assert.match(activity, /setRenderOrder\(/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "messages"\)/);
+  assert.match(activity, /applyPanelRenderOrder\(sceneObject, "projects"\)/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "controls"\)/);
+  assert.match(activity, /applyPanelRenderOrder\(sceneObject, "project"\)/);
   assert.match(activity, /applyPanelRenderOrder\(sceneObject, "main"\)/);
+  assert.match(activity, /HostLayout\.HOME -> listOfNotNull\(/);
   assert.match(
     activity,
-    /HostLayout\.LESSON, HostLayout\.HOME -> messagesEntity\?\.let \{ it to messagesYaw \}/
+    /HostLayout\.PROJECT -> listOfNotNull\(projectEntity\?\.let \{ it to projectYaw \}\)/
   );
   assert.match(activity, /messages_panel_config alphaMode=/);
-  assert.match(activity, /controls_panel_config alphaMode=/);
+  assert.match(activity, /panel_setup_complete surface=controls mode=mesh shape=cylinder/);
   // Views are touched on the UI thread when a page is shown.
   assert.match(
     activity,
     /private fun invalidateSurface\(surface: Surface\) \{\r?\n\s+runOnUiThread \{/
   );
+  assert.match(activity, /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS,/);
+  assert.doesNotMatch(activity, /DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/);
   assert.match(
     activity,
-    /clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\)/
+    /installPanelInputArbiter\(sceneObject, "messages", allowControllerButtonA = false\)/
   );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "projects", allowControllerButtonA = false\)/
+  );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "controls", allowControllerButtonA = false\)/
+  );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "project", allowControllerButtonA = false\)/
+  );
+  assert.match(
+    activity,
+    /installPanelInputArbiter\(sceneObject, "main", allowControllerButtonA = true\)/
+  );
+  assert.match(activity, /sceneObject\.removeInputListener\(0L\)/);
+  assert.match(activity, /sceneObject\.addInputListener\(arbiter\)/);
+  assert.match(activity, /private inner class PanelInputArbiter/);
+  assert.match(activity, /syncPanelInputVisibility\(\)/);
+  assert.match(activity, /pollControllerInputHealth\(\)/);
+  assert.match(activity, /flushPendingPointerDispatches\(\)/);
+  assert.match(activity, /reconcileIsdkSelectCount\(/);
+  assert.match(activity, /scene\.onNoIntersectionInput\(/);
   // The real controller A and controls-bar Continue tap share one thread-safe debounce gate.
   assert.match(activity, /controller\.isPressed\(ButtonBits\.ButtonA\)/);
   assert.match(activity, /controller\.type == ControllerType\.CONTROLLER/);
@@ -776,7 +954,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(activity, /webView\.endEditing\(\)/);
   assert.match(
     activity,
-    /chatState\.snapshotJson\(meetInfie\.experienceJson\(reducedMotion\), session\.json\(\)\)/
+    /chatState\.snapshotJson\(\s*meetInfie\.experienceJson\(reducedMotion\),\s*session\.json\(\),\s*depthNav\.contextJson\(\),\s*depthNav\.transitionJson\(\),\s*\)/
   );
   // Typed sign-in values are never logged.
   assert.doesNotMatch(activity, /Log\.[a-z]\([^)]*command\.(email|password)/);
@@ -820,7 +998,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.doesNotMatch(activity, /IsdkGrabbable/);
   assert.doesNotMatch(activity, /file:\/\/\/android_asset/);
   // Meet Infie: a separate, never-hittable, animated 3D Infie.
-  assert.match(logic, /const val INFIE_MODEL_URI = "infie\/infie-mist\.glb"/);
+  assert.match(logic, /const val INFIE_MODEL_URI = "infie\/infie-forms\.glb"/);
   assert.match(activity, /Uri\.parse\(SpatialHostConfig\.INFIE_MODEL_URI\)/);
   assert.match(activity, /hittable = MeshCollision\.NoCollision/);
   assert.match(activity, /Scale\(Vector3\(SpatialHostConfig\.INFIE_SCALE/);
@@ -859,6 +1037,10 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     path.join(process.cwd(), '../i2-ide-prototype/src/spatial/panel.css'),
     'utf8'
   );
+  const homeDataTs = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/spatial/homeData.ts'),
+    'utf8'
+  );
   for (const forbidden of [
     'Spatial Home Proof',
     'Meta Spatial SDK',
@@ -871,6 +1053,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     assert.equal(panelTsx.includes(forbidden), false);
     assert.equal(panelCss.includes(forbidden), false);
     assert.equal(meetInfieTs.includes(forbidden), false);
+    assert.equal(homeDataTs.includes(forbidden), false);
   }
   // The sign-in panel reuses the prototype and companion demo account; it is not a real credential.
   assert.equal(DEMO_EMAIL, DEMO_AUTH_EMAIL);
@@ -894,10 +1077,9 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
     meetInfieTs,
     /I'm going to teach you how to use this VR experience and build projects in a whole new way\./
   );
-  assert.match(
-    meetInfieTs,
-    /export const CHAT_SESSION_NOTICE = "Messages are kept for this session only\.";/
-  );
+  // The session-only chat notice was removed at the owner's request.
+  assert.doesNotMatch(meetInfieTs, /CHAT_SESSION_NOTICE|kept for this session only/);
+  assert.doesNotMatch(panelTsx, /CHAT_SESSION_NOTICE|kept for this session only/);
   assert.match(meetInfieTs, /export const HOME_ARRIVED_LINE = "And now we're Home";/);
   assert.match(
     meetInfieTs,
@@ -924,10 +1106,7 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   // Home never fades in straight after the entrance: sign-in always leads to the lesson.
   assert.doesNotMatch(panelTsx, /previous === "entrance"/);
   // The floating surfaces fade in once per arrival, only when the host says the panel blends.
-  assert.match(
-    panelTsx,
-    /\(SURFACE === "messages" \|\| SURFACE === "controls"\) && getQueryParam\("blend"\) === "premultiplied"/
-  );
+  assert.match(panelTsx, /SURFACE !== "main" && getQueryParam\("blend"\) === "premultiplied"/);
   assert.match(panelTsx, /FloatingControlsBar/);
   assert.match(panelTsx, /onboarding\.continue/);
   assert.match(panelTsx, /onboarding\.revealed/);
@@ -958,7 +1137,46 @@ test('spatial host native configuration enforces origin isolation, lifecycle, re
   assert.match(shortCmake, /\.nrq-nm-managed/);
 });
 
-test('Home control bar presses route through the proven flat panel input path to the shared bridge', () => {
+test('Quest Infie forms match the desktop beat map for the shared beats and Home', () => {
+  const logic = fs.readFileSync(
+    path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostLogic.kt'),
+    'utf8'
+  );
+  const ledger = fs.readFileSync(
+    path.join(process.cwd(), '../i2-ide-prototype/src/app/onboarding/revealLedger.ts'),
+    'utf8'
+  );
+  const desktopMap = ledger.match(/BEAT_FORM_MAP[^{]*\{([^}]*)\}/)?.[1] ?? '';
+  const desktop = Object.fromEntries(
+    [...desktopMap.matchAll(/(\w+): "(\w+)"/g)].map(([, beat, form]) => [beat, form])
+  );
+  const questMap = logic.match(/val FORMS = mapOf\(([\s\S]*?)\n\s+\)/)?.[1] ?? '';
+  const quest = Object.fromEntries(
+    [...questMap.matchAll(/"([\w-]+)" to InfieForm\.(\w+)/g)].map(([, step, form]) => [
+      step,
+      form.toLowerCase(),
+    ])
+  );
+  // Teach and targeting are VR-only. They continue the desktop cycle through B02 and B03.
+  assert.deepEqual(quest, {
+    intro: desktop.B01,
+    teach: desktop.B02,
+    targeting: desktop.B03,
+    chat: desktop.B12,
+    'enter-home': desktop.B21,
+  });
+  assert.ok(Object.values(quest).every(Boolean));
+  const home = logic.match(/val HOME_FORM = InfieForm\.(\w+)/)?.[1]?.toLowerCase();
+  assert.ok(home);
+  assert.equal(home, desktop.COMPLETE);
+  const goHome = logic.match(/private fun goHome\(\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? '';
+  assert.match(
+    goHome,
+    /stepId = MeetInfieSteps\.FIRST[\s\S]*forms\.requestForm\(MeetInfieSteps\.HOME_FORM\)/
+  );
+});
+
+test('Home controls use one native cylinder and route presses through the shared bridge', () => {
   const activity = fs.readFileSync(
     path.join(process.cwd(), 'tools/quest/spatialhost/SpatialHostActivity.kt'),
     'utf8'
@@ -972,7 +1190,7 @@ test('Home control bar presses route through the proven flat panel input path to
     'utf8'
   );
   const classBody = (name: string): string => {
-    const start = activity.indexOf(`private inner class ${name} : PanelSettings {`);
+    const start = activity.indexOf(`private inner class ${name}`);
     assert.ok(start >= 0, `${name} must exist`);
     const end = activity.indexOf('\n  }\n', start);
     assert.ok(end > start, `${name} must close`);
@@ -980,33 +1198,38 @@ test('Home control bar presses route through the proven flat panel input path to
   };
   const controls = classBody('FloatingControlsPanelSettings');
   const messages = classBody('FloatingMessagesPanelSettings');
+  const projects = classBody('FloatingProjectsPanelSettings');
+  const projectCard = classBody('FloatingProjectCardPanelSettings');
 
-  // 1. Physical input routing: the control bar is a flat quad configured exactly like the
-  // messages panel, whose controller-ray and direct hand-poke presses reach its WebView on
-  // device. A cylinder shape, custom mesh creator, or collision priority override fails here.
-  for (const body of [controls, messages]) {
+  // Only controls wrap around the viewer.
+  for (const body of [messages, projects, projectCard]) {
     assert.match(body, /shape = QuadShapeOptions\(/);
+    assert.doesNotMatch(body, /sceneMeshCreator =|panelShapeType|Cylinder|cylinder/);
+  }
+  assert.doesNotMatch(controls, /QuadShapeOptions|BuildConfig|fallback/);
+  assert.match(controls, /radius = SpatialHostConfig\.CONTROLS_CURVE_RADIUS_M/);
+  assert.match(controls, /CylinderShapeOptions\(/);
+  assert.doesNotMatch(controls, /sceneMeshCreator =|cylinderSurface/);
+  for (const body of [controls, messages, projects, projectCard]) {
     assert.match(body, /renderMode = PanelRenderMode\.Mesh\(\)/);
     assert.match(
       body,
-      /input = PanelInputOptions\(\s*clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS and ButtonBits\.ButtonA\.inv\(\),\s*\)/
+      /input = PanelInputOptions\(\s*clickButtons = PanelConfigOptions\.DEFAULT_CLICK_BUTTONS,\s*\)/
     );
     assert.match(body, /includeGlass = false/);
     assert.match(body, /alphaMode = MESSAGES_ALPHA_MODE/);
-    assert.match(body, /return withPanelRenderOrder\(options\)/);
-    assert.doesNotMatch(body, /sceneMeshCreator =|panelShapeType|Cylinder|cylinder/);
   }
+  for (const body of [messages, projects, projectCard]) {
+    assert.match(body, /return withPanelRenderOrder\(options\)/);
+  }
+  assert.match(controls, /return withPanelRenderOrder\(options\)/);
+  assert.doesNotMatch(activity, /withBentControlsMesh|setPanelCollisionPriority/);
+  assert.doesNotMatch(logic, /ControlsBentSurface|ControlsCurveCalibrationMode/);
   assert.match(controls, /width = SpatialHostConfig\.CONTROLS_WIDTH_M/);
   assert.match(controls, /height = SpatialHostConfig\.CONTROLS_HEIGHT_M/);
-  assert.doesNotMatch(activity, /setPanelCollisionPriority/);
-  assert.doesNotMatch(logic, /CONTROLS_RADIUS_M|CurvedPanelPlacement/);
-  // The flat bar sits centered on its entity origin (no offset cylinder axis).
-  assert.match(activity, /Transform\(tiltedPanelPose\(StageLayout\.controls\(anchor\)\)\)/);
-  assert.match(
-    activity,
-    /private fun tiltedPanelPose\(placement: TiltedPanelPlacement\): Pose \{\n\s+val c = placement\.surfaceCenter/
-  );
-  assert.doesNotMatch(activity, /curvedPanelPose|entityOrigin/);
+  assert.match(activity, /Transform\(controlsEntityPose\(controlsPlacement\)\)/);
+  assert.match(activity, /val origin = placement\.axis/);
+  assert.match(activity, /placement\.radialErrorMeters\(/);
 
   // 2. Every surface, including the controls page, gets the same bridge and its own reply proxy.
   assert.match(
@@ -1019,7 +1242,7 @@ test('Home control bar presses route through the proven flat panel input path to
   // the current snapshot (and the controls page the latest reveal), whatever the layout.
   assert.match(
     activity,
-    /PanelCommand\.Ready -> \{\n\s+publishSnapshot\(\)\n\s+if \(surface == Surface\.CONTROLS && revealedMessageId > 0\) \{/
+    /PanelCommand\.Ready -> \{\r?\n\s+publishSnapshot\(\)\r?\n\s+if \(surface == Surface\.CONTROLS && revealedMessageId > 0\) \{/
   );
   assert.match(
     activity,
@@ -1032,7 +1255,7 @@ test('Home control bar presses route through the proven flat panel input path to
   );
   assert.match(
     activity,
-    /is PanelCommand\.ReducedMotion -> \{\n\s+meetInfie\.setMotion\(command\.preference\)\n\s+refreshReducedMotion\(\)\n\s+publishSnapshot\(\)/
+    /is PanelCommand\.ReducedMotion -> \{\r?\n\s+meetInfie\.setMotion\(command\.preference\)\r?\n\s+refreshReducedMotion\(\)\r?\n\s+depthNav\.syncReducedMotion\(reducedMotion\)\r?\n\s+publishSnapshot\(\)/
   );
   assert.match(activity, /is PanelCommand\.ReducedMotion,\n\s+-> false/);
   const replayBlock = activity.slice(
@@ -1077,4 +1300,29 @@ test('Home control bar presses route through the proven flat panel input path to
   assert.ok(logic.includes(`const val TARGETING_LINE = "${requested}"`));
   assert.ok(meetInfieTs.includes(`export const TARGET_LINE = "${requested}";`));
   assert.doesNotMatch(`${logic}\n${meetInfieTs}`, /A controller ray, a pinch, or a tap all work/);
+});
+
+test('Quest sky builds with the Spatial shader plugin and renders eight gradients in one pass', () => {
+  const root = 'buildscript {\n  dependencies {\n  }\n}';
+  const patched = withQuestSpatialHost.patchProjectGradle(root);
+  assert.match(patched, /spatial-gradle-plugin-impl:0\.15\.0/);
+  assert.equal(withQuestSpatialHost.patchProjectGradle(patched), patched);
+  const app = withQuestSpatialHost.patchGradle(sampleGradle);
+  assert.match(app, /apply plugin: "com\.meta\.spatial\.plugin"/);
+  assert.match(app, /tools\/quest\/spatialhost\/shaders/);
+  const dir = path.join(process.cwd(), 'tools/quest/spatialhost');
+  const activity = fs.readFileSync(path.join(dir, 'SpatialHostActivity.kt'), 'utf8');
+  assert.match(activity, /SceneMaterial\.custom\("i2Sky"/);
+  assert.match(activity, /SceneMesh\.skybox\(100f, material\)/);
+  assert.match(activity, /Mesh\(Uri\.parse\(uri\), hittable = MeshCollision\.NoCollision\)/);
+  assert.match(activity, /AmbientBackdrop\.advance\(ambientSeconds, dt, reducedMotion\)/);
+  assert.match(activity, /updateAmbientBackdrop\(dt\)/);
+  assert.doesNotMatch(activity, /glowTexel|Bitmap\.createBitmap|i2glow/);
+  const shader = fs.readFileSync(path.join(dir, 'shaders/i2Sky.frag'), 'utf8');
+  assert.match(shader, /vec4 centers\[8\]/);
+  assert.match(shader, /vec4 colors\[8\]/);
+  assert.match(shader, /vec3 rgb = vec3\(0\.0\)/);
+  assert.match(shader, /rgb \+= sky\.colors\[i\]\.rgb \* \(k \* k \* k\)/);
+  assert.match(shader, /gl_FragCoord\.xy/);
+  assert.doesNotMatch(shader, /sampler2D|texture\(/);
 });

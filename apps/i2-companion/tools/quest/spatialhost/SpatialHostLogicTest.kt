@@ -676,12 +676,23 @@ class SpatialHostLogicTest {
     repeat(SpatialHostConfig.CHAT_MESSAGE_MAX_COUNT + 5) {
       assertTrue(chat.appendMessage("\u0000".repeat(SpatialHostConfig.CHAT_TEXT_MAX_CHARS)))
     }
-    val raw = chat.snapshotJson(state.experienceJson(reducedMotion = true), HostSession().json())
+    val nav = DepthNavigator()
+    val raw = chat.snapshotJson(
+      state.experienceJson(reducedMotion = true),
+      HostSession().json(),
+      nav.contextJson(),
+      nav.transitionJson(),
+    )
     assertTrue(raw.length <= SpatialHostConfig.SNAPSHOT_MAX_CHARS)
     val json = JSONObject(raw)
-    assertEquals(setOf("version", "type", "context", "session", "experience", "messages"), json.keyNames())
+    assertEquals(setOf("version", "type", "context", "transition", "session", "experience", "messages"), json.keyNames())
     assertEquals("""{"stage":"sign-in","rejected":false}""", json.getJSONObject("session").toString())
     assertEquals("""{"depth":"home"}""", json.getJSONObject("context").toString())
+    val transition = json.getJSONObject("transition")
+    assertEquals(setOf("active", "from", "to", "calm"), transition.keyNames())
+    assertFalse(transition.getBoolean("active"))
+    assertEquals("home", transition.getString("from"))
+    assertEquals("home", transition.getString("to"))
     val experience = json.getJSONObject("experience")
     assertEquals(
       setOf("mode", "stepId", "status", "level", "replay", "reducedMotion", "gates"),
@@ -1377,8 +1388,185 @@ class SpatialHostLogicTest {
     assertEquals(SpatialHostConfig.INFIE_BOB_AMPLITUDE_M, InfiePlacementCalculator.bob(1.5f, false), 1e-6f)
   }
 
-  private fun packedMist(q: FloatArray, index: Int = 0) = MistRotation(q[index * 4], q[index * 4 + 1], q[index * 4 + 2], q[index * 4 + 3])
   private fun yawRotation(angle: Float) = MistRotation(cos(angle / 2), 0f, sin(angle / 2), 0f)
+  @Test
+  fun formsFollowAcceptedBeatsBackReplayAndEarlyExit() {
+    val lesson = MeetInfieState(PersistedOnboarding()) {}
+    fun expect(form: InfieForm) = assertEquals(form, lesson.forms.requested)
+    expect(InfieForm.MIST)
+    assertTrue(lesson.next())
+    expect(InfieForm.GLYPH)
+    assertTrue(lesson.next())
+    expect(InfieForm.SURGE)
+    assertFalse(lesson.next())
+    expect(InfieForm.SURGE)
+    assertTrue(lesson.back())
+    expect(InfieForm.GLYPH)
+    assertTrue(lesson.next())
+    lesson.target()
+    assertTrue(lesson.next())
+    expect(InfieForm.COMPILE)
+    assertTrue(lesson.next())
+    expect(InfieForm.MIST)
+    assertTrue(lesson.complete())
+    lesson.forms.requestForm(InfieForm.SURGE)
+    assertTrue(lesson.startReplay())
+    expect(InfieForm.MIST)
+    assertTrue(lesson.next())
+    assertTrue(lesson.skip())
+    expect(InfieForm.MIST)
+  }
+
+  @Test
+  fun homeSettlesOnItsOwnFormFromEveryReplayStepAndKeepsItWhileChatting() {
+    for (exitStep in MeetInfieSteps.IDS) {
+      val lesson = MeetInfieState(PersistedOnboarding()) {}
+      while (lesson.stepId != MeetInfieSteps.LAST) {
+        lesson.target()
+        assertTrue(lesson.next())
+      }
+      assertTrue(lesson.complete())
+      assertTrue(lesson.startReplay())
+      while (lesson.stepId != exitStep) {
+        lesson.target()
+        assertTrue(lesson.next())
+      }
+      lesson.forms.advance(0.46f, false)
+      assertEquals(1f, lesson.forms.weight(MeetInfieSteps.FORMS.getValue(exitStep)), 0f)
+      assertTrue(lesson.skip())
+      assertEquals(ExperienceMode.HOME, lesson.mode)
+      assertEquals(MeetInfieSteps.HOME_FORM, lesson.forms.requested)
+      lesson.forms.advance(0.46f, false)
+      assertEquals(1f, lesson.forms.weight(MeetInfieSteps.HOME_FORM), 0f)
+      assertTrue(lesson.acceptsChat())
+      lesson.noteChatSent()
+      assertFalse(lesson.next())
+      assertEquals(MeetInfieSteps.HOME_FORM, lesson.forms.requested)
+      assertFalse(lesson.forms.needsUpdate(false))
+    }
+  }
+
+  @Test
+  fun everyDirectPairBlendsWithoutAThirdForm() {
+    for (source in InfieForm.entries) for (target in InfieForm.entries) {
+      if (source == target) continue
+      val forms = InfieForms()
+      forms.requestForm(source)
+      forms.advance(0.46f, false)
+      forms.requestForm(target)
+      for (i in 1..10) {
+        forms.advance(0.046f, false)
+        val outgoing = forms.weight(source)
+        val incoming = forms.weight(target)
+        assertEquals(1f, outgoing + incoming, 1e-6f)
+        if (i < 10) assertTrue(outgoing > 0f && incoming > 0f)
+        for (other in InfieForm.entries) if (other != source && other != target) {
+          assertEquals(0f, forms.weight(other), 0f)
+        }
+      }
+      assertEquals(1f, forms.weight(target), 1e-6f)
+    }
+  }
+
+  @Test
+  fun binaryRainDescendsAndLoopsWithoutShearing() {
+    val motion = InfieMistMotion()
+    val frame = InfieMistMotion.Frame(1L, HorizontalDir(0f, 1f), true)
+    val origin = Vec3(0f, 0f, 0f)
+    motion.step(origin, 0f, frame, false)
+    motion.translations(MistRotation.IDENTITY)
+    val start = motion.binaryTransforms().copyOf()
+    repeat(120) {
+      motion.step(origin, 1f / 60f, frame, false)
+      motion.translations(MistRotation.IDENTITY)
+      val values = motion.binaryTransforms()
+      for (i in values.indices step 6) {
+        assertEquals(values[i + 3], values[i + 4], 0f)
+        assertEquals(values[i + 3], values[i + 5], 0f)
+        assertTrue(values[i + 3] in InfieForms.HIDDEN..1.1f)
+        if (it == 3 && i == 18) assertTrue(values[i + 1] < start[i + 1])
+      }
+    }
+  }
+
+  @Test
+  fun independentRequestsReverseFromLivePoseAndComposeWithHostOpacity() {
+    val forms = InfieForms()
+    forms.requestForm(InfieForm.GLYPH)
+    forms.advance(0.23f, false)
+    assertTrue(forms.scale(InfieForm.GLYPH, 0) > forms.scale(InfieForm.GLYPH, 31))
+    forms.requestForm(InfieForm.GLYPH)
+    forms.advance(0.23f, false)
+    assertEquals(1f, forms.weight(InfieForm.GLYPH), 0f)
+    forms.requestForm(InfieForm.SURGE)
+    forms.advance(0.23f, false)
+    val marks = List(32) { forms.scale(InfieForm.GLYPH, it) }
+    forms.requestForm(InfieForm.COMPILE)
+    forms.advance(0f, false)
+    assertEquals(marks, List(32) { forms.scale(InfieForm.GLYPH, it) })
+    forms.advance(0.23f, false)
+    assertEquals(0.25f, forms.weight(InfieForm.GLYPH), 1e-5f)
+    assertEquals(0.25f, forms.weight(InfieForm.SURGE), 1e-5f)
+    assertEquals(0.5f, forms.weight(InfieForm.COMPILE), 1e-5f)
+    assertEquals(0f, forms.weight(InfieForm.MIST), 0f)
+    forms.advance(0.23f, false)
+    assertEquals(1f, forms.weight(InfieForm.COMPILE), 1e-5f)
+    val core = InfieMaterials.specByName("GLB_Core")!!
+    val eyes = InfieMaterials.specByName("GLB_Eyes")!!
+    assertEquals(0.15f, InfieMaterials.opacity(core, 0.5f, forms), 1e-5f)
+    assertEquals(0.5f, InfieMaterials.opacity(eyes, 0.5f, forms), 0f)
+    forms.requestForm(InfieForm.SURGE)
+    forms.advance(0.23f, false)
+    assertEquals(0.5f, forms.scale(InfieForm.SURGE, 0, materialFade = false), 1e-5f)
+    forms.advance(0f, true)
+    assertEquals(InfieForm.SURGE, forms.requested)
+    assertTrue(InfieForm.entries.all { forms.weight(it) == 0f })
+    for (spec in InfieMaterials.ORIGINALS + InfieMaterials.DETAILS) {
+      if (spec.name == "GLB_Tail" || spec.name == "GLB_Rim" || spec.name.startsWith("FX_")) {
+        assertEquals(0f, InfieMaterials.opacity(spec, 1f, forms), 0f)
+      }
+    }
+    forms.advance(0.46f, false)
+    assertEquals(1f, forms.weight(InfieForm.SURGE), 0f)
+    assertEquals(1f, InfieMaterials.opacity(core, 1f, forms), 0f)
+    for (name in listOf("FX_Surge", "FX_Surge_Smoke")) {
+      assertEquals(0.5f, InfieMaterials.opacity(InfieMaterials.specByName(name)!!, 0.5f, forms), 0f)
+    }
+    val spark = InfieMaterials.specByName("RT_Surge_Spark")!!
+    assertEquals(0.34f, InfieMaterials.albedoFactor(spark, 0.5f)[3], 1e-5f)
+  }
+
+  @Test
+  fun plumeStretchesOnAxialMotionAndCalmRestoresEveryJoint() {
+    val motion = InfieMistMotion()
+    fun packed() = motion.translations(MistRotation.IDENTITY).copyOf()
+    for (i in 0..90) motion.step(Vec3(0f, i / 45f, 0f), 1f / 90f, mistFrame(), false)
+    val moving = packed()
+    assertEquals(51, moving.size)
+    assertEquals(0f, moving[1], 0f)
+    assertTrue(moving[49] in -1.1f..-0.6f)
+    motion.step(Vec3(0f, 2f, 0f), 1f / 90f, mistFrame(), false)
+    assertTrue(packed()[49] < -0.6f)
+    repeat(270) { motion.step(Vec3(0f, 2f, 0f), 1f / 90f, mistFrame(), false) }
+    assertTrue(motion.isAtRest)
+    motion.step(Vec3(0f, 2f, 0f), 0.1f, mistFrame(), true)
+    assertTrue(packed().all { it == 0f })
+  }
+
+  @Test
+  fun idleCurlTravelsDownThePlumeWithAPinnedNeckAtBothRefreshRates() {
+    fun sample(hz: Int): FloatArray {
+      val motion = InfieMistMotion()
+      repeat(hz + 1) { motion.step(Vec3(0f, 0f, 0f), 1f / hz, mistFrame(), false) }
+      return motion.translations(MistRotation.IDENTITY)
+    }
+    val a = sample(72)
+    val b = sample(90)
+    for (i in a.indices) assertEquals(a[i], b[i], 1e-4f)
+    assertTrue(a.take(3).all { it == 0f })
+    assertTrue(a[12] > 0.04f && a[24] < -0.04f && a[45] > 0.25f)
+  }
+
   private fun mistFrame(epoch: Long = 0, yaw: Float = 0f, tracked: Boolean = true) =
     InfieMistMotion.Frame(epoch, HorizontalDir(sin(yaw), cos(yaw)), tracked)
   private fun mistAngle(q: MistRotation) = 2f * kotlin.math.acos(q.w.coerceIn(-1f, 1f))
@@ -1412,23 +1600,19 @@ class SpatialHostLogicTest {
         val motion = InfieMistMotion()
         for (i in 0..180) motion.step(Vec3(velocity.x * i * dt, velocity.y * i * dt, velocity.z * i * dt), dt, mistFrame(), false)
         val parent = yawRotation(yaw) * authoredRoot * authoredTail
-        val packed = motion.rotations(parent.inverse())
-        assertEquals(20, packed.size)
-        val rest = parent.rotate(Vec3(0f, -0.1225f, 0f))
-        val tip = parent.rotate(packedMist(packed).rotate(Vec3(0f, -0.1225f, 0f)))
-        val deflection = Vec3(tip.x - rest.x, tip.y - rest.y, tip.z - rest.z)
-        assertTrue("must visibly trail measured movement at yaw=$yaw heading=$heading", -(deflection.x * velocity.x + deflection.y * velocity.y + deflection.z * velocity.z) > 0.025f)
-        assertTrue(mistAngle(packedMist(packed)) <= InfieMistMotion.MAX_TILT_RAD + 1e-5f)
+        val packed = motion.translations(parent.inverse())
+        assertEquals(51, packed.size)
+        val deflection = parent.rotate(Vec3(packed[48], packed[49], packed[50]))
+        assertTrue("must visibly trail at yaw=$yaw heading=$heading",
+          -(deflection.x * velocity.x + deflection.y * velocity.y + deflection.z * velocity.z) > 0.45f)
       }
     }
-    fun atSpeed(speed: Float): MistRotation {
+    fun atSpeed(speed: Float): Float {
       val motion = InfieMistMotion()
       for (i in 0..180) motion.step(Vec3(speed * i * dt, 0f, 0f), dt, mistFrame(), false)
-      return packedMist(motion.rotations(MistRotation.IDENTITY))
+      return motion.translations(MistRotation.IDENTITY)[48]
     }
-    val near = atSpeed(1.05f); val far = atSpeed(2.1f)
-    assertTrue("ordinary entrance speeds must look different", mistAngle(far) - mistAngle(near) > 0.1f)
-    assertTrue("near tail tip displacement is visible at original scale", abs(near.rotate(Vec3(0f, -0.1225f, 0f)).x) > 0.05f)
+    assertTrue(atSpeed(1.05f) - atSpeed(2.1f) > 0.35f)
     // Independent convention check: a +90deg yaw maps local +Z to world +X.
     assertVec(Vec3(1f, 0f, 0f), yawRotation(PI.toFloat() / 2).rotate(Vec3(0f, 0f, 1f)))
   }
@@ -1448,26 +1632,32 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun mistLagsAReversalFansTheWispsAndSettlesToExactAuthoredIdle() {
+  fun movementReachesTheNeckBeforeTheTipAndReversesWithoutSnapping() {
     val motion = InfieMistMotion()
+    val idle = InfieMistMotion()
     val dt = 1f / 90f
     var x = 0f
-    motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
-    repeat(12) { x += 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
-    val fan = motion.rotations(MistRotation.IDENTITY)
-    assertTrue("staggered wisps must visibly lag by different amounts", mistAngle(packedMist(fan, 0)) - mistAngle(packedMist(fan, 4)) > 0.04f)
-    repeat(90) { x += 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
-    val old = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
-    x -= 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
-    val first = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
-    assertTrue("no instant direction flip", old.x < -0.5f && first.x < -0.5f)
-    repeat(90) { x -= 2.1f * dt; motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
-    assertTrue(packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f)).x > 0.5f)
-    motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
-    assertFalse("settle cannot snap to idle on stop", motion.isAtRest)
-    repeat(180) { motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false) }
+    fun advance(v: Float, ticks: Int): FloatArray {
+      repeat(ticks) {
+        x += v * dt
+        motion.step(Vec3(x, 0f, 0f), dt, mistFrame(), false)
+        idle.step(Vec3(0f, 0f, 0f), dt, mistFrame(), false)
+      }
+      val path = motion.translations(MistRotation.IDENTITY)
+      val wave = idle.translations(MistRotation.IDENTITY)
+      return FloatArray(path.size) { path[it] - wave[it] }
+    }
+    val old = advance(2.1f, 120)
+    val first = advance(-2.1f, 1)
+    assertTrue(old[48] < -1f && abs(first[48] - old[48]) < 0.03f)
+    val turning = advance(-2.1f, 20)
+    assertTrue("near and far segments should bend in different directions",
+      turning[9] > 0f && turning[48] < turning[36])
+    assertTrue(advance(-2.1f, 90)[48] > 1f)
+    advance(0f, 1)
+    assertFalse(motion.isAtRest)
+    assertTrue(advance(0f, 270).all { it == 0f })
     assertTrue(motion.isAtRest)
-    for (i in 0..4) assertEquals(MistRotation.IDENTITY, packedMist(motion.rotations(MistRotation.IDENTITY), i))
   }
 
   @Test
@@ -1476,29 +1666,29 @@ class SpatialHostLogicTest {
     val dt = 1f / 90f
     var p = Vec3(0f, 0f, 0f)
     repeat(90) { p = Vec3(p.x + dt, 0f, 0f); motion.step(p, dt, mistFrame(), false) }
-    val before = motion.rotations(MistRotation.IDENTITY)
+    val before = motion.translations(MistRotation.IDENTITY).copyOf()
     repeat(100) { motion.step(p, 0f, mistFrame(), false) }
-    assertTrue(before.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+    assertTrue(before.contentEquals(motion.translations(MistRotation.IDENTITY).copyOf()))
     // The layout rotates/translates; preserve local shape and discard teleport velocity.
     p = Vec3(20f, 2f, 20f)
     val yaw = PI.toFloat() / 2
     motion.step(p, dt, mistFrame(1, yaw), false)
-    val turned = motion.rotations(yawRotation(yaw).inverse())
+    val turned = motion.translations(yawRotation(yaw).inverse())
     for (i in turned.indices) assertEquals(before[i], turned[i], 1e-5f)
     assertEquals(0f, motion.speedMps, 0f)
     // Includes forced landing recovery (new epoch), tracking loss/reacquisition, resume/replay.
     for ((epoch, tracked, reset) in listOf(Triple(2L, true, false), Triple(2L, false, false), Triple(2L, true, false), Triple(2L, true, true))) {
-      val retained = motion.rotations(MistRotation.IDENTITY)
+      val retained = motion.translations(MistRotation.IDENTITY).copyOf()
       p = Vec3(p.x + 5f, p.y, p.z)
       motion.step(p, dt, mistFrame(epoch, yaw, tracked), false, resetSample = reset)
-      assertTrue(retained.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+      assertTrue(retained.contentEquals(motion.translations(MistRotation.IDENTITY).copyOf()))
       assertEquals(0f, motion.speedMps, 0f)
     }
     // A discontinuity without an epoch is discarded, never clamped into a maximum-strength wake.
-    val retained = motion.rotations(MistRotation.IDENTITY)
+    val retained = motion.translations(MistRotation.IDENTITY).copyOf()
     p = Vec3(p.x + 10f, p.y, p.z)
     motion.step(p, dt, mistFrame(2, yaw), false)
-    assertTrue(retained.contentEquals(motion.rotations(MistRotation.IDENTITY)))
+    assertTrue(retained.contentEquals(motion.translations(MistRotation.IDENTITY).copyOf()))
     motion.step(p, dt, mistFrame(2, yaw), true)
     assertTrue(motion.isAtRest)
     motion.step(p, dt, mistFrame(2, yaw), false, resetSample = true)
@@ -1516,45 +1706,42 @@ class SpatialHostLogicTest {
     assertTrue(motion.isAtRest)
     assertEquals(0f, motion.speedMps, 0f)
     motion.step(Vec3(10f, 3f, 2f), dt, mistFrame(1), false)
-    for (i in 0..4) assertEquals(MistRotation.IDENTITY, packedMist(motion.rotations(MistRotation.IDENTITY), i))
+    assertTrue(motion.translations(MistRotation.IDENTITY).contentEquals(InfieMistMotion().translations(MistRotation.IDENTITY)))
     assertEquals(0f, motion.speedMps, 0f)
     motion.step(Vec3(10f - dt, 3f, 2f), dt, mistFrame(1), false)
     assertFalse(motion.isAtRest)
-    val tip = packedMist(motion.rotations(MistRotation.IDENTITY)).rotate(Vec3(0f, -1f, 0f))
-    assertTrue("new leftward travel must trail right, with no resurrected rightward-travel bend", tip.x > 0f)
+    val tip = motion.translations(MistRotation.IDENTITY)[48]
+    assertTrue("new leftward travel must trail right", tip > InfieMistMotion().translations(MistRotation.IDENTITY)[48])
   }
 
   @Test
-  fun actualEntranceDrivesTimeVaryingRenderedWispRotationsAndSettlesAfterLanding() {
+  fun actualEntranceDrivesTimeVaryingPlumeAndSettlesAfterLanding() {
     val anchor = spiralAnchor()
     val viewer = StageLayout.nominalViewer(anchor)
     val dt = 1f / 90f
     for (kind in EntranceKind.entries) {
       val motion = InfieMistMotion()
       val duration = InfieEntrance.duration(false, kind)
-      var maxAngle = 0f
+      var maxOffset = 0f
       var visibleSamples = 0
       var variation = 0f
-      var previous = MistRotation.IDENTITY
-      for (i in 0..((duration + 2f) / dt).toInt()) {
+      var previous = 0f
+      for (i in 0..((duration + 3f) / dt).toInt()) {
         val t = i * dt
         val stand = InfieEntrance.stand(t, false, anchor, viewer, kind)
         val entity = yawRotation(atan2(stand.faceX, stand.faceZ))
         val scale = SpatialHostConfig.INFIE_SCALE * InfieEntrance.scaleFactor(t, false, kind)
         val pivot = entity.rotate(Vec3(0f, 0.75f * scale, -0.025f * scale))
         motion.step(Vec3(stand.position.x + pivot.x, stand.position.y + pivot.y, stand.position.z + pivot.z), dt, mistFrame(), false)
-        val q = packedMist(motion.rotations(entity.inverse()))
-        if (i % 45 == 0) {
-          println("mist_sample|${kind.name}|$t|${stand.position.x},${stand.position.y},${stand.position.z}|${stand.faceX},${stand.faceZ}|$scale|${motion.rotations(entity.inverse()).joinToString(",")}")
-        }
-        val angle = mistAngle(q)
-        assertTrue(angle.isFinite() && angle <= InfieMistMotion.MAX_TILT_RAD + 1e-5f)
-        maxAngle = maxOf(maxAngle, angle)
-        if (angle > 0.25f) visibleSamples++
-        variation += abs(q.x - previous.x) + abs(q.z - previous.z)
-        previous = q
+        val path = motion.translations(entity.inverse())
+        assertTrue(path.all { it.isFinite() })
+        val displacement = abs(path[48]) + abs(path[50])
+        maxOffset = maxOf(maxOffset, displacement)
+        if (displacement > 0.35f) visibleSamples++
+        variation += abs(path[48] - previous)
+        previous = path[48]
       }
-      assertTrue("$kind must visibly move actual wisp nodes", maxAngle > 0.45f && visibleSamples > 100)
+      assertTrue("$kind must visibly move the plume", maxOffset > 0.75f && visibleSamples > 100)
       assertTrue("$kind real trajectory must vary the response", variation > 1f)
       assertTrue("$kind settles to original Idle", motion.isAtRest)
     }
@@ -1739,12 +1926,15 @@ class SpatialHostLogicTest {
   }
 
   @Test
-  fun centeredFlatControlBarPoseTiltNonOverlapAndRecenterHoldAcrossHeadings() {
-    // Visibility truth table: Sign-In and Entrance hide controls; Lesson and Home show them.
+  fun centeredCylindricalControlBarPoseTiltNonOverlapAndRecenterHoldAcrossHeadings() {
+    // Visibility truth table: Sign-In and Entrance hide controls; Lesson, Home, and Project keep controls visible.
     assertFalse(HostLayout.SIGN_IN.showsControls)
     assertFalse(HostLayout.ENTRANCE.showsControls)
     assertTrue(HostLayout.LESSON.showsControls)
     assertTrue(HostLayout.HOME.showsControls)
+    assertTrue(HostLayout.PROJECT.showsControls)
+    assertEquals(0.80f, SpatialHostConfig.CONTROLS_WIDTH_M, 1e-5f)
+    assertEquals(63.662f, SpatialHostConfig.controlsFovDegrees, 0.001f)
 
     val headings = listOf(
       Vec3(0f, 0f, 1f),
@@ -1772,8 +1962,7 @@ class SpatialHostLogicTest {
       val eyeToCenter = kotlin.math.sqrt(toCenterX * toCenterX + toCenterY * toCenterY + toCenterZ * toCenterZ)
       assertTrue("eye-to-bar reach $eyeToCenter should be in comfortable 0.50..0.65 m", eyeToCenter in 0.50f..0.65f)
 
-      // 2. Flat bar pitched upward toward the viewer: the surface center is the entity origin,
-      // the corners are coplanar, and the front faces the viewer so pokes and rays land on it.
+      // 2. The center stays at the same reach while the tips wrap toward the viewer.
       assertEquals(sin(SpatialHostConfig.CONTROLS_PITCH_RAD), controls.frontDir.y, 1e-4f)
       assertVec(controls.surfaceCenter, controls.surfacePoint(0.5f, 0.5f))
       val toViewerX = viewer.x - controls.surfaceCenter.x
@@ -1786,14 +1975,14 @@ class SpatialHostLogicTest {
         val depth = (p.x - controls.surfaceCenter.x) * controls.frontDir.x +
           (p.y - controls.surfaceCenter.y) * controls.frontDir.y +
           (p.z - controls.surfaceCenter.z) * controls.frontDir.z
-        assertEquals("corner $corner must lie on the flat panel plane", 0f, depth, 1e-4f)
+        assertEquals("corner $corner depth along normal", 0.10828f, depth, 0.0002f)
       }
       val leftMid = controls.surfacePoint(0f, 0.5f)
       val rightMid = controls.surfacePoint(1f, 0.5f)
       val span = kotlin.math.sqrt(
         (rightMid.x - leftMid.x) * (rightMid.x - leftMid.x) + (rightMid.z - leftMid.z) * (rightMid.z - leftMid.z),
       )
-      assertEquals(SpatialHostConfig.CONTROLS_WIDTH_M, span, 1e-4f)
+      assertEquals(0.7595f, span, 0.0005f)
 
       // 3. Exhaustive 3D & eye-line angular clearance across every point on the bar
       // vs Infie (-15 deg) and Messages (+18 deg, 0.46 m tall).
@@ -1823,8 +2012,8 @@ class SpatialHostLogicTest {
           // Clear of Messages in radial depth AND eye-line elevation angle.
           val radial = YawFollower.horizontalLength(p.x - viewer.x, p.z - viewer.z)
           assertTrue(
-            "controls point ($u,$iv) radial=$radial must stay >= 12 cm in front of Messages arc",
-            radial <= SpatialHostConfig.WORKSPACE_DISTANCE_M - 0.12f,
+            "controls point ($u,$iv) radial=$radial must stay >= 10 cm in front of Messages arc",
+            radial <= SpatialHostConfig.WORKSPACE_DISTANCE_M - 0.10f,
           )
           val elevRad = atan2(p.y - viewer.y, radial)
           val gapDeg = (messagesBottomElevRad - elevRad) * 180f / PI.toFloat()
@@ -1833,6 +2022,12 @@ class SpatialHostLogicTest {
             gapDeg >= 3.0f,
           )
         }
+      }
+
+      assertEquals(controls.radius, dist3(controls.axis, controls.surfaceCenter), 1e-5f)
+      for (i in 0..40) for (j in 0..8) {
+        val hit = controls.surfacePoint(i / 40f, j / 8f)
+        assertEquals(0f, controls.radialErrorMeters(hit), 1e-5f)
       }
     }
   }
@@ -1895,6 +2090,867 @@ class SpatialHostLogicTest {
     assertEquals(SpatialHostConfig.INFIE_BOB_AMPLITUDE_M, peak, 1e-5f)
   }
 
+  @Test
+  fun depthProtocolAndHomeDepthLayoutSeparateChatLeftProjectsRightAndInfieHighCenter() {
+    assertEquals(
+      PanelCommand.OpenProject("pet"),
+      PanelProtocol.parseCommand("""{"version":1,"type":"depth.openProject","projectId":"pet"}"""),
+    )
+    assertEquals(
+      PanelCommand.OpenProject("nothotdog"),
+      PanelProtocol.parseCommand("""{"version":1,"type":"depth.openProject","projectId":"nothotdog"}"""),
+    )
+    assertEquals(
+      PanelCommand.ReturnHome,
+      PanelProtocol.parseCommand("""{"version":1,"type":"depth.home"}"""),
+    )
+    for (bad in listOf(
+      """{"version":1,"type":"depth.openProject","projectId":"other"}""",
+      """{"version":1,"type":"depth.openProject"}""",
+      """{"version":1,"type":"depth.openProject","projectId":"pet","extra":1}""",
+      """{"version":1,"type":"depth.home","projectId":"pet"}""",
+    )) {
+      assertNull("must reject $bad", PanelProtocol.parseCommand(bad))
+    }
+
+    // Actual +Z-forward viewer coordinates (Meta Spatial SDK left-handed frame: +Z ahead, +X right, -X left).
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, SpatialHostConfig.WORKSPACE_DISTANCE_M), HorizontalDir(0f, -1f))
+    val viewer = StageLayout.nominalViewer(anchor)
+    val homeMsg = StageLayout.homeMessages(anchor)
+    val homePrj = StageLayout.homeProjects(anchor)
+    val homeInfie = StageLayout.homeInfie(anchor)
+    val controls = StageLayout.controls(anchor)
+
+    // Chat sits viewer-left (-X), Projects sit viewer-right (+X), Infie sits centered and strictly above both side panels.
+    assertTrue("chat must sit on viewer-left (-X), was ${homeMsg.position.x}", homeMsg.position.x < -0.25f)
+    assertTrue("projects must sit on viewer-right (+X), was ${homePrj.position.x}", homePrj.position.x > 0.25f)
+    assertEquals("Infie must be centered horizontally", 0f, homeInfie.position.x, 1e-4f)
+
+    // Verified across rotated viewer headings in the SDK's left-handed frame (actual viewer-right = up x ahead = (ahead.z, -ahead.x)).
+    for (ahead in listOf(
+      HorizontalDir(0f, 1f),
+      HorizontalDir(1f, 0f),
+      HorizontalDir(0f, -1f),
+      HorizontalDir(-1f, 0f),
+    )) {
+      val front = HorizontalDir(-ahead.x, -ahead.z)
+      val rotatedAnchor = PanelPlacement(
+        Vec3(ahead.x * SpatialHostConfig.WORKSPACE_DISTANCE_M, 1.31f, ahead.z * SpatialHostConfig.WORKSPACE_DISTANCE_M),
+        front,
+      )
+      val sdkRight = HorizontalDir(ahead.z, -ahead.x)
+      val msgPos = StageLayout.homeMessages(rotatedAnchor).position
+      val prjPos = StageLayout.homeProjects(rotatedAnchor).position
+      val msgDot = msgPos.x * sdkRight.x + msgPos.z * sdkRight.z
+      val prjDot = prjPos.x * sdkRight.x + prjPos.z * sdkRight.z
+      assertTrue("chat must stay viewer-left for ahead=$ahead (dot=$msgDot)", msgDot < -0.25f)
+      assertTrue("projects must stay viewer-right for ahead=$ahead (dot=$prjDot)", prjDot > 0.25f)
+    }
+
+    // Lesson-to-Home chat glide stays on the same side (+18 deg -> +26 deg, shorter 8 deg outward glide).
+    val lessonMsg = StageLayout.messages(anchor)
+    val midGlide = StageLayout.lerpSlot(
+      anchor,
+      SpatialHostConfig.MESSAGES_YAW_RAD,
+      SpatialHostConfig.HOME_MESSAGES_YAW_RAD,
+      0.5f,
+    )
+    assertTrue(lessonMsg.position.x < -0.15f && midGlide.position.x < lessonMsg.position.x && homeMsg.position.x < midGlide.position.x)
+
+    // Angular gap between left chat inner edge and right projects inner edge is positive.
+    val msgHalfYaw = atan2(SpatialHostConfig.MESSAGES_WIDTH_M / 2f, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+    val prjHalfYaw = atan2(SpatialHostConfig.PROJECTS_WIDTH_M / 2f, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+    val centerGapDeg = ((SpatialHostConfig.HOME_MESSAGES_YAW_RAD - msgHalfYaw) -
+      (SpatialHostConfig.HOME_PROJECTS_YAW_RAD + prjHalfYaw)) * 180f / PI.toFloat()
+    assertTrue("center gap between chat and projects ($centerGapDeg deg) must be >= 4 deg", centerGapDeg >= 4f)
+
+    // Infie's lowest point stays above the tops of both 0.46 m side panels.
+    val infieBottomY = homeInfie.position.y - 1.717f * SpatialHostConfig.INFIE_SCALE
+    val panelTopY = anchor.position.y + SpatialHostConfig.PROJECTS_HEIGHT_M * 0.5f
+    assertTrue("Infie bottom $infieBottomY must clear side panel tops $panelTopY", infieBottomY > panelTopY)
+
+    // Control Panel stays below Home panels with comfortable eye-line angular clearance.
+    val panelBottomY = anchor.position.y - SpatialHostConfig.PROJECTS_HEIGHT_M * 0.5f
+    val panelBottomElev = atan2(panelBottomY - viewer.y, SpatialHostConfig.WORKSPACE_DISTANCE_M)
+    val ctrlTop = controls.surfacePoint(0.5f, 1f)
+    val ctrlTopRadial = YawFollower.horizontalLength(ctrlTop.x - viewer.x, ctrlTop.z - viewer.z)
+    val ctrlTopElev = atan2(ctrlTop.y - viewer.y, ctrlTopRadial)
+    assertTrue("controls must stay >= 3 deg below Home panels", (panelBottomElev - ctrlTopElev) * 180f / PI.toFloat() >= 3f)
+  }
+
+  private fun minPanelToControlsClearanceM(
+    panel: PanelPlacement,
+    widthM: Float,
+    heightM: Float,
+    controls: TiltedPanelPlacement,
+  ): Float {
+    val panelRight = StageLayout.viewerRight(panel.forwardToViewer)
+    var minDist = Float.MAX_VALUE
+    for (iu in 0..8) {
+      val pxOff = (iu / 8f - 0.5f) * widthM
+      for (iv in 0..4) {
+        val pyOff = (iv / 4f - 0.5f) * heightM
+        val pPt = Vec3(
+          panel.position.x + panelRight.x * pxOff,
+          panel.position.y + pyOff,
+          panel.position.z + panelRight.z * pxOff,
+        )
+        for (cu in 0..10) {
+          for (cv in listOf(0f, 0.5f, 1f)) {
+            val cPt = controls.surfacePoint(cu / 10f, cv)
+            minDist = minOf(minDist, dist3(pPt, cPt))
+          }
+        }
+      }
+    }
+    return minDist
+  }
+
+  @Test
+  fun depthNavigatorHandlesMotionPassBehindCalmFadeDuplicatesPauseAndRecenter() {
+    // Actual +Z-forward viewer coordinates (viewer at origin looking +Z; -X is viewer-left, +X is viewer-right).
+    val anchor = PanelPlacement(Vec3(0f, 1.31f, SpatialHostConfig.WORKSPACE_DISTANCE_M), HorizontalDir(0f, -1f))
+    val viewer = StageLayout.nominalViewer(anchor)
+    val ahead = HorizontalDir(-anchor.forwardToViewer.x, -anchor.forwardToViewer.z)
+    val expectedControls = StageLayout.controls(anchor)
+    val restMsg = StageLayout.homeMessages(anchor)
+    val restPrj = StageLayout.homeProjects(anchor)
+
+    // 1. Motion mode: Home elements pass behind viewer while Project card approaches from distance,
+    // and the 0.80 m control bar remains completely stationary and clear throughout.
+    val nav = DepthNavigator()
+    assertEquals(HostLayout.HOME, HostLayout.of(SessionStage.READY, lessonMode = false, depth = nav.depth))
+    assertFalse(nav.openProject("invalid", reducedMotion = false))
+    assertTrue(nav.openProject("pet", reducedMotion = false))
+    assertEquals(DepthMode.PROJECT, nav.depth)
+    assertEquals("pet", nav.projectId)
+    assertTrue(nav.active)
+    assertFalse(nav.calm)
+    // Duplicate inputs during active transition are rejected.
+    assertFalse(nav.openProject("nothotdog", reducedMotion = false))
+    assertFalse(nav.returnHome(reducedMotion = false))
+
+    val startFrame = nav.frame(anchor, viewer)!!
+    assertTrue(startFrame.homeVisible)
+    assertFalse(startFrame.projectVisible)
+    assertEquals(1f, startFrame.infieOpacity, 1e-4f)
+    assertEquals(expectedControls, startFrame.controlsPlacement)
+
+    // Advance 0.30 s: Home panels spread outward (-X for chat, +X for projects) and move backward past viewer.
+    assertFalse(nav.tick(0.1f))
+    assertFalse(nav.tick(0.1f))
+    assertFalse(nav.tick(0.1f))
+    val midFrame = nav.frame(anchor, viewer)!!
+    assertTrue(midFrame.homeVisible)
+    assertTrue(midFrame.projectVisible)
+    assertTrue(midFrame.infieOpacity in 0.05f..0.95f)
+    assertEquals(expectedControls, midFrame.controlsPlacement)
+    assertTrue(
+      "Home chat must spread outward to viewer-left (-X): ${midFrame.messagesPlacement.position.x} vs ${restMsg.position.x}",
+      midFrame.messagesPlacement.position.x < restMsg.position.x - 0.05f,
+    )
+    assertTrue(
+      "Home projects must spread outward to viewer-right (+X): ${midFrame.projectsPlacement.position.x} vs ${restPrj.position.x}",
+      midFrame.projectsPlacement.position.x > restPrj.position.x + 0.05f,
+    )
+    val homeMsgAhead = (restMsg.position.x - viewer.x) * ahead.x + (restMsg.position.z - viewer.z) * ahead.z
+    val midMsgAhead = (midFrame.messagesPlacement.position.x - viewer.x) * ahead.x +
+      (midFrame.messagesPlacement.position.z - viewer.z) * ahead.z
+    assertTrue("Home chat must move backward past viewer", midMsgAhead < homeMsgAhead - 0.5f)
+    val midCardDist = (midFrame.projectPlacement.position.x - viewer.x) * ahead.x +
+      (midFrame.projectPlacement.position.z - viewer.z) * ahead.z
+    assertTrue("Project card must approach from beyond workspace distance ($midCardDist)", midCardDist > SpatialHostConfig.WORKSPACE_DISTANCE_M + 0.5f)
+
+    // Sample Motion Home -> Project at 90 Hz: controls stay stationary and passing Home panels keep >= 5 cm clearance.
+    val leaveSampler = DepthNavigator()
+    assertTrue(leaveSampler.openProject("pet", reducedMotion = false))
+    var minLeaveClearance = Float.MAX_VALUE
+    var maxLeaveTick = 0
+    while (leaveSampler.active) {
+      val f = leaveSampler.frame(anchor, viewer)!!
+      assertEquals(expectedControls, f.controlsPlacement)
+      if (f.homeVisible) {
+        minLeaveClearance = minOf(
+          minLeaveClearance,
+          minPanelToControlsClearanceM(f.messagesPlacement, SpatialHostConfig.MESSAGES_WIDTH_M, SpatialHostConfig.MESSAGES_HEIGHT_M, f.controlsPlacement),
+          minPanelToControlsClearanceM(f.projectsPlacement, SpatialHostConfig.PROJECTS_WIDTH_M, SpatialHostConfig.PROJECTS_HEIGHT_M, f.controlsPlacement),
+        )
+      }
+      leaveSampler.tick(1f / 90f)
+      assertTrue(++maxLeaveTick < 300)
+    }
+    assertTrue("Home -> Project passing panels clearance $minLeaveClearance m must be >= 0.05 m", minLeaveClearance >= 0.05f)
+
+    // Pause (dt = 0) freezes transition time; recentering mid-transition aligns frame to new heading.
+    val elapsedBeforePause = nav.elapsedSeconds
+    assertFalse(nav.tick(0f))
+    assertEquals(elapsedBeforePause, nav.elapsedSeconds, 0f)
+    val turnedAnchor = PanelPlacement(Vec3(2f, 1.31f, -1f), HorizontalDir(-1f, 0f))
+    val turnedViewer = StageLayout.nominalViewer(turnedAnchor)
+    val turnedFrame = nav.frame(turnedAnchor, turnedViewer)!!
+    val turnedAhead = HorizontalDir(-turnedAnchor.forwardToViewer.x, -turnedAnchor.forwardToViewer.z)
+    val turnedCardAhead = (turnedFrame.projectPlacement.position.x - turnedViewer.x) * turnedAhead.x +
+      (turnedFrame.projectPlacement.position.z - turnedViewer.z) * turnedAhead.z
+    assertEquals(midCardDist, turnedCardAhead, 1e-3f)
+    assertEquals(StageLayout.controls(turnedAnchor), turnedFrame.controlsPlacement)
+
+    // Finish motion transition: settles cleanly at Project depth with projectId preserved.
+    var settled = false
+    repeat(20) { if (nav.tick(0.05f)) settled = true }
+    assertTrue(settled)
+    assertFalse(nav.active)
+    assertEquals("pet", nav.projectId)
+    assertEquals(HostLayout.PROJECT, HostLayout.of(SessionStage.READY, lessonMode = false, depth = nav.depth))
+    assertTrue(HostLayout.PROJECT.showsControls)
+    // Project-to-Project is strictly protected while in Project depth.
+    assertFalse(nav.openProject("pet", reducedMotion = false))
+    assertFalse(nav.openProject("nothotdog", reducedMotion = false))
+    assertEquals("pet", nav.projectId)
+    assertFalse(nav.active)
+
+    // Sample Motion Project -> Home return at 90 Hz: outward spread mirrors side signs, controls stay stationary, clearance >= 5 cm.
+    assertTrue(nav.returnHome(reducedMotion = false))
+    var minReturnClearance = Float.MAX_VALUE
+    var checkedMidReturn = false
+    var maxReturnTick = 0
+    while (nav.active) {
+      val f = nav.frame(anchor, viewer)!!
+      assertEquals(expectedControls, f.controlsPlacement)
+      if (f.homeVisible) {
+        if (!checkedMidReturn && nav.elapsedSeconds >= 0.25f) {
+          checkedMidReturn = true
+          assertTrue(
+            "Returning chat must stay outward viewer-left (-X): ${f.messagesPlacement.position.x} vs ${restMsg.position.x}",
+            f.messagesPlacement.position.x < restMsg.position.x - 0.05f,
+          )
+          assertTrue(
+            "Returning projects must stay outward viewer-right (+X): ${f.projectsPlacement.position.x} vs ${restPrj.position.x}",
+            f.projectsPlacement.position.x > restPrj.position.x + 0.05f,
+          )
+        }
+        minReturnClearance = minOf(
+          minReturnClearance,
+          minPanelToControlsClearanceM(f.messagesPlacement, SpatialHostConfig.MESSAGES_WIDTH_M, SpatialHostConfig.MESSAGES_HEIGHT_M, f.controlsPlacement),
+          minPanelToControlsClearanceM(f.projectsPlacement, SpatialHostConfig.PROJECTS_WIDTH_M, SpatialHostConfig.PROJECTS_HEIGHT_M, f.controlsPlacement),
+        )
+      }
+      nav.tick(1f / 90f)
+      assertTrue(++maxReturnTick < 300)
+    }
+    assertTrue(checkedMidReturn)
+    assertTrue("Project -> Home returning panels clearance $minReturnClearance m must be >= 0.05 m", minReturnClearance >= 0.05f)
+    assertFalse(nav.active)
+    assertEquals(DepthMode.HOME, nav.depth)
+
+    // 2. Calm mode: simple fade with ZERO 3D translation and stationary controls.
+    assertTrue(nav.openProject("nothotdog", reducedMotion = true))
+    assertTrue(nav.calm)
+    assertEquals("nothotdog", nav.projectId)
+    val calmEarly = nav.frame(anchor, viewer)!!
+    assertVec(StageLayout.homeMessages(anchor).position, calmEarly.messagesPlacement.position)
+    assertVec(StageLayout.homeProjects(anchor).position, calmEarly.projectsPlacement.position)
+    assertVec(StageLayout.projectCard(anchor).position, calmEarly.projectPlacement.position)
+    assertEquals(expectedControls, calmEarly.controlsPlacement)
+    assertTrue(calmEarly.homeVisible)
+    assertFalse(calmEarly.projectVisible)
+    nav.tick(0.1f)
+    nav.tick(0.1f)
+    val calmLate = nav.frame(anchor, viewer)!!
+    assertFalse(calmLate.homeVisible)
+    assertTrue(calmLate.projectVisible)
+    assertEquals(expectedControls, calmLate.controlsPlacement)
+    assertVec(StageLayout.projectCard(anchor).position, calmLate.projectPlacement.position)
+    assertTrue(nav.tick(0.1f) || nav.tick(0.1f))
+    assertFalse(nav.active)
+    assertEquals("nothotdog", nav.projectId)
+    assertFalse(nav.openProject("pet", reducedMotion = true))
+
+    assertTrue(nav.returnHome(reducedMotion = true))
+    assertTrue(nav.calm)
+    while (nav.active) {
+      assertEquals(expectedControls, nav.frame(anchor, viewer)!!.controlsPlacement)
+      nav.tick(0.05f)
+    }
+    assertFalse(nav.active)
+    assertEquals(DepthMode.HOME, nav.depth)
+  }
+
+  @Test
+  fun rightHandPinchButtonAClicksFloatingPanelsWhileControllerARemainsLessonContinueOnly() {
+    val arbiter = PanelInputArbiterLogic()
+    val mainHandle = 100L
+    val controlsHandle = 200L
+    val projectsHandle = 300L
+    val buttonA = 1
+    val triggerR = 32
+    val clickMask = buttonA or 4 or 16 or triggerR
+    val handMask = 16 or triggerR
+
+    arbiter.registerPanel(mainHandle, visible = true, allowControllerButtonA = true)
+    arbiter.registerPanel(controlsHandle, visible = true, allowControllerButtonA = false)
+    arbiter.registerPanel(projectsHandle, visible = true, allowControllerButtonA = false)
+
+    // Physical controller A press on floating CONTROLS must NOT click UI (reserved for Meet Infie Continue).
+    val ctrlPressControls = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 10L,
+      sourceKind = InputSourceKind.CONTROLLER,
+      changedButtons = buttonA,
+      buttonState = buttonA,
+      hardwareButtonState = buttonA,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 100L,
+    )
+    assertTrue(ctrlPressControls.allow)
+    assertTrue(ctrlPressControls.suppressedControllerButtonA)
+    assertEquals(0, ctrlPressControls.changedButtons)
+    assertEquals(0, ctrlPressControls.buttonState)
+
+    // Physical controller A on MAIN sign-in card remains allowed.
+    val ctrlPressMain = arbiter.evaluateDispatch(
+      receiverPanelHandle = mainHandle,
+      hitPanelHandle = mainHandle,
+      sourceId = 10L,
+      sourceKind = InputSourceKind.CONTROLLER,
+      changedButtons = buttonA,
+      buttonState = buttonA,
+      hardwareButtonState = buttonA,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 110L,
+    )
+    assertTrue(ctrlPressMain.allow)
+    assertFalse(ctrlPressMain.suppressedControllerButtonA)
+    assertEquals(buttonA, ctrlPressMain.changedButtons)
+    assertEquals(buttonA, ctrlPressMain.buttonState)
+
+    // Physical controller TriggerR still clicks floating panels normally.
+    val ctrlTriggerProjects = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 10L,
+      sourceKind = InputSourceKind.CONTROLLER,
+      changedButtons = triggerR,
+      buttonState = triggerR,
+      hardwareButtonState = triggerR,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 120L,
+    )
+    assertTrue(ctrlTriggerProjects.allow)
+    assertEquals(triggerR, ctrlTriggerProjects.buttonState)
+
+    // Right-hand index pinch (HandsHSR maps aim pinch -> ButtonA) clicks CONTROLS and PROJECTS.
+    val handPinchControls = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = buttonA,
+      buttonState = buttonA,
+      hardwareButtonState = buttonA,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 200L,
+    )
+    assertTrue(handPinchControls.allow)
+    assertFalse(handPinchControls.suppressedControllerButtonA)
+    assertEquals(buttonA, handPinchControls.changedButtons)
+    assertEquals(buttonA, handPinchControls.buttonState)
+  }
+
+  @Test
+  fun stuckIsdkSelectCountPhantomTriggerRedirectsHoverCleanlyAndPreservesDirectPoke() {
+    val arbiter = PanelInputArbiterLogic()
+    val projectsHandle = 300L
+    val controlsHandle = 200L
+    val buttonA = 1
+    val triggerR = 32
+    val clickMask = buttonA or 4 or 16 or triggerR
+    val handMask = 16 or triggerR
+
+    arbiter.registerPanel(projectsHandle, visible = true, allowControllerButtonA = false)
+    arbiter.registerPanel(controlsHandle, visible = true, allowControllerButtonA = false)
+
+    // 1. Right hand pinches PROJECTS with ButtonA, then releases (Cancel / Unselect).
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_HOVER)
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_SELECT)
+    arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = buttonA,
+      buttonState = buttonA,
+      hardwareButtonState = buttonA,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 100L,
+    )
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_CANCEL)
+
+    // 2. ISDK selectCount leaked: Scene.onInput routes CONTROLS hit to PROJECTS with phantom ButtonTriggerR.
+    val redirect = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 114L,
+    )
+    assertFalse(redirect.allow)
+    assertTrue(redirect.phantomTriggerCleared)
+    assertEquals(controlsHandle, redirect.forwardHoverToPanelHandle)
+
+    // 3. Direct near-field hand poke on CONTROLS (Select with hardwareButtonState == 0)
+    //    recovers ACTION_DOWN even if IsdkSystem emitted changedButtons == 0!
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_HOVER, triggerR)
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_SELECT, triggerR)
+    val pokeHeld = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 150L,
+    )
+    assertTrue(pokeHeld.allow)
+    assertFalse(pokeHeld.phantomTriggerCleared)
+    assertTrue(pokeHeld.synthesizedPokeTransition)
+    assertEquals(triggerR, pokeHeld.changedButtons)
+    assertEquals(triggerR, pokeHeld.buttonState)
+
+    // 4. On Unselect, even with IsdkSystem selectCount >= 1 (changedButtons == 0, buttonState == triggerR),
+    //    synthesizes a clean ACTION_UP (changedButtons == triggerR, buttonState == 0) instead of stopInput.
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_UNSELECT, triggerR)
+    val synthesizedRelease = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 162L,
+    )
+    assertTrue(synthesizedRelease.allow)
+    assertTrue(synthesizedRelease.synthesizedPokeTransition)
+    assertFalse(synthesizedRelease.stopCurrentSourceBeforeDispatch)
+    assertEquals(triggerR, synthesizedRelease.changedButtons)
+    assertEquals(0, synthesizedRelease.buttonState)
+
+    // 5. Subsequent post-release hover with phantom triggerR is stripped cleanly to hover (0, 0).
+    val postReleasePhantom = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 174L,
+    )
+    assertTrue(postReleasePhantom.allow)
+    assertTrue(postReleasePhantom.phantomTriggerCleared)
+    assertFalse(postReleasePhantom.stopCurrentSourceBeforeDispatch)
+    assertEquals(0, postReleasePhantom.changedButtons)
+    assertEquals(0, postReleasePhantom.buttonState)
+  }
+
+  @Test
+  fun directPokeRecoversAfterCancelAndInactivityAcrossBothHandsAndPanels() {
+    val arbiter = PanelInputArbiterLogic()
+    val controlsHandle = 200L
+    val projectsHandle = 300L
+    val projectHandle = 400L
+    val buttonA = 1
+    val buttonX = 4
+    val triggerL = 16
+    val triggerR = 32
+    val clickMask = buttonA or buttonX or triggerL or triggerR
+    val handMask = triggerL or triggerR
+
+    arbiter.registerPanel(controlsHandle, visible = true, allowControllerButtonA = false)
+    arbiter.registerPanel(projectsHandle, visible = true, allowControllerButtonA = false)
+    arbiter.registerPanel(projectHandle, visible = false, allowControllerButtonA = false)
+
+    // Reproduce 22:18:52.938–22:18:55.108: both hands poke CONTROLS, both Cancel, both go inactive.
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_SELECT, triggerR)
+    arbiter.evaluateDispatch(controlsHandle, controlsHandle, 509L, InputSourceKind.HAND, triggerR, triggerR, 0, clickMask, buttonA, handMask, 100L)
+    arbiter.onPointerEvent(controlsHandle, 508L, PanelInputArbiterLogic.POINTER_SELECT, triggerL)
+    arbiter.evaluateDispatch(controlsHandle, controlsHandle, 508L, InputSourceKind.HAND, triggerL, triggerL, 0, clickMask, buttonA, handMask, 150L)
+    val cancelR = arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_CANCEL, triggerR)
+    val cancelL = arbiter.onPointerEvent(controlsHandle, 508L, PanelInputArbiterLogic.POINTER_CANCEL, triggerL)
+    assertTrue(cancelR.clearSceneFocusIfNoOtherSelect)
+    assertEquals(508L, cancelL.cancelSourceId)
+    assertEquals(0, arbiter.activeSelectCount(508L))
+    assertEquals(0, arbiter.activeSelectCount(509L))
+    arbiter.onSourceInactive(508L)
+    arbiter.onSourceInactive(509L)
+
+    // Reproduce 22:19:17–22:19:21: IsdkSystem selectCount leaked >= 1 for 508/509, and lastFocused is PROJECTS.
+    // Left hand (508) direct poke Select (pointerType=5) hits CONTROLS while Scene routes to PROJECTS with (0, triggerL).
+    arbiter.onPointerEvent(controlsHandle, 508L, PanelInputArbiterLogic.POINTER_HOVER, triggerL)
+    arbiter.onPointerEvent(controlsHandle, 508L, PanelInputArbiterLogic.POINTER_SELECT, triggerL)
+    val misroutedPoke = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 508L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerL,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 500L,
+    )
+    assertFalse(misroutedPoke.allow)
+    assertEquals(controlsHandle, misroutedPoke.forwardHoverToPanelHandle)
+
+    // Forwarded (or fallback-flushed) dispatch to CONTROLS recovers fresh ACTION_DOWN with triggerL.
+    val controlsDownL = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 508L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = 0,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 501L,
+    )
+    assertTrue(controlsDownL.allow)
+    assertTrue(controlsDownL.synthesizedPokeTransition)
+    assertEquals(triggerL, controlsDownL.changedButtons)
+    assertEquals(triggerL, controlsDownL.buttonState)
+
+    // Mid-poke Move preserves held triggerL, and Unselect recovers clean ACTION_UP (changedButtons=triggerL, buttonState=0).
+    val controlsMoveL = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 508L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = 0,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 515L,
+    )
+    assertTrue(controlsMoveL.allow)
+    assertFalse(controlsMoveL.synthesizedPokeTransition)
+    assertEquals(0, controlsMoveL.changedButtons)
+    assertEquals(triggerL, controlsMoveL.buttonState)
+
+    arbiter.onPointerEvent(controlsHandle, 508L, PanelInputArbiterLogic.POINTER_UNSELECT, triggerL)
+    val controlsUpL = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 508L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerL,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 560L,
+    )
+    assertTrue(controlsUpL.allow)
+    assertTrue(controlsUpL.synthesizedPokeTransition)
+    assertEquals(triggerL, controlsUpL.changedButtons)
+    assertEquals(0, controlsUpL.buttonState)
+
+    // Right hand (509) direct poke Select (pointerType=6) succeeds immediately even while 508 still hovers CONTROLS!
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_HOVER, triggerR)
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_SELECT, triggerR)
+    val controlsDownR = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 580L,
+    )
+    assertTrue(controlsDownR.allow)
+    assertTrue(controlsDownR.synthesizedPokeTransition)
+    assertEquals(508L, controlsDownR.releasePreviousSourceId)
+    assertTrue(controlsDownR.resetDelegateBeforeDispatch)
+    assertEquals(triggerR, controlsDownR.changedButtons)
+    assertEquals(triggerR, controlsDownR.buttonState)
+
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_UNSELECT, triggerR)
+    val controlsUpR = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 630L,
+    )
+    assertTrue(controlsUpR.allow)
+    assertEquals(triggerR, controlsUpR.changedButtons)
+    assertEquals(0, controlsUpR.buttonState)
+
+    // Pinches (22:19:22–29) remain intact for both hands without synthetic trigger overrides.
+    val pinchR = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = buttonA,
+      buttonState = buttonA,
+      hardwareButtonState = buttonA,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 700L,
+    )
+    assertTrue(pinchR.allow)
+    assertFalse(pinchR.synthesizedPokeTransition)
+    assertEquals(buttonA, pinchR.changedButtons)
+    assertEquals(buttonA, pinchR.buttonState)
+
+    val pinchL = arbiter.evaluateDispatch(
+      receiverPanelHandle = controlsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 508L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = buttonX,
+      buttonState = buttonX,
+      hardwareButtonState = buttonX,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 720L,
+    )
+    assertTrue(pinchL.allow)
+    assertFalse(pinchL.synthesizedPokeTransition)
+    assertEquals(buttonX, pinchL.changedButtons)
+    assertEquals(buttonX, pinchL.buttonState)
+  }
+
+  @Test
+  fun crossPanelDragWithActiveSelectPreservesCaptureWhileUnselectedPanelForwardsPoke() {
+    val arbiter = PanelInputArbiterLogic()
+    val projectsHandle = 300L
+    val controlsHandle = 200L
+    val buttonA = 1
+    val triggerR = 32
+    val clickMask = buttonA or 4 or 16 or triggerR
+    val handMask = 16 or triggerR
+
+    arbiter.registerPanel(projectsHandle, visible = true, allowControllerButtonA = false)
+    arbiter.registerPanel(controlsHandle, visible = true, allowControllerButtonA = false)
+
+    // 509 starts an active poke on PROJECTS and drags onto CONTROLS: PROJECTS retains drag capture.
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_SELECT, triggerR)
+    val startProjects = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = triggerR,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 100L,
+    )
+    assertTrue(startProjects.allow)
+
+    val dragAcrossControls = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 115L,
+    )
+    assertTrue(dragAcrossControls.allow)
+    assertNull(dragAcrossControls.forwardHoverToPanelHandle)
+
+    // Once PROJECTS unselects, a poke hitting CONTROLS redirects to CONTROLS cleanly.
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_UNSELECT, triggerR)
+    val releaseProjects = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = triggerR,
+      buttonState = 0,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 140L,
+    )
+    assertTrue(releaseProjects.allow)
+
+    arbiter.onPointerEvent(controlsHandle, 509L, PanelInputArbiterLogic.POINTER_SELECT, triggerR)
+    val redirectControls = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = controlsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = triggerR,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 200L,
+    )
+    assertFalse(redirectControls.allow)
+    assertEquals(controlsHandle, redirectControls.forwardHoverToPanelHandle)
+  }
+
+  @Test
+  fun projectsPanelReleasesLocksOnNavigationHideAndHandOrControllerHandoff() {
+    val arbiter = PanelInputArbiterLogic()
+    val projectsHandle = 300L
+    val buttonA = 1
+    val triggerR = 32
+    val clickMask = buttonA or 4 or 16 or triggerR
+    val handMask = 16 or triggerR
+
+    arbiter.registerPanel(projectsHandle, visible = true, allowControllerButtonA = false)
+
+    // Right hand (509) hovers and presses PROJECTS.
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_HOVER)
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_SELECT)
+    val rPress = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = buttonA,
+      buttonState = buttonA,
+      hardwareButtonState = buttonA,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 100L,
+    )
+    assertTrue(rPress.allow)
+
+    // While 509 actively holds/hovers, another hover within the jitter window does not steal focus.
+    val lHoverDuringLock = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 508L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = 0,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 110L,
+    )
+    assertFalse(lHoverDuringLock.allow)
+
+    // Navigating Home -> Project hides PROJECTS cleanly, releasing all locks and scene focus.
+    val hideEffect = arbiter.onPanelVisibilityChanged(projectsHandle, visible = false)
+    assertEquals(listOf(509L), hideEffect.releasedSourceIds)
+    assertEquals(listOf(509L), hideEffect.sourcesToClearSceneFocus)
+
+    // Returning to Home shows PROJECTS again; controller (or left hand) clicks immediately without stuck lock.
+    val showEffect = arbiter.onPanelVisibilityChanged(projectsHandle, visible = true)
+    assertTrue(showEffect.releasedSourceIds.isEmpty())
+
+    arbiter.onPointerEvent(projectsHandle, 11L, PanelInputArbiterLogic.POINTER_HOVER)
+    val ctrlHover = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 11L,
+      sourceKind = InputSourceKind.CONTROLLER,
+      changedButtons = 0,
+      buttonState = 0,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 300L,
+    )
+    assertTrue(ctrlHover.allow)
+
+    // Even if 509 hung without Unhover, a fresh press from left hand 508 or controller immediately claims PROJECTS.
+    arbiter.onPointerEvent(projectsHandle, 509L, PanelInputArbiterLogic.POINTER_HOVER)
+    arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 509L,
+      sourceKind = InputSourceKind.HAND,
+      changedButtons = 0,
+      buttonState = 0,
+      hardwareButtonState = 0,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 350L,
+    )
+    val ctrlClick = arbiter.evaluateDispatch(
+      receiverPanelHandle = projectsHandle,
+      hitPanelHandle = projectsHandle,
+      sourceId = 11L,
+      sourceKind = InputSourceKind.CONTROLLER,
+      changedButtons = triggerR,
+      buttonState = triggerR,
+      hardwareButtonState = triggerR,
+      clickButtonsMask = clickMask,
+      buttonABit = buttonA,
+      handTriggerMask = handMask,
+      nowMs = 360L,
+    )
+    assertTrue(ctrlClick.allow)
+    assertEquals(509L, ctrlClick.releasePreviousSourceId)
+    assertTrue(ctrlClick.resetDelegateBeforeDispatch)
+  }
+
   private fun assertVec(expected: Vec3, actual: Vec3) {
     assertEquals(expected.x, actual.x, 1e-4f)
     assertEquals(expected.y, actual.y, 1e-4f)
@@ -1918,5 +2974,93 @@ class SpatialHostLogicTest {
       if (state.stepId == "targeting") state.target()
       assertTrue(state.next())
     }
+  }
+
+  @Test
+  fun cylinderMatchesSdkFovAndMapsTheWholeArcLeftToRight() {
+    val anchor = PanelPlacementCalculator.computeFrontPose(Vec3(0f, 1.4f, 0f), Vec3(0f, 0f, 1f))!!
+    val panel = StageLayout.controls(anchor)
+    val shape = com.meta.spatial.toolkit.CylinderShapeOptions(
+      radius = panel.radius, width = panel.widthMeters, height = panel.heightMeters,
+    )
+    assertEquals(
+      SpatialHostConfig.controlsFovDegrees,
+      360f * shape.width / (2f * PI.toFloat() * shape.radius),
+      1e-4f,
+    )
+    val right = panel.surfacePoint(1f, 0.5f)
+    assertTrue(right.x > 0.37f)
+    assertTrue(panel.surfacePoint(0f, 0.5f).x < -0.37f)
+    assertEquals(panel.heightMeters, dist3(panel.surfacePoint(1f, 0f), panel.surfacePoint(1f, 1f)), 1e-5f)
+    val flatEnd = panel.surfaceCenter.copy(x = right.x)
+    assertTrue(panel.radialErrorMeters(flatEnd) > 0.08f)
+    var arc = 0f
+    for (i in 1..100) {
+      arc += dist3(panel.surfacePoint((i - 1) / 100f, 0.5f), panel.surfacePoint(i / 100f, 0.5f))
+    }
+    assertEquals(0.8f, arc, 1e-5f)
+  }
+
+  @Test
+  fun backdropFadesDuringTheEntranceOrbitAndReplaysWithoutAJump() {
+    val session = HostSession()
+    assertEquals(0f, session.backdropBrightness(false), 0f)
+    assertTrue(session.signIn("dev@i2.app", "password"))
+    assertEquals(0f, session.backdropBrightness(false), 0f)
+    assertEquals(1f, session.backdropBrightness(true), 0f)
+
+    fun reach(seconds: Float) {
+      while (!session.isReady() && seconds - session.entranceSeconds > 0.00001f) {
+        session.tick(seconds - session.entranceSeconds, reducedMotion = false, lessonSurfaceReady = true)
+      }
+    }
+    val orbitStart = InfieEntrance.orbitStart(EntranceKind.TUTORIAL)
+    val landing = InfieEntrance.landedAt(EntranceKind.TUTORIAL)
+    reach(orbitStart)
+    assertEquals(0f, session.backdropBrightness(false), 0.00001f)
+    reach((landing + orbitStart) * 0.5f)
+    assertEquals(0.5f, session.backdropBrightness(false), 0.00001f)
+    reach(landing)
+    assertEquals(1f, session.backdropBrightness(false), 0.00001f)
+    reach(InfieEntrance.duration(false) + 0.01f)
+    assertTrue(session.startReplayEntrance())
+    assertEquals(1f, session.backdropBrightness(false), 0f)
+    val replayOrbitStart = InfieEntrance.orbitStart(EntranceKind.REPLAY)
+    reach(replayOrbitStart * 0.5f)
+    assertEquals(0.5f, session.backdropBrightness(false), 0.00001f)
+    reach(replayOrbitStart)
+    assertEquals(0f, session.backdropBrightness(false), 0.00001f)
+    reach(InfieEntrance.landedAt(EntranceKind.REPLAY))
+    assertEquals(1f, session.backdropBrightness(false), 0.00001f)
+  }
+
+  @Test
+  fun eightSkyGlowsHaveDistinctSlowOrbitsAndFreezeUnderCalm() {
+    val glows = AmbientBackdrop.GLOWS
+    assertEquals(8, glows.size)
+    assertEquals(8, glows.map { abs(it.periodS) }.toSet().size)
+    assertEquals(8, glows.map { it.tiltRad to it.nodeRad }.toSet().size)
+    assertTrue(glows.any { it.periodS > 0f } && glows.any { it.periodS < 0f })
+    for (glow in glows) {
+      assertTrue(360f / abs(glow.periodS) <= 1f)
+      assertTrue(glow.radiusRad in 0.54f..0.76f)
+      assertEquals(1f, (1f - cos(glow.radiusRad)) * glow.inverseExtent, 1e-5f)
+      val peak = maxOf(glow.channel(16), glow.channel(8), glow.channel(0))
+      assertTrue(peak in 0.10f..0.17f)
+      val axis = Vec3(sin(glow.tiltRad) * sin(glow.nodeRad), cos(glow.tiltRad), sin(glow.tiltRad) * cos(glow.nodeRad))
+      for (i in 0..90) {
+        val t = i / 90f * abs(glow.periodS)
+        val p = glow.direction(t)
+        assertEquals(1f, p.x*p.x + p.y*p.y + p.z*p.z, 1e-5f)
+        assertEquals(0f, axis.x*p.x + axis.y*p.y + axis.z*p.z, 1e-5f)
+        assertTrue(dist3(p, glow.direction(t + 1f / 90f)) < 0.00021f)
+      }
+      assertVec(glow.direction(0f), glow.direction(abs(glow.periodS)))
+    }
+    // Reduced motion (Calm) holds the glows still; normal motion advances (with a clamped dt).
+    assertEquals(12f, AmbientBackdrop.advance(12f, 0.016f, reducedMotion = true), 0f)
+    assertEquals(12.016f, AmbientBackdrop.advance(12f, 0.016f, reducedMotion = false), 1e-5f)
+    assertEquals(12.1f, AmbientBackdrop.advance(12f, 3f, reducedMotion = false), 1e-5f)
+    assertEquals(12f, AmbientBackdrop.advance(12f, -1f, reducedMotion = false), 0f)
   }
 }

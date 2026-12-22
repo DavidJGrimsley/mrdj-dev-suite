@@ -42,7 +42,26 @@ export type ExperienceState = {
 
 export type Depth = "home" | "project" | "session";
 
-/** Typed for later depths. The live snapshot in this slice is home only. */
+/** Stable project IDs available in Quest Home Depth; mirrored by HomeProjects on the native host. */
+export const HOME_PROJECT_IDS = ["pet", "nothotdog"] as const;
+export type HomeProjectId = (typeof HOME_PROJECT_IDS)[number];
+
+export type DepthTransitionEndpoint = "home" | "project";
+
+/** Host-authoritative Home <-> Project transition state, synchronized across all surfaces. */
+export type DepthTransitionState = {
+  active: boolean;
+  from: DepthTransitionEndpoint;
+  to: DepthTransitionEndpoint;
+  calm: boolean;
+};
+
+/** Live snapshot depth context supported in Quest Home Depth. */
+export type LiveDepthContext =
+  | { depth: "home" }
+  | { depth: "project"; projectId: HomeProjectId };
+
+/** Typed for later depths. The live snapshot carries home or project. */
 export type DepthContext =
   | { depth: "home" }
   | { depth: "project"; projectId: string }
@@ -67,7 +86,9 @@ export type PanelMessage =
   | { version: 1; type: "onboarding.complete" }
   | { version: 1; type: "onboarding.skip" }
   | { version: 1; type: "onboarding.replay" }
-  | { version: 1; type: "prefs.reducedMotion"; value: MotionChoice };
+  | { version: 1; type: "prefs.reducedMotion"; value: MotionChoice }
+  | { version: 1; type: "depth.openProject"; projectId: HomeProjectId }
+  | { version: 1; type: "depth.home" };
 
 const BARE_MESSAGE_TYPES = [
   "panel.ready",
@@ -79,6 +100,7 @@ const BARE_MESSAGE_TYPES = [
   "onboarding.complete",
   "onboarding.skip",
   "onboarding.replay",
+  "depth.home",
 ] as const;
 type BareMessageType = (typeof BARE_MESSAGE_TYPES)[number];
 
@@ -99,7 +121,8 @@ export const HOST_INPUT_MAX_CHARS = 96;
 export type HostSnapshot = {
   version: 1;
   type: "state.snapshot";
-  context: { depth: "home" };
+  context: LiveDepthContext;
+  transition: DepthTransitionState;
   session: SessionState;
   experience: ExperienceState;
   messages: ChatMessage[];
@@ -116,6 +139,33 @@ function hasExactKeys(data: Record<string, unknown>, keys: readonly string[]): b
 
 export function isMeetInfieStepId(value: unknown): value is MeetInfieStepId {
   return typeof value === "string" && (MEET_INFIE_STEP_IDS as readonly string[]).includes(value);
+}
+
+export function isHomeProjectId(value: unknown): value is HomeProjectId {
+  return typeof value === "string" && (HOME_PROJECT_IDS as readonly string[]).includes(value);
+}
+
+function parseDepthContext(value: unknown): LiveDepthContext | null {
+  if (!isRecord(value)) return null;
+  if (value.depth === "home") {
+    return hasExactKeys(value, ["depth"]) ? { depth: "home" } : null;
+  }
+  if (value.depth === "project") {
+    if (!hasExactKeys(value, ["depth", "projectId"])) return null;
+    if (!isHomeProjectId(value.projectId)) return null;
+    return { depth: "project", projectId: value.projectId };
+  }
+  return null;
+}
+
+const TRANSITION_KEYS = ["active", "from", "to", "calm"] as const;
+
+function parseDepthTransition(value: unknown): DepthTransitionState | null {
+  if (!isRecord(value) || !hasExactKeys(value, TRANSITION_KEYS)) return null;
+  const { active, from, to, calm } = value;
+  if (typeof active !== "boolean" || typeof calm !== "boolean") return null;
+  if ((from !== "home" && from !== "project") || (to !== "home" && to !== "project")) return null;
+  return { active, from, to, calm };
 }
 
 const EXPERIENCE_KEYS = ["mode", "stepId", "status", "level", "replay", "reducedMotion", "gates"] as const;
@@ -178,6 +228,11 @@ export function parsePanelMessage(raw: unknown): PanelMessage | null {
       }
       return { version: 1, type: "onboarding.revealed", messageId: data.messageId };
     }
+    if (data.type === "depth.openProject") {
+      if (!hasExactKeys(data, ["version", "type", "projectId"])) return null;
+      if (!isHomeProjectId(data.projectId)) return null;
+      return { version: 1, type: "depth.openProject", projectId: data.projectId };
+    }
     if (data.type !== "chat.submit" || !hasExactKeys(data, ["version", "type", "text"])) return null;
     if (typeof data.text !== "string" || data.text.length > CHAT_TEXT_MAX_CHARS || data.text.trim().length === 0) {
       return null;
@@ -192,10 +247,15 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > SNAPSHOT_MAX_CHARS) return null;
   try {
     const data: unknown = JSON.parse(raw);
-    if (!isRecord(data) || !isRecord(data.context)) return null;
-    if (data.version !== 1 || data.type !== "state.snapshot" || data.context.depth !== "home") return null;
-    if (!hasExactKeys(data, ["version", "type", "context", "session", "experience", "messages"])) return null;
-    if (Object.keys(data.context).length !== 1) return null;
+    if (!isRecord(data)) return null;
+    if (data.version !== 1 || data.type !== "state.snapshot") return null;
+    if (!hasExactKeys(data, ["version", "type", "context", "transition", "session", "experience", "messages"])) {
+      return null;
+    }
+    const context = parseDepthContext(data.context);
+    if (!context) return null;
+    const transition = parseDepthTransition(data.transition);
+    if (!transition) return null;
     const session = parseSession(data.session);
     if (!session) return null;
     const experience = parseExperience(data.experience);
@@ -212,7 +272,7 @@ export function parseHostSnapshot(raw: unknown): HostSnapshot | null {
       if (typeof message.text !== "string" || message.text.length > CHAT_TEXT_MAX_CHARS) return null;
       messages.push({ id, role, text: message.text });
     }
-    return { version: 1, type: "state.snapshot", context: { depth: "home" }, session, experience, messages };
+    return { version: 1, type: "state.snapshot", context, transition, session, experience, messages };
   } catch {
     return null;
   }
